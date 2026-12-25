@@ -1280,6 +1280,15 @@
       <button class="seg__opt" type="button" data-tab="ranges" aria-pressed="false">Ranges</button>
     </div>
     <section class="pane scard listcard" id="iranPage">
+      <div class="field__pair split__add">
+        <input class="field__in mono" id="iranSite" type="text"
+               placeholder="example.com or 5.160.0.0/16"
+               autocomplete="off" autocapitalize="off" spellcheck="false"
+               aria-label="A site, address or range to add to the Iranian sites"
+               aria-describedby="iranAddSaid">
+        <button class="btn btn--quiet btn--auto" id="iranSiteAdd" type="button">Add</button>
+      </div>
+      <p class="note" id="iranAddSaid" role="status" aria-live="polite"></p>
       <ul class="ilist" id="iranList"></ul>
     </section>
     <p class="snote snote--out" id="iranSaid"></p>

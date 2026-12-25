@@ -173,6 +173,7 @@ function setStatus(word, kind, where, host) {
   $('statusWhere').innerHTML = where || '&nbsp;';
   $('statusWhere').removeAttribute('title');
   delete $('statusWhere').dataset.why;
+  delete $('statusWhere').dataset.wait;
   $('statusHost').innerHTML = host || '&nbsp;';
   // Not keyed on the clock inside it, which ticks every second.
   freshen(document.querySelector('.home-meta'), `${kind}|${$('statusWhere').textContent.replace(/\d+:\d+(:\d+)?/g, '')}|${host || ''}`);
@@ -1032,6 +1033,52 @@ function paintClock() {
 }
 setInterval(paintClock, 1000);
 
+/* What to do when the servers turned the account away, which is not the
+   same for each provider. */
+function refusedSaid(err) {
+  const by = (err.refusedBy || []).map((p) => PROVIDER_NAMES[p] || p);
+  const who = by.join(' and ') || 'The provider';
+  if (err.kind === 'credentials-refused') {
+    const what = (err.detail || '').replace(/^credentials-refused:\s*/, '')
+      || 'Every server turned this account away';
+    if ((err.refusedBy || []).join() === 'nordvpn') {
+      return `${what}. NordVPN does this for a few minutes at a time, even to an `
+        + 'account that worked a moment ago. Wait before trying again, or '
+        + 'connect through another provider. If it lasts, sign in to NordVPN '
+        + 'again in Settings → Accounts.';
+    }
+    return `${what}. So this is the account rather than the servers. Check the service `
+      + 'username and password on the provider\'s manual-setup page — they '
+      + 'are not the email you log in with, and they change when you reset '
+      + 'them there.';
+  }
+  return waitOf(err)
+    ? `${who} turned your account away for now. It usually passes in a few `
+      + 'minutes, and Relay leaves the server alone until then. To connect '
+      + 'now, pick a location from another provider.'
+    : `${who} turned your account away on this server. Your line is fine. Pick `
+      + 'another server or location; if they refuse it too, check the account '
+      + 'in Settings → Accounts.';
+}
+
+const waitOf = (err) => (err.kind === 'turned-away'
+  ? Number(((err.detail || '').match(/wait (\d+)s/) || [])[1] || 0) : 0);
+
+/* How long until that server is worth asking again, counted down where the
+   reason is. Gone the moment the line says something else. */
+let refusedWait = null;
+function paintWait() {
+  const el = $('statusWhere');
+  if (!refusedWait) return;
+  if (state.mode !== 'fail' || el.dataset.wait !== '1') { refusedWait = null; return; }
+  const left = Math.ceil((refusedWait.until - Date.now()) / 1000);
+  el.textContent = left > 0
+    ? `${refusedWait.who} turned your account away. Try again in ${clockText(left)}`
+    : `You can try ${refusedWait.who} again now`;
+  if (left <= 0) refusedWait = null;
+}
+setInterval(paintWait, 1000);
+
 window.onFailed = (err) => {
   // A limit found is written onto the account too, and the roster shows it.
   if (state.acctMoved || err.kind === 'windscribe-limit') {
@@ -1063,18 +1110,13 @@ window.onFailed = (err) => {
     // Not the same failure as the one above, and the wrong advice for it.
     // A 407 is the account being turned away, and it is the same account at
     // every address - so every exit saying it is one fact repeated, not a
-    // bad moment. "Wait and try again" was what this used to say, and
-    // waiting is the one thing that cannot help.
-    'credentials-refused':
-      // The count comes from the engine, which is the only thing that knows
-      // it, and it is the whole of the evidence - one exit refusing proves
-      // nothing, thirty of them proves this.
-      `${(err.detail || '').replace(/^credentials-refused:\s*/, '')
-        || 'Every server turned this account away'}. `
-      + 'So this is the account rather than the servers. Check the service '
-      + 'username and password on the provider\'s manual-setup page — they '
-      + 'are not the email you log in with, and they change when you reset '
-      + 'them there.',
+    // bad moment. The count comes from the engine, and it is the whole of
+    // the evidence: one exit refusing proves nothing, thirty prove this.
+    // NordVPN is the exception, whose refusals pass by themselves.
+    'credentials-refused': refusedSaid(err),
+    // One or two servers saying the same, which is all a pick of one named
+    // server can ever give.
+    'turned-away': refusedSaid(err),
     // Windscribe's API said why every server refused: the account is past
     // its allowance - a used-up free month, a lapsed Pro plan, a ban. The
     // sentence is the backend's, with the numbers and the reset date in it.
@@ -1188,6 +1230,14 @@ window.onFailed = (err) => {
     $('statusWhere').dataset.why = '1';
     setHint('The kill switch is still holding the line from the last connection. '
       + 'Pick another location, or press Disconnect to let the internet back.');
+  }
+  const wait = err.blocked ? 0 : waitOf(err);
+  if (wait) {
+    where.dataset.wait = '1';
+    refusedWait = { until: Date.now() + wait * 1000,
+                    who: (err.refusedBy || []).map((p) => PROVIDER_NAMES[p] || p)[0]
+                      || 'The provider' };
+    paintWait();
   }
   render();
 };
@@ -2338,14 +2388,16 @@ const splitPane = (() => {
     apps: Array.isArray(s && s.apps) ? s.apps.map(String) : [],
     domains: Array.isArray(s && s.domains) ? s.domains.map(String) : [],
     iranOff: Array.isArray(s && s.iranOff) ? s.iranOff.map(String) : [],
+    iranAdd: Array.isArray(s && s.iranAdd) ? s.iranAdd.map(String) : [],
   });
   const copy = (s) => ({ ...s, apps: s.apps.slice(), domains: s.domains.slice(),
-                         iranOff: s.iranOff.slice() });
+                         iranOff: s.iranOff.slice(), iranAdd: s.iranAdd.slice() });
   // Order-blind: taking a chip off and putting it back is not a change.
   const key = (list) => list.map((v) => v.toLowerCase()).sort().join('\n');
   const same = (a, b) => !!a && !!b && a.mode === b.mode && a.iran === b.iran
     && key(a.apps) === key(b.apps) && key(a.domains) === key(b.domains)
-    && key(a.iranOff || []) === key(b.iranOff || []);
+    && key(a.iranOff || []) === key(b.iranOff || [])
+    && key(a.iranAdd || []) === key(b.iranAdd || []);
   const listOf = (kind) => (kind === 'program' ? apps : sites);
   const valuesOf = (kind) => (kind === 'program' ? draft.apps : draft.domains);
   const rowFor = (list, value) => [...list.children].find((li) => li.dataset.value === value);
@@ -2400,6 +2452,8 @@ const splitPane = (() => {
       : (l.domains || l.ranges)
         ? `${n(l.domains)} domains and ${n(l.ranges)} address ranges`
         : 'The lists are missing from this copy, so this has nothing to match';
+    const own = draft && draft.iranAdd.length;
+    if (own) $('splitIranSaid').textContent += ` · ${own} added`;
     const out = draft && draft.iranOff.length;
     if (out) $('splitIranSaid').textContent += ` · ${out} taken out`;
   }
@@ -2673,6 +2727,8 @@ const splitPane = (() => {
       answer = { kind: 'good', text };
     }
     paint();
+    // Its own timer came round while this one was out, and gave up.
+    if (moved) { clearTimeout(soon); soon = setTimeout(commit, 0); }
   }
 
   apply.addEventListener('click', commit);
@@ -2685,8 +2741,26 @@ const splitPane = (() => {
     edited();
   }
 
+  /* Lines of the person's own, and lines of the list they had taken out
+     and typed in again. Both come from splitIranCheck, as rules keep them. */
+  function addIran(own, back) {
+    if (!draft) return;
+    for (const v of own) if (!draft.iranAdd.includes(v)) draft.iranAdd.push(v);
+    draft.iranOff = draft.iranOff.filter((v) => !back.includes(v));
+    edited();
+  }
+
+  function dropIran(v) {
+    if (!draft) return;
+    draft.iranAdd = draft.iranAdd.filter((x) => x !== v);
+    edited();
+  }
+
   return { take, paint, note, hide: () => pop.hide(false),
-           iranOff: () => (draft ? draft.iranOff : []), flipIran };
+           iranOn: () => !!(draft && draft.iran),
+           iranOff: () => (draft ? draft.iranOff : []),
+           iranAdd: () => (draft ? draft.iranAdd : []),
+           flipIran, addIran, dropIran };
 })();
 
 /* ------------------------------------------------------- share on Wi-Fi */
@@ -4991,11 +5065,28 @@ document.querySelector('#prefSplit .split__iran').addEventListener('click', (e) 
   showScreen('iran');
 });
 
+/* A one-line field drops the line breaks of what is pasted into it, and a
+   list of sites became one long word. Commas in their place. */
+function pasteLines(field) {
+  field.addEventListener('paste', (e) => {
+    const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+    if (!/[\r\n]/.test(text.trim())) return;
+    e.preventDefault();
+    const flat = text.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean).join(', ');
+    field.setRangeText(flat, field.selectionStart, field.selectionEnd, 'end');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+pasteLines($('splitSite'));
+
 const iranPage = (() => {
   const CAP = 300;
   let lists = null;
   let tab = 'domains';
   const list = $('iranList');
+  const input = $('iranSite');
+  const addSaid = $('iranAddSaid');
+  const tabOf = (v) => (/^\d+(\.\d+){3}(\/\d+)?$/.test(v) ? 'ranges' : 'domains');
   async function load() {
     if (lists) return;
     const r = await window.pywebview.api.splitIranList();
@@ -5005,12 +5096,17 @@ const iranPage = (() => {
     if (!lists) return;
     const off = new Set(splitPane.iranOff());
     const q = $('iranFind').value.trim().toLowerCase();
-    const all = lists[tab] || [];
+    // The person's own first: they are few, and the list is long.
+    const own = splitPane.iranAdd().filter((v) => tabOf(v) === tab);
+    const mine = new Set(own);
+    const all = own.concat((lists[tab] || []).filter((v) => !mine.has(v)));
     const hits = q ? all.filter((v) => v.toLowerCase().includes(q)) : all;
     const seg = $('iranTab');
     seg.dataset.tab = tab;
     for (const b of seg.querySelectorAll('.seg__opt')) {
-      const n = (lists[b.dataset.tab] || []).length.toLocaleString('en-US');
+      const n = ((lists[b.dataset.tab] || []).length
+        + splitPane.iranAdd().filter((v) => tabOf(v) === b.dataset.tab).length)
+        .toLocaleString('en-US');
       b.textContent = `${b.dataset.tab === 'domains' ? 'Domains' : 'Ranges'} · ${n}`;
       b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
     }
@@ -5019,7 +5115,8 @@ const iranPage = (() => {
       const li = document.createElement('li');
       li.className = 'srow ilist__row';
       li.dataset.value = v;
-      const out = off.has(v);
+      const added = mine.has(v);
+      const out = !added && off.has(v);
       li.dataset.off = out ? '1' : '0';
       const copy = document.createElement('span');
       copy.className = 'srow__copy';
@@ -5027,9 +5124,9 @@ const iranPage = (() => {
       b.className = 'mono';
       b.textContent = v;
       copy.append(b);
-      if (out) {
+      if (out || added) {
         const sm = document.createElement('small');
-        sm.textContent = 'taken out · goes through Relay';
+        sm.textContent = added ? 'added by you' : 'taken out · goes through Relay';
         copy.append(sm);
       }
       const act = document.createElement('button');
@@ -5039,20 +5136,72 @@ const iranPage = (() => {
         act.textContent = 'Put back';
       } else {
         act.className = 'xbtn';
-        act.setAttribute('aria-label', `Take ${v} out`);
+        act.setAttribute('aria-label', added ? `Remove ${v}` : `Take ${v} out`);
         act.append(icon('#i-x', 'ico'));
       }
-      act.addEventListener('click', () => { splitPane.flipIran(v); paint(); });
+      act.addEventListener('click', () => {
+        if (added) splitPane.dropIran(v); else splitPane.flipIran(v);
+        said(addSaid, '');
+        paint();
+      });
       li.append(copy, act);
       list.append(li);
     }
     const n = off.size;
     const more = hits.length > CAP ? `Showing ${CAP} of ${hits.length.toLocaleString('en-US')} - search to narrow. ` : '';
     const none = !hits.length ? 'Nothing matches. ' : '';
-    $('iranSaid').textContent = none + more + (n
+    const idle = splitPane.iranOn() ? ''
+      : 'Iranian sites is switched off in Routing, so this list is not in use. ';
+    $('iranSaid').textContent = idle + none + more + (n
       ? `${n} taken out · goes through Relay from now on.`
       : '');
   }
+  /* Typed or pasted, one or many. The backend says what each one is, so what
+     lands in the list is what the rule will be, and what is left in the
+     field is what could not be one. */
+  let adding = false;
+  async function addTyped() {
+    if (adding) return;
+    if (!input.value.trim()) {
+      said(addSaid, 'Type a site, an address or a range first.', 'bad');
+      input.focus({ preventScroll: true });
+      return;
+    }
+    adding = true;
+    let r = null;
+    try {
+      r = await window.pywebview.api.splitIranCheck(
+        input.value, splitPane.iranOff(), splitPane.iranAdd());
+    } catch (err) { r = null; }
+    adding = false;
+    if (!r || !r.ok) { said(addSaid, 'That could not be added.', 'bad'); return; }
+    const fresh = r.add.concat(r.back);
+    if (fresh.length) {
+      splitPane.addIran(r.add, r.back);
+      tab = tabOf(fresh[0]);
+      $('iranFind').value = '';
+    }
+    input.value = r.bad.join(', ');
+    const words = [];
+    if (r.bad.length) words.push(`Not a site, an IPv4 address or a range: ${r.bad.join(', ')}.`);
+    if (r.add.length) words.push(r.add.length <= 3 ? `Added ${r.add.join(', ')}.` : `Added ${r.add.length}.`);
+    if (r.back.length) words.push(`Put back ${r.back.join(', ')}.`);
+    if (r.covered.length) {
+      const [v, by] = r.covered[0];
+      words.push(r.covered.length > 1 ? `${r.covered.length} were on the list already.`
+        : v === by ? `${v} is on the list already.`
+          : `${v} is on the list already, under ${by}.`);
+    }
+    said(addSaid, words.join(' '), r.bad.length ? 'bad' : fresh.length ? 'good' : '');
+    paint();
+  }
+  $('iranSiteAdd').addEventListener('click', addTyped);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); addTyped(); }
+  });
+  input.addEventListener('input', () => said(addSaid, ''));
+  pasteLines(input);
+
   $('iranFind').addEventListener('input', paint);
   $('iranTab').addEventListener('click', (e) => {
     const b = e.target.closest('.seg__opt');
@@ -5061,7 +5210,7 @@ const iranPage = (() => {
     paint();
   });
   return {
-    async opened() { await load(); paint(); },
+    async opened() { said(addSaid, ''); await load(); paint(); },
   };
 })();
 

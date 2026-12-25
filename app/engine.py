@@ -840,6 +840,11 @@ class Engine:
         # last found. The account is _which_account() of its file.
         self.turned_away = {}
         self.taken_at = {}
+        # {account: {exit's file: when}} - exits that refused it in the last
+        # connect, for the providers whose refusals pass by themselves
+        # within minutes. See _rest_left().
+        self.rests = {nordvpn.AUTH_FILE: nordvpn.REFUSAL_REST}
+        self.resting = {}
         # Firefox VPN's pass lasts ten minutes; a connection through its
         # exits keeps it renewed for as long as it is up.
         firefox.IN_USE = lambda: str(
@@ -2065,6 +2070,22 @@ class Engine:
                     f'{mins} more minute{"s" if mins != 1 else ""} '
                     'so the provider does not lock it')
 
+        # The same for single exits that refused a moment ago, where the
+        # provider's refusals are known to pass: the ones still resting are
+        # left out, and with nothing else to ask the page is told how long.
+        left = self._rest_left(ordered)
+        if left:
+            awake = [s for s in ordered if s.file not in left]
+            if not awake:
+                self.refused_by = {}
+                for s in ordered:
+                    self.refused_by[s.provider] = (
+                        self.refused_by.get(s.provider, 0) + 1)
+                raise RuntimeError(
+                    'turned-away: refused a moment ago and not asked again; '
+                    f'wait {min(left.values())}s')
+            ordered = awake
+
         self.cancelled.clear()
         winners, asked, done = [], len(ordered), 0
         # Why the ones that failed failed. Thrown away until now, and the
@@ -2074,6 +2095,7 @@ class Engine:
         # the one thing that could never work. The reason was in hand and
         # discarded one line later.
         refused = 0
+        refusers = []
         # Which providers did the refusing, so the caller can try another
         # account of that provider rather than of every provider.
         self.refused_by = {}
@@ -2121,6 +2143,7 @@ class Engine:
                             'ok': False, 'why': str(e).strip()[:60]}
                     if REFUSED in str(e):
                         refused += 1
+                        refusers.append(which[fut])
                         who = whose.get(fut)
                         self.refused_by[who] = self.refused_by.get(who, 0) + 1
                 if winners or self.cancelled.is_set():
@@ -2179,10 +2202,53 @@ class Engine:
                 raise RuntimeError(
                     f'credentials-refused: {refused} of {done} exits turned '
                     'this account away')
+            # One or two refusals prove nothing about the account, but they
+            # are what happened, and a pick of one named server never has
+            # more: "try again" there is advice to be refused again.
+            if refused and refused * 2 >= done:
+                self._rest(refusers)
+                wait = min(self._rest_left(refusers).values(), default=0)
+                raise RuntimeError(
+                    f'turned-away: {refused} of {done} refused this account'
+                    + (f'; wait {wait}s' if wait else ''))
             said = failures_said(kinds)
             raise RuntimeError(f'all-refused: {said}' if said
                                else 'all-refused')
+        # Let in: whatever refused it before no longer says anything.
+        self.resting.pop(
+            _which_account(self.auth_file_for(winners[0][1])), None)
         return winners[0]
+
+    def _rest(self, servers):
+        """These exits refused the account just now; see _rest_left()."""
+        for s in servers:
+            path = self.auth_file_for(s)
+            key = _which_account(path) if path in self.rests else None
+            if key:
+                self.resting.setdefault(key, {})[s.file] = time.time()
+
+    def _rest_left(self, servers):
+        """{file: seconds} for the exits among these to leave alone for now.
+
+        An exit that refused is left alone by itself, so another one can
+        still be tried. Two that refused are the account rather than the
+        exit, and then all of the provider's are. Kept per account, like
+        turned_away: new credentials are asked straight away."""
+        out, now, by_path = {}, time.time(), {}
+        for s in servers:
+            path = self.auth_file_for(s)
+            rest = self.rests.get(path)
+            if not rest:
+                continue
+            if path not in by_path:
+                got = self.resting.get(_which_account(path)) or {}
+                by_path[path] = {f: rest - (now - at) for f, at in got.items()
+                                 if 0 <= now - at < rest}
+            live = by_path[path]
+            left = max(live.values()) if len(live) > 1 else live.get(s.file)
+            if left:
+                out[s.file] = max(1, int(left + 0.999))
+        return out
 
     def _still(self, kept, path):
         """Whether a verdict kept for this credentials file still holds:

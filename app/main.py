@@ -4491,6 +4491,11 @@ class Api:
         d, r = split.iran_lists()
         return {'ok': True, 'domains': d, 'ranges': r}
 
+    def splitIranCheck(self, text='', off=None, added=None):
+        """What was typed on the Iranian sites page, before it is added:
+        each entry as a rule would keep it, or why it needs no adding."""
+        return dict(split.iran_check(text, off, added), ok=True)
+
     def _failover(self):
         got = self._settings.get('failover')
         got = got if isinstance(got, dict) else {}
@@ -5297,8 +5302,13 @@ class Api:
                 # The port goes with it: the one failure the page has to name
                 # a number in is the port being held by somebody else, and
                 # the page has no other way to know which port was tried.
+                # And which providers did the refusing, when that is what
+                # happened: what to do about it differs between them.
+                by = (sorted(getattr(self._engine, 'refused_by', None) or {})
+                      if kind in ('turned-away', 'credentials-refused') else [])
                 self._emit('Failed', {'kind': kind, 'detail': str(e),
                                       'port': self._engine.port,
+                                      'refusedBy': by,
                                       'blocked': blocked, 'locked': locked})
             finally:
                 self._busy = False

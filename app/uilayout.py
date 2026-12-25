@@ -872,6 +872,28 @@ SCENES = [
         "window.onFailed({kind: 'relay-api', detail: 'relay-api: the connection "
         "to your server was cut during the secure handshake'})", 0.8),
      lambda p: (p.do("proxyAskGone(); window.pywebview.api.notify = window.__notify"), _idle(p))),
+    # A server that turned the account away, with the wait counting down.
+    ('main-turned-away', lambda p: p.do(
+        "window.__notify = window.pywebview.api.notify;"
+        "window.pywebview.api.notify = () => null;"
+        "window.onFailed({kind: 'turned-away', refusedBy: ['nordvpn'], detail:"
+        " 'turned-away: 1 of 1 refused this account; wait 238s'})", 0.8),
+     lambda p: (p.do("window.pywebview.api.notify = window.__notify"), _idle(p))),
+    # The Iranian sites, with lines of the person's own. setSplit stubbed:
+    # what is added here is not to be saved.
+    ('prefs-iran', lambda p: (_prefs(p), p.do(
+        "window.__setSplit = window.pywebview.api.setSplit;"
+        "window.__split = JSON.parse(JSON.stringify(state.split));"
+        "window.pywebview.api.setSplit = async (s) => ({ ok: true, split: s,"
+        " rejected: [], applied: 'next' });"
+        "showScreen('iran')", 1.0), p.do(
+        "document.getElementById('iranSite').value ="
+        " 'https://my-shop.example/cart, 9.9.9.0/24, digikala.ir, not a site';"
+        "document.getElementById('iranSiteAdd').click()", 1.8)),
+     lambda p: (p.do("splitPane.take({ split: window.__split });"
+                     "window.pywebview.api.setSplit = window.__setSplit;"
+                     "document.getElementById('iranSite').value = '';"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-reset-called', lambda p: p.do('openReset()', 1.2), _shut_prefs),
     ('export-relay', *_relay_screen('export')),
     ('export-relay-ws', *_relay_screen('export', ss=False)),

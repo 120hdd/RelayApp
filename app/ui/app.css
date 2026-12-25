@@ -7344,11 +7344,12 @@ canvas.blob__body {
 #prefs .srow--add b { color: var(--set-teal); }
 #prefs .srow--add + .srow--add { border-top: 1px solid var(--set-line); }
 #prefs #appsPage .runpop { margin: 0 12px 12px; }
-#prefs #sitesPage .split__add { display: flex; gap: 8px; padding: 12px; }
+#prefs :is(#sitesPage, #iranPage) .split__add { display: flex; gap: 8px; padding: 12px; }
 #prefs #sitesPage .chips:not(:empty) + .split__add { border-top: 1px solid var(--set-line); }
-#prefs #sitesPage .split__add .field__in { flex: 1; }
-#prefs #sitesPage > .note { margin: 0; padding: 0 12px 12px; }
-#prefs #sitesPage > .note:empty { display: none; }
+#prefs :is(#sitesPage, #iranPage) .split__add .field__in { flex: 1; }
+#prefs :is(#sitesPage, #iranPage) > .note { margin: 0; padding: 0 12px 12px; }
+#prefs :is(#sitesPage, #iranPage) > .note:empty { display: none; }
+#prefs #iranPage .ilist:not(:empty) { border-top: 1px solid var(--set-line); }
 #prefs .sfind {
   display: flex; align-items: center; gap: 8px; height: 38px; margin: 2px 0 8px; padding: 0 12px;
   border-radius: 10px; background: var(--set-card); color: var(--text-off);

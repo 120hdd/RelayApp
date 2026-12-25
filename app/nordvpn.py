@@ -134,6 +134,13 @@ STANDARD_GROUP = 'legacy_standard'
 SIGNIN_BURST = 4
 SIGNIN_EVERY = 15.0
 
+# Seconds a server that answered 407 is left alone before Relay signs in to it
+# again. On 2026-12-25 Relay was closed on a working connection and opened
+# again: two servers refused the account for the next few minutes, five
+# presses of Connect in a row, and the first of them took the same credential
+# under four minutes after the last refusal. Why Nord does it is not known.
+REFUSAL_REST = 4 * 60
+
 SERVERS_PATH = ('/v1/servers?limit=20000'
                 '&filters[servers_technologies][identifier]=proxy_ssl'
                 '&fields[servers.groups.identifier]'

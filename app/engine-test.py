@@ -511,6 +511,78 @@ def test_place_is_not_the_account():
             engine.REACH_PATH = old
 
 
+def test_a_refusal_is_said_and_rested():
+    section('one server refusing the account')
+    nord = [f'de-ber.nv.de{i}.proxy.nordvpn.com_1.2.3.{i}.ovpn' for i in range(3)]
+    surf = 'de-fra.prod.surfshark.com_tcp_5.6.7.8.ovpn'
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in nord + [surf]:
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write('# h -> 1.2.3.4\nclient\nremote 1.2.3.4 443\n')
+        auth, nauth = os.path.join(tmp, 'auth'), os.path.join(tmp, 'nord')
+
+        def put(path, text):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+        put(auth, 'someone\npw\n')
+        put(nauth, 'nord\npw\n')
+        old, old_auth = engine.REACH_PATH, engine.nordvpn.AUTH_FILE
+        engine.REACH_PATH = os.path.join(tmp, 'reach.json')
+        engine.nordvpn.AUTH_FILE = nauth
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp, auth_file=auth)
+            e.with_credentials = lambda pool: (pool, {})
+            asked, takes = [], set()
+
+            def ask(s, creds, timeout=6):
+                asked.append(s.file)
+                if s.file in takes:
+                    return 0.3, '1.2.3.4', 'h'
+                raise OSError(engine.REFUSED)
+            e.ask_exit = ask
+
+            def press(name):
+                asked.clear()
+                try:
+                    e.find_exit(None, lambda p: None, only=name)
+                    return ''
+                except RuntimeError as err:
+                    return str(err)
+
+            got = press(nord[0])
+            check('it is said as a refusal, with how long to wait',
+                  got == 'turned-away: 1 of 1 refused this account; wait 240s', got)
+            got = press(nord[0])
+            check('pressed again, it is not asked', not asked and 'wait 2' in got, got)
+            check('and who refused is still known', e.refused_by == {'nordvpn': 1})
+            press(nord[1])
+            check('another server is still tried', asked == [nord[1]], str(asked))
+            got = press(nord[2])
+            check('two that refused are the account: a third is not asked',
+                  not asked and 'wait' in got, got)
+
+            got = press(surf)
+            check('a provider without a wait is asked every time',
+                  got == 'turned-away: 1 of 1 refused this account'
+                  and press(surf) and asked == [surf], got)
+
+            for held in e.resting.values():
+                for f in held:
+                    held[f] -= engine.nordvpn.REFUSAL_REST + 1
+            takes.add(nord[0])
+            check('after the wait it is asked, and let in',
+                  press(nord[0]) == '' and asked == [nord[0]])
+            check('being let in clears the rest', not e.resting, str(e.resting))
+
+            takes.clear()
+            press(nord[0])
+            put(nauth, 'other\npw\n')
+            press(nord[0])
+            check('new credentials are asked straight away', asked == [nord[0]])
+        finally:
+            engine.REACH_PATH, engine.nordvpn.AUTH_FILE = old, old_auth
+
+
 def test_signin_budget():
     section('sign-ins to a provider are rationed')
     b = engine.SignInBudget(burst=3, every=0.2)
@@ -714,6 +786,7 @@ def main():
     test_a_quiet_exit_is_replaced_from_its_country()
     test_exit_health_reading()
     test_place_is_not_the_account()
+    test_a_refusal_is_said_and_rested()
     test_signin_budget()
     test_timing_signs_in_to_nothing()
     test_the_bolt_only_signs_in_to_what_is_alive()
