@@ -67,6 +67,25 @@ It is shown first and can be changed. Pressing the button opens GitHub's
 new-issue page in the browser with that text; nothing is sent until the user
 submits it there, and an issue is public.
 
+Linking a TV sends, from the user's phone to their own television, the
+accounts and settings the user ticks: the providers' credentials, the relay
+server's key, the pinned servers and the split tunnel's sites. They go straight
+from one device to the other on the local network, encrypted with a key that is
+only in the code on the TV's screen, works once and lasts five minutes. Relay's
+developer receives none of it. Where the two share no network, the TV starts a
+Wi-Fi of its own for as long as that code is shown, and the phone joins it for
+the transfer. Android asks for the nearby-devices permission for that, or the
+location permission before Android 13; Relay does not read the location for it.
+The camera is used only while the phone scans a TV's code, and the picture is
+not kept.
+
+A problem report on a TV is opened on a phone through a page the TV serves on
+the local network while the report is on its screen, at an address with a random
+key in it.
+
+"Connect when the TV starts" is off until the user turns it on. It then connects
+to the chosen server after each restart without a press.
+
 Sharing configs with other devices is done only when the user asks for it.
 For each location chosen, Relay sends the user's own server the address of a
 provider exit and that provider's account credentials, through the server's

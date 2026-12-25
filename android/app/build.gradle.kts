@@ -38,8 +38,8 @@ android {
         minSdk = 24
         targetSdk = 36
         // Above the Flutter build's 1, or Android refuses the upgrade.
-        versionCode = 18
-        versionName = "0.4.4"
+        versionCode = 19
+        versionName = "0.5.0"
     }
 
     // Android identifies an app by the key that signed it, so a release has
@@ -136,6 +136,8 @@ dependencies {
     // debuggable build cannot read them out of shared_prefs.
     implementation(libs.security.crypto)
     implementation(libs.webkit)
+    // The QR codes a television shows. Drawing only: a phone reads them with its camera app.
+    implementation(libs.zxing)
 
     testImplementation(libs.junit)
     // Android's org.json is a stub on the JVM; the tests need the real one.

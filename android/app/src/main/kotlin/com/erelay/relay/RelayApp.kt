@@ -15,6 +15,7 @@ class RelayApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Device.read(this)
         AppFiles.announce(this)
         core = RelayCore(this)
     }

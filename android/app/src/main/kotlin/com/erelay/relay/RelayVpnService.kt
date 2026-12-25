@@ -1,5 +1,6 @@
 package com.erelay.relay
 
+import kotlinx.coroutines.withTimeoutOrNull
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -83,6 +84,9 @@ class RelayVpnService : VpnService() {
         const val TAG = "Relay"
         const val ACTION_START = "com.erelay.relay.START"
         const val ACTION_STOP = "com.erelay.relay.STOP"
+
+        /** The TV has just started: wait for a network, then connect as the button would. */
+        const val ACTION_BOOT = "com.erelay.relay.BOOT"
 
         /**
          * Where the traffic was measured to come out, from the window's
@@ -200,6 +204,7 @@ class RelayVpnService : VpnService() {
         // while somebody is looking at the phone, and at once when the counts
         // say apps are failing.
         private const val WATCH_EVERY_MS = 10_000L
+        private const val BOOT_WAIT_MS = 10 * 60_000L
         private const val CHECK_EVERY_MS = 60_000L
         // A working exit answers the check in one to two seconds from Iran;
         // eight is slow enough to forgive a bad moment on the line.
@@ -288,6 +293,14 @@ class RelayVpnService : VpnService() {
             }
             return START_STICKY
         }
+        if (intent?.action == ACTION_BOOT) {
+            startForeground(NOTIFICATION, notification("finding a network"))
+            if (boot?.isActive != true && exitAddress.isEmpty()) boot = scope.launch { connectAtBoot() }
+            return START_NOT_STICKY
+        }
+        // Anything somebody asks for since is what counts.
+        if (!intent?.getStringExtra(EXTRA_COUNTRY).orEmpty().let { bootAsks && it.isNotEmpty() }) boot?.cancel()
+        bootAsks = false
         if (intent?.action == ACTION_STOP) {
             // Off the main thread: closing the stack closes every connection
             // it carries, and that froze the window for as long as it took -
@@ -1276,6 +1289,47 @@ class RelayVpnService : VpnService() {
         super.onDestroy()
     }
 
+    // -- connecting as the TV starts -----------------------------------------
+
+    private var boot: Job? = null
+
+    /** The start about to arrive is [connectAtBoot]'s own, not somebody's. */
+    @Volatile private var bootAsks = false
+
+    /**
+     * The network of a television comes up after its apps do. Nothing is
+     * dialled before there is one, so a start with the router off costs no
+     * attempt and leaves nothing in the failure log.
+     */
+    private suspend fun connectAtBoot() {
+        val core = (application as RelayApp).core
+        val net = getSystemService(ConnectivityManager::class.java)
+        for (tries in 1..Int.MAX_VALUE) {
+            say("finding a network")
+            val up = withTimeoutOrNull(BOOT_WAIT_MS) {
+                while (net.getNetworkCapabilities(net.activeNetwork)
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) delay(1500)
+            }
+            if (up == null) {
+                stopTunnel()
+                stopSelf()
+                return
+            }
+            bootAsks = true
+            if (!core.connect(core.picked.value).ok) {
+                bootAsks = false
+                stopTunnel()
+                stopSelf()
+                return
+            }
+            // The start above is on its way; the old line is not its answer.
+            delay(1500)
+            while (exitAddress.isEmpty() && !status.startsWith("failed")) delay(500)
+            if (exitAddress.isNotEmpty()) return
+            delay(BootReceiver.again(status.removePrefix("failed: "), tries, System.currentTimeMillis() / 1000) ?: return)
+        }
+    }
+
     /** Android tearing the VPN down from Settings, rather than the app. */
     override fun onRevoke() {
         stopTunnel()
@@ -1375,7 +1429,9 @@ class RelayVpnService : VpnService() {
     }
 
     private fun fail(text: String) {
-        FailureLog.add(this, text, try { Relay.lastFailures() } catch (e: Throwable) { "" })
+        // A line still coming up as the TV starts is not a failure to report.
+        if (boot?.isActive != true || !BootReceiver.noInternet(text))
+            FailureLog.add(this, text, try { Relay.lastFailures() } catch (e: Throwable) { "" })
         say("failed: $text")
     }
 

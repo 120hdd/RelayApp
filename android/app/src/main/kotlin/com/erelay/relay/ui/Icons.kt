@@ -112,6 +112,7 @@ object Glyph {
     val wifi = stroke("wifi", "M12 20h.01", "M2 8.82a15 15 0 0 1 20 0", "M5 12.859a10 10 0 0 1 14 0",
         "M8.5 16.429a5 5 0 0 1 7 0")
     val phone = stroke("smartphone", rect(5f, 2f, 14f, 20f, 2f), "M12 18h.01")
+    val tv = stroke("tv", "m17 2-5 5-5-5", rect(2f, 7f, 20f, 15f, 2f))
     val mapPin = stroke("mapPin",
         "M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0",
         circle(12f, 10f, 3f))

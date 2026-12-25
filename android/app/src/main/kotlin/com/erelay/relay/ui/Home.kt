@@ -224,6 +224,14 @@ private fun Header(s: HomeState, onLog: () -> Unit, onSettings: () -> Unit,
     }
 }
 
+/** How far an update has got, in the few words its button has room for. */
+internal fun updateSaid(u: com.erelay.relay.data.RelayCore.UpdateState) = when {
+    u.phase == "downloading" -> if (u.percent >= 0) "${u.percent}%" else "Downloading"
+    u.phase == "installing" -> "Installing"
+    u.error.isNotEmpty() -> "Update failed · retry"
+    else -> "Update ${u.latest}"
+}
+
 /**
  * A newer release is out: the desktop's `.bar__update`. Only there while
  * GitHub says so; pressed, it downloads and opens Android's installer.
@@ -232,12 +240,7 @@ private fun Header(s: HomeState, onLog: () -> Unit, onSettings: () -> Unit,
 private fun UpdatePill(u: com.erelay.relay.data.RelayCore.UpdateState, onClick: () -> Unit) {
     val busy = u.phase.isNotEmpty()
     val bad = u.error.isNotEmpty() && !busy
-    val label = when {
-        u.phase == "downloading" -> if (u.percent >= 0) "${u.percent}%" else "Downloading"
-        u.phase == "installing" -> "Installing"
-        bad -> "Update failed · retry"
-        else -> "Update ${u.latest}"
-    }
+    val label = updateSaid(u)
     Row(
         Modifier.height(26.dp)
             .clip(RoundedCornerShape(50))
@@ -387,12 +390,16 @@ private val STAGES = mapOf(
     "opening" to "Opening the connection",
 )
 
+/** What a connect is at, from the service's own note. */
+internal fun stageOf(note: String) =
+    STAGES.entries.firstOrNull { note.startsWith(it.key) }?.value ?: "Looking for a server"
+
 private fun statusOf(s: HomeState): Status {
     val c = s.conn
     return when (c.mode) {
         Mode.OFF -> Status("", "")
         Mode.BUSY -> Status(
-            STAGES.entries.firstOrNull { c.note.startsWith(it.key) }?.value ?: "Looking for a server",
+            stageOf(c.note),
             if (c.total > 0) "${c.asked} of ${c.total} asked" else "")
         Mode.ON -> {
             val place = when {

@@ -1,0 +1,378 @@
+package com.erelay.relay.ui.tv
+
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.erelay.relay.Device
+import com.erelay.relay.MainActivity
+import com.erelay.relay.data.InstalledApp
+import com.erelay.relay.data.Mode
+import com.erelay.relay.data.QUICK
+import com.erelay.relay.data.RelayCore
+import com.erelay.relay.data.Said
+import com.erelay.relay.data.SplitMode
+import com.erelay.relay.data.Way
+import com.erelay.relay.link.LinkAddress
+import com.erelay.relay.link.LinkPayload
+import com.erelay.relay.link.LinkServer
+import com.erelay.relay.ui.Glyph
+import com.erelay.relay.ui.brandColor
+import com.erelay.relay.ui.brandMark
+import com.erelay.relay.ui.leakSaid
+import com.erelay.relay.ui.stageNote
+import com.erelay.relay.ui.theme.Tone
+import com.erelay.relay.ui.theme.Type
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** The pages of the television's settings, in the order they are listed. */
+enum class TvPage(val title: String) {
+    ACCOUNTS("Accounts"), SERVERS("Servers"), SPLIT("Split tunnel"), RELAY("Relay server"), TV("This TV"), ABOUT("About")
+}
+
+/**
+ * The pages down the left and the one the remote is on beside them. Right
+ * goes into it, Back comes out of it, and Back again leaves.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onType: () -> Unit, onPage: (TvPage) -> Unit,
+               onClose: () -> Unit) {
+    var page by remember { mutableStateOf(start) }
+    var inside by remember { mutableStateOf(false) }
+    // A page of a page: the apps of the split tunnel, the problem report.
+    var deeper by remember { mutableStateOf("") }
+    val nav = remember { TvPage.entries.associateWith { FocusRequester() } }
+    fun out() { try { nav.getValue(page).requestFocus() } catch (e: Exception) { } }
+    BackHandler { when { deeper.isNotEmpty() -> deeper = ""; inside -> out(); else -> onClose() } }
+    LaunchedEffect(Unit) { core.refreshAccounts(); core.refreshPinPlan() }
+    // Back out of one of those, onto the row that opened it.
+    val opened = remember { FocusRequester() }
+    var been by remember { mutableStateOf(false) }
+    LaunchedEffect(deeper.isEmpty()) {
+        if (deeper.isNotEmpty()) been = true
+        else if (been) try { opened.requestFocus() } catch (e: Exception) { out() }
+        else out()
+    }
+
+    if (deeper == "apps") return TvApps(core)
+    if (deeper == "report") return TvReport(core)
+
+    Row(Modifier.fillMaxSize().background(Tone.bg)) {
+        Column(Modifier.width(290.dp).fillMaxHeight().padding(start = TV_SIDE - 14.dp, top = TV_TOP + 8.dp)
+            .focusRestorer(nav.getValue(page)).focusGroup()) {
+            Text("Settings", style = TvType.big, modifier = Modifier.padding(start = 14.dp, bottom = 20.dp))
+            TvPage.entries.forEach { p ->
+                TvRow(p.title, Modifier.focusRequester(nav.getValue(p))
+                    .onFocusChanged { if (it.isFocused) { page = p; inside = false; onPage(p) } }, lit = p == page) {}
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())
+            .onFocusChanged { if (it.hasFocus) inside = true }
+            .padding(start = 44.dp, end = TV_SIDE, top = TV_TOP + 70.dp, bottom = TV_TOP)) {
+            when (page) {
+                TvPage.ACCOUNTS -> AccountsPage(core, onLink, onType)
+                TvPage.SERVERS -> ServersPage(core)
+                TvPage.SPLIT -> SplitPage(core, opened) { deeper = "apps" }
+                TvPage.RELAY -> RelayPage(core, onLink, onType)
+                TvPage.TV -> TvPageItself(core)
+                TvPage.ABOUT -> AboutPage(core, opened) { deeper = "report" }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountsPage(core: RelayCore, onLink: () -> Unit, onType: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val accounts by core.accounts.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf("") }
+    var said by remember { mutableStateOf<Said?>(null) }
+    TvButtons {
+        TvButton("Link your phone", onLink, Modifier.width(196.dp), strong = accounts.isEmpty())
+        TvButton("Type it in", onType, Modifier.width(140.dp))
+    }
+    Spacer(Modifier.height(8.dp))
+    accounts.forEach { a ->
+        TvRow(a.providerName, note = listOfNotNull(a.label.takeIf { it != a.providerName }, a.usage.ifEmpty { null },
+            a.limit.ifEmpty { null }).joinToString(" · "),
+            icon = brandMark(a.provider), iconTint = brandColor(a.provider), end = {
+                Text(when { !a.signedIn -> "signed out"; a.active -> "in use"; else -> "" },
+                    style = TvType.note.copy(color = if (a.signedIn) Tone.mint else Tone.fail))
+            }) { open = if (open == a.id) "" else a.id; said = null }
+        if (open == a.id) TvButtons(Modifier.padding(start = 49.dp)) {
+            if (!a.active) TvButton("Use this one", { scope.launch { said = core.useAccount(a.id); open = "" } },
+                Modifier.width(150.dp), height = 44.dp)
+            TvButton("Remove from this TV", { scope.launch {
+                val gone = core.removeAccount(a.id)
+                said = if (gone.ok) Said(true, "Removed here. The phone still has it.") else gone
+                open = ""
+            } }, Modifier.width(210.dp), height = 44.dp)
+        }
+    }
+    said?.let { TvSaid(it.text, bad = !it.ok) }
+    if (accounts.isEmpty()) TvSaid("No account here yet.")
+}
+
+@Composable
+private fun ServersPage(core: RelayCore) {
+    val scope = rememberCoroutineScope()
+    val n by core.serverCount.collectAsStateWithLifecycle()
+    val countries by core.countries.collectAsStateWithLifecycle()
+    val reach by core.reach.collectAsStateWithLifecycle()
+    val setup by core.setup.collectAsStateWithLifecycle()
+    val run by core.pinRun.collectAsStateWithLifecycle()
+    var said by remember { mutableStateOf<Said?>(null) }
+    val quick = reach.running && reach.code == QUICK
+    Text("$n servers in ${countries.size} countries", style = TvType.name, modifier = Modifier.padding(horizontal = 14.dp))
+    TvButtons(Modifier.padding(top = 8.dp)) {
+        TvButton(if (quick) "Stop · ${(reach.progress * 100).toInt()}%" else "Test all servers",
+            { said = if (quick) { core.cancelReach(); null } else core.quickTest().takeIf { !it.ok } },
+            Modifier.width(206.dp), enabled = n > 0 && (quick || !reach.running), progress = if (quick) reach.progress else null)
+        TvButton(if (setup.running) "Getting them…" else "Get them again",
+            { said = null; scope.launch { core.prepareServers().let { if (!it.ok) said = it } } },
+            Modifier.width(196.dp), enabled = !setup.running)
+    }
+    TvSaid(when {
+        said != null -> said!!.text
+        quick -> stageNote(reach)
+        setup.running && run.total > 0 -> "Checking addresses, ${run.done} of ${run.total}"
+        setup.running -> "Asking your providers for their servers…"
+        setup.step == "failed" -> setup.error
+        reach.said.isNotEmpty() && reach.code == QUICK -> reach.said
+        else -> "A test shows which servers answer from here and how fast. It signs in to nothing. " +
+            "To test one country with your account, open it under Change server."
+    }, bad = said?.ok == false || setup.step == "failed")
+}
+
+@Composable
+private fun SplitPage(core: RelayCore, opened: FocusRequester, onApps: () -> Unit) {
+    val plan by core.split.collectAsStateWithLifecycle()
+    val guard by core.webrtcGuard.collectAsStateWithLifecycle()
+    val pending by core.splitPending.collectAsStateWithLifecycle()
+    val say = mapOf(SplitMode.OFF to ("Everything through Relay" to "no exceptions"),
+        SplitMode.BYPASS to ("Everything except the list" to "what is listed goes straight out"),
+        SplitMode.ONLY to ("Only the list" to "the rest goes straight out"))
+    SplitMode.entries.forEach { m ->
+        val on = plan.mode == m
+        TvRow(say.getValue(m).first, note = say.getValue(m).second, end = {
+            Box(Modifier.size(20.dp).clip(CircleShape).background(if (on) Tone.teal else Tone.wash.copy(alpha = 0.15f)),
+                contentAlignment = androidx.compose.ui.Alignment.Center) {
+                if (on) Icon(Glyph.check, "chosen", Modifier.size(13.dp), tint = Tone.tealInk)
+            }
+        }) { core.setSplitMode(m) }
+    }
+    Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth().height(1.dp).background(Tone.line))
+    val use = plan.mode != SplitMode.OFF
+    TvSwitch("Iranian sites and apps", listOfNotNull("banks, shops and apps that refuse a foreign address",
+        plan.iranOwn.size.takeIf { it > 0 }?.let { "$it added" },
+        plan.iranOff.size.takeIf { it > 0 }?.let { "$it taken out" }).joinToString(" · "), plan.iran, enabled = use) {
+        core.setSplitIran(it) }
+    TvRow("Apps", Modifier.focusRequester(opened), note = if (plan.apps.isEmpty()) "none chosen" else "${plan.apps.size} chosen", enabled = use, end = {
+        Icon(Glyph.chevRight, null, Modifier.size(18.dp), tint = Tone.textOff) }, onClick = onApps)
+    TvSwitch("Leak protection", "no app's UDP goes around the exit", guard) { core.setWebrtcGuard(it) }
+    TvSaid(when {
+        pending -> "Changed while connected: used from the next connect."
+        use && plan.empty -> "Nothing is listed, so everything still goes through Relay."
+        plan.iran && use -> leakSaid(guard, plan.mode).removeSuffix(" Turn it on in Settings.")
+        plan.domains.isNotEmpty() -> "${plan.domains.size} sites of your own came from the phone."
+        else -> "The sites themselves are edited on the phone and sent with Link."
+    })
+}
+
+@Composable
+private fun RelayPage(core: RelayCore, onLink: () -> Unit, onType: () -> Unit) {
+    val tunnel by core.tunnel.collectAsStateWithLifecycle()
+    val way by core.way.collectAsStateWithLifecycle()
+    val conn by core.conn.collectAsStateWithLifecycle()
+    val busy = conn.mode == Mode.ON || conn.mode == Mode.BUSY
+    if (tunnel.ready) {
+        TvSwitch("Go by way of your server", tunnel.domain, way == Way.SERVER_EXIT, enabled = !busy) {
+            core.setWay(if (it) Way.SERVER_EXIT else Way.PROVIDER) }
+        TvSaid(if (busy) "Disconnect to change this." else "Your line sees only your server, and the server reaches the " +
+            "one you chose. For lines that block the providers.")
+    } else TvSaid("No relay server is set up. With one, your line sees only your own server, which then reaches the VPN server for you.")
+    TvButtons {
+        TvButton("Bring it from the phone", onLink, Modifier.width(236.dp))
+        TvButton("Type its key", onType, Modifier.width(150.dp))
+    }
+}
+
+@Composable
+private fun TvPageItself(core: RelayCore) {
+    val ctx = LocalContext.current
+    val lan by core.allowLan.collectAsStateWithLifecycle()
+    var said by remember { mutableStateOf("") }
+    TvSwitch("Reach the local network", "casting, a NAS and other devices at home stay reachable", lan) {
+        said = if (core.setAllowLan(it)) "Takes effect on the next connect." else "" }
+    var boot by remember { mutableStateOf(com.erelay.relay.BootReceiver.on(ctx)) }
+    TvSwitch("Connect when the TV starts", "waits for the network, then connects to your chosen server", boot) {
+        com.erelay.relay.BootReceiver.set(ctx, it)
+        boot = it
+        said = when {
+            !it -> ""
+            !core.picked.value.startsWith("file:") -> "Choose a server first, or there is nothing to connect to."
+            android.net.VpnService.prepare(ctx) != null -> "Connect once by hand first, so that Android can ask its question."
+            else -> "This is for a full restart. Waking from sleep is not one."
+        }
+    }
+    // Only where it was asked for: a television has no other layout to go back to.
+    if (!Device.detected(ctx)) TvSwitch("TV layout", "made for a remote; off goes back to the phone's", true) {
+        useTvLayout(ctx, false) }
+    TvSaid(said)
+}
+
+/** Changes which window this device opens, and opens it. */
+fun useTvLayout(ctx: Context, on: Boolean) {
+    ctx.getSharedPreferences("relay", Context.MODE_PRIVATE).edit().putBoolean(Device.LAYOUT, on).commit()
+    Device.read(ctx)
+    // Its switch is on the television's own page, which is about to go.
+    if (!on) com.erelay.relay.BootReceiver.set(ctx, false)
+    ctx.startActivity(Intent(ctx, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+}
+
+@Composable
+private fun AboutPage(core: RelayCore, opened: FocusRequester, onReport: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val update by core.update.collectAsStateWithLifecycle()
+    var said by remember { mutableStateOf<Said?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    Text("Relay ${core.appVersion}", style = TvType.name, modifier = Modifier.padding(horizontal = 14.dp))
+    Text("core ${core.version}", style = TvType.mono.copy(fontSize = 14.sp), modifier = Modifier.padding(horizontal = 14.dp))
+    TvButtons(Modifier.padding(top = 10.dp)) {
+        val u = update
+        TvButton(when { asking -> "Asking…"; u != null -> com.erelay.relay.ui.updateSaid(u); else -> "Check for updates" }, {
+            if (u != null) { if (u.phase.isEmpty()) core.installUpdate() } else if (!asking) {
+                asking = true
+                scope.launch {
+                    val a = withContext(Dispatchers.IO) { com.erelay.relay.Updates.check(core.appVersion) }
+                    core.heardOf(a)
+                    said = if (!a.ok) Said.no(a.error) else if (a.newer) null else Said(true, "This is the newest.")
+                    asking = false
+                }
+            }
+        }, Modifier.width(220.dp), strong = u != null)
+        TvButton("Report a problem", onReport, Modifier.width(196.dp).focusRequester(opened))
+    }
+    TvSaid(update?.error?.ifEmpty { null } ?: said?.text.orEmpty(), bad = said?.ok == false || update?.error?.isNotEmpty() == true)
+}
+
+/** The split tunnel's apps, the chosen ones first. Laid out once, so none jumps from under the remote. */
+@Composable
+private fun TvApps(core: RelayCore) {
+    val plan by core.split.collectAsStateWithLifecycle()
+    val apps by produceState<List<InstalledApp>?>(null) {
+        value = core.installedApps().let { all -> val on = core.split.value.apps
+            all.sortedWith(compareBy({ it.pkg !in on }, { it.label.lowercase() })) }
+    }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(apps != null) { if (!apps.isNullOrEmpty()) try { first.requestFocus() } catch (e: Exception) { } }
+    Row(Modifier.fillMaxSize().background(Tone.bg)) {
+        Column(Modifier.width(330.dp).padding(start = TV_SIDE, top = TV_TOP + 8.dp)) {
+            Text("Apps", style = TvType.big)
+            Spacer(Modifier.height(12.dp))
+            Text(if (plan.mode == SplitMode.ONLY) "The apps switched on go through Relay. The rest go straight out."
+                else "The apps switched on go straight out, not through Relay.", style = TvType.body)
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(),
+            contentPadding = PaddingValues(start = 40.dp, end = TV_SIDE, top = TV_TOP, bottom = TV_TOP)) {
+            if (apps == null) item { TvSaid("Reading the apps…") }
+            items(apps.orEmpty(), key = { it.pkg }) { a ->
+                val on = a.pkg in plan.apps
+                TvSwitch(a.label, if (a.iranian && plan.iran) "on the Iranian list already" else "", on,
+                    if (a.pkg == apps?.firstOrNull()?.pkg) Modifier.focusRequester(first) else Modifier) {
+                    core.setSplitApp(a.pkg, it) }
+            }
+        }
+    }
+}
+
+/**
+ * The problem report: read here, sent from a phone. A television has no
+ * browser worth the name and GitHub's form does not fit in a code, so the
+ * code opens the report off the television itself, with the button on it.
+ */
+@Composable
+private fun TvReport(core: RelayCore) {
+    val text = remember { core.reportText() }
+    var code by remember { mutableStateOf("") }
+    var said by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        val key = LinkPayload.newKey()
+        val server = LinkServer("", key, text to com.erelay.relay.Report.issueUrl(
+            "Problem report: Relay ${core.appVersion} on Android TV", text))
+        val host = LinkAddress.mine()
+        try {
+            if (host != null && server.start()) code = "http://$host:${server.port}/${LinkAddress.encode(key)}"
+            else said = "This TV is on no network, so a phone cannot open it."
+            kotlinx.coroutines.awaitCancellation()
+        } finally {
+            server.close()
+        }
+    }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { try { first.requestFocus() } catch (e: Exception) { } }
+    Row(Modifier.fillMaxSize().background(Tone.bg).padding(start = TV_SIDE, end = TV_SIDE, top = TV_TOP + 8.dp)) {
+        Column(Modifier.width(300.dp)) {
+            Text("Report a problem", style = TvType.big.copy(fontSize = 30.sp))
+            Spacer(Modifier.height(10.dp))
+            Text(said.ifEmpty { "Scan this on the same Wi-Fi. Your phone shows the report and opens GitHub's form. Issues there are public." },
+                style = TvType.note)
+            Spacer(Modifier.height(18.dp))
+            if (code.isNotEmpty()) QrCode(code, 230.dp)
+        }
+        Spacer(Modifier.width(48.dp))
+        Column(Modifier.weight(1f)) {
+            TvWord("Read on", { scope.launch { scroll.animateScrollTo(if (scroll.value >= scroll.maxValue) 0 else scroll.value + 500) } },
+                Modifier.focusRequester(first))
+            Text(text, style = Type.mono.copy(fontSize = 14.sp, lineHeight = 20.sp, color = Tone.textMuted),
+                modifier = Modifier.padding(start = 12.dp, top = 6.dp).verticalScroll(scroll))
+        }
+    }
+}

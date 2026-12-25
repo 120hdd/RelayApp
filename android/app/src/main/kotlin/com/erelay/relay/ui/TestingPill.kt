@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -34,7 +33,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.erelay.relay.data.QUICK
@@ -103,12 +101,7 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
                 lerp(Tone.wash.copy(alpha = 0.1f), Tone.teal.copy(alpha = 0.85f), relayLine)
                     .let { it.copy(alpha = it.alpha * (1f - fill)) }, shape)
             .background(FILL, alpha = fill)
-            .pointerInput(running, other) {
-                detectTapGestures(
-                    onTap = { if (running) onStop() else if (!other) onRun() },
-                    onLongPress = { onHold() },
-                )
-            }
+            .press(shape = shape, feel = null, onHold = onHold) { if (running) onStop() else if (!other) onRun() }
             .padding(start = 11.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

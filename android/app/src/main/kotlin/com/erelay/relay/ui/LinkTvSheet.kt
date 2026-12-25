@@ -1,0 +1,119 @@
+package com.erelay.relay.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.erelay.relay.data.Account
+import com.erelay.relay.data.RelayCore
+import com.erelay.relay.data.Said
+import com.erelay.relay.link.LinkAddress
+import com.erelay.relay.ui.theme.Tone
+import com.erelay.relay.ui.theme.Type
+import kotlinx.coroutines.launch
+
+/**
+ * A television's code was scanned: which accounts go to it. Nothing leaves
+ * before Send is pressed, and the name and address it would go to are here to
+ * be looked at first - a code is easy to print and stick over another.
+ */
+@Composable
+fun LinkTvSheet(
+    to: LinkAddress?, core: RelayCore, accounts: List<Account>,
+    /** Your relay server's address, or "" without one. */
+    relayHost: String,
+    onAdd: () -> Unit,
+    /** A sign-in is open over this: Back is its own. */
+    covered: Boolean,
+    onClose: () -> Unit,
+) {
+    // Kept while the sheet sinks away, when [to] is already gone.
+    var last by remember { mutableStateOf(to) }
+    if (to != null) last = to
+    val scope = rememberCoroutineScope()
+    var off by remember { mutableStateOf(emptySet<String>()) }
+    var relay by remember { mutableStateOf(true) }
+    var sites by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var said by remember { mutableStateOf<Said?>(null) }
+    LaunchedEffect(to) {
+        if (to != null) { off = emptySet(); relay = true; sites = true; busy = false; said = null }
+    }
+    val usable = accounts.filter { it.signedIn }
+    val chosen = usable.map { it.id }.toSet() - off
+    val tv = last?.name?.ifEmpty { null } ?: "your TV"
+    val done = said?.ok == true
+
+    Sheet(to != null, "Link a TV", tv, { if (!busy) onClose() }) {
+        if (done) {
+            Spacer(Modifier.height(20.dp))
+            Icon(Glyph.check, null, Modifier.size(34.dp), tint = Tone.mint)
+            Spacer(Modifier.height(14.dp))
+            Text("Sent to $tv", style = Type.title.copy(fontSize = 24.sp))
+            Spacer(Modifier.height(8.dp))
+            Text("It has ${said?.text}, and can connect by itself from now on. A password you change later " +
+                "has to be sent again.", style = Type.body)
+            Spacer(Modifier.height(24.dp))
+            Btn("Done", onClose, Modifier.fillMaxWidth().height(52.dp), strong = true)
+            return@Sheet
+        }
+        Text("Relay on the TV will sign in with what you send, the way this phone does. It goes " +
+            "straight to the TV, encrypted for the code on its screen.", style = Type.body)
+        SetCap("Accounts", end = if (usable.isEmpty()) null else "${chosen.size} of ${usable.size}")
+        SetGroup {
+            usable.forEachIndexed { i, a ->
+                if (i > 0) RowLine()
+                SRow(a.providerName, a.label.takeIf { it != a.providerName }, brandMark(a.provider),
+                    iconTint = brandColor(a.provider),
+                    end = { Toggle(a.id in chosen, { on -> off = if (on) off - a.id else off + a.id }, !busy) })
+            }
+            if (usable.isNotEmpty()) RowLine()
+            SRow(if (usable.isEmpty()) "Sign in to an account" else "Sign in to another", null, Glyph.plus) {
+                if (!busy) onAdd()
+            }
+        }
+        SetCap("With them")
+        SetGroup {
+            if (relayHost.isNotEmpty()) {
+                SRow("Your relay server", relayHost, Glyph.tower, end = { Toggle(relay, { relay = it }, !busy) })
+                RowLine()
+            }
+            SRow("Sites that go around Relay", "your split tunnel and Iranian sites, not its apps", Glyph.route,
+                end = { Toggle(sites, { sites = it }, !busy) })
+        }
+        Spacer(Modifier.height(20.dp))
+        val anything = chosen.isNotEmpty() || (relay && relayHost.isNotEmpty())
+        Btn(if (busy) "Sending…" else "Send to $tv", {
+            val at = to
+            if (at != null) {
+                busy = true
+                said = null
+                scope.launch {
+                    said = core.linkSend(at, chosen, relay && relayHost.isNotEmpty(), sites)
+                    busy = false
+                }
+            }
+        }, Modifier.fillMaxWidth().height(52.dp), strong = true, enabled = anything && !busy && !covered)
+        said?.let { SaidLine(it.text, bad = !it.ok) }
+        Box(Modifier.fillMaxWidth().padding(top = 14.dp), contentAlignment = Alignment.CenterStart) {
+            Text(last?.wifi?.let { "Goes to the TV's own Wi-Fi, ${it.name}. Android asks you to join it, and this " +
+                "phone leaves it when the sending is done." }
+                ?: "Goes to ${last?.host}, on your network. Not your TV? Close this.", style = Type.rowNote)
+        }
+    }
+}

@@ -1,6 +1,5 @@
 package com.erelay.relay.ui
 
-import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,7 +42,9 @@ enum class Over2 { NONE, SOURCES, ADD_ACCOUNT }
  * and hands every other action straight to the core.
  */
 @Composable
-fun Root(core: RelayCore, homeAsks: Int = 0) {
+fun Root(core: RelayCore, homeAsks: Int = 0,
+         linkTo: com.erelay.relay.link.LinkAddress? = null,
+         onLink: (com.erelay.relay.link.LinkAddress?) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -91,8 +92,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
     }
     // Which provider the add-account sheet opens on: the card it came from.
     var addFor by rememberSaveable { mutableStateOf("surfshark") }
-    var said by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var pendingCode by rememberSaveable { mutableStateOf("auto") }
+    val connector = rememberConnector(core)
     // How long the last tunnel carried, for the line after it closes.
     var lastSince by remember { mutableStateOf(0L) }
     var closedMinutes by remember { mutableStateOf<Int?>(null) }
@@ -135,44 +135,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             closedMinutes = minutes(lastSince)
             lastSince = 0
         }
-        if (conn.mode != Mode.OFF) said = null
+        if (conn.mode != Mode.OFF) connector.said = null
     }
 
-    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        if (r.resultCode == Activity.RESULT_OK) {
-            val out = core.connect(pendingCode)
-            if (!out.ok) said = out.text to true
-        } else {
-            core.consentRefused()
-        }
-    }
-
-    fun consentThenConnect(code: String) {
-        val ask = core.consent()
-        if (ask != null) {
-            consent.launch(ask)
-        } else {
-            val out = core.connect(code)
-            if (!out.ok) said = out.text to true
-        }
-    }
-
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        // Whatever the answer, the connect it interrupted goes ahead.
-        consentThenConnect(pendingCode)
-    }
-
-    fun connect(code: String) {
-        pendingCode = code
-        said = null
-        core.ready().let { if (!it.ok) { said = it.text to true; return } }
-        if (core.shouldAskNotifications()) {
-            core.askedNotifications()
-            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        consentThenConnect(code)
-    }
+    fun connect(code: String) = connector.connect(code)
 
     // A folder of configs, from Android's own picker. Copied in by the core.
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -209,6 +175,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
     }
     val notes by core.notes.collectAsStateWithLifecycle()
     val notesSeen by core.notesSeen.collectAsStateWithLifecycle()
+    // The camera, for the code on a television's screen.
+    var scanTv by rememberSaveable { mutableStateOf(false) }
     var relaySheet by rememberSaveable { mutableStateOf(false) }
     // NordVPN's sign-in window: opened from Add account, over everything else.
     var nordSheet by rememberSaveable { mutableStateOf(false) }
@@ -239,7 +207,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
         }
     }
 
-    val (hint, hintBad) = said ?: hintOf(conn, way, seen, seenFailed, loaded, serverCount,
+    val (hint, hintBad) = connector.said ?: hintOf(conn, way, seen, seenFailed, loaded, serverCount,
         countries.size, hasCredentials, picked, names, closedMinutes)
     // Every line the home screen says goes to the bell, as on the desktop.
     LaunchedEffect(hint, hintBad) { core.note(hint, hintBad) }
@@ -282,7 +250,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
                 known = countries.mapTo(HashSet()) { it.code.substringBefore('/').lowercase() },
                 serverCount = serverCount, loaded = loaded, hasCredentials = hasCredentials,
                 deadCount = dead.dead, hint = hint, hintBad = hintBad, feel = feel,
-                retryAt = if (said == null && conn.mode == Mode.FAIL)
+                retryAt = if (connector.said == null && conn.mode == Mode.FAIL)
                     turnedAwayUntil(conn.failure.orEmpty()) else 0,
                 relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen,
             ),
@@ -350,6 +318,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             onAddAccount = { provider -> addFor = provider; over2 = Over2.ADD_ACCOUNT },
             onImport = { importer.launch(null) },
             onDrop = { over = Over.DROP },
+            onLinkTv = { scanTv = true },
             notice = notice,
             start = prefsStart,
             feel = feel,
@@ -400,6 +369,13 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
                 core.accountAdded(added)
             })
 
+        // Under the sign-in windows: an account can be added on the way.
+        LinkTvSheet(linkTo, core, accounts, relayHost = if (tunnel.ready) tunnel.domain else "",
+            onAdd = { addFor = ""; over2 = Over2.ADD_ACCOUNT },
+            covered = over2 != Over2.NONE || nordSheet || firefoxSheet,
+            onClose = { onLink(null) })
+        ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
+
         FirefoxLoginWindow(
             open = firefoxSheet,
             lend = { core.lendPageProxy() },
@@ -446,7 +422,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
  * The line under the card. The desktop's sentences, with the ones about
  * Windows said the way a phone means them.
  */
-private fun hintOf(
+internal fun hintOf(
     conn: com.erelay.relay.data.Conn, way: Way, seen: com.erelay.relay.data.Place?,
     seenFailed: Boolean, loaded: Boolean, serverCount: Int, countries: Int,
     hasCredentials: Boolean, picked: String, names: Map<String, String>, closedMinutes: Int?,
@@ -518,8 +494,10 @@ fun refusalSaid(why: String): String {
         return "The server $kind instead of connecting. Try another server; if they all say it, " +
             "check under Settings → Accounts that your plan is still running."
     return when (kind) {
-        "no internet" -> "This phone has no internet right now. Check Wi-Fi or mobile data, then connect again."
-        "blocked on this phone" -> "Something on this phone blocked the connection: another VPN, a firewall " +
+        "no internet" -> if (com.erelay.relay.Device.tv)
+            "This TV has no internet right now. Check its Wi-Fi or network cable, then connect again."
+            else "This phone has no internet right now. Check Wi-Fi or mobile data, then connect again."
+        "blocked on this phone" -> "Something on this ${com.erelay.relay.Device.word} blocked the connection: another VPN, a firewall " +
             "or a data saver. The server was never reached."
         "timed out", "filtered" -> "The servers did not answer. Your line may be blocking them: pick another " +
             "place, or try again later."

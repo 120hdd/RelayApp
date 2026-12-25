@@ -66,7 +66,7 @@ private val SPLIT_SAID = mapOf(
 /** Why Iranian sites turns Leak protection on, and what is open while it is off. */
 internal fun leakSaid(guard: Boolean, mode: SplitMode): String {
     val how = if (mode == SplitMode.BYPASS)
-        "an app can reach an Iranian address straight from this phone over WebRTC and learn your real address"
+        "an app can reach an Iranian address straight from this ${com.erelay.relay.Device.word} over WebRTC and learn your real address"
     else "your browser can give away your real address over WebRTC"
     return if (guard) "Leak protection is on with Iranian sites. Without it, $how."
         else "Leak protection is off: $how. Turn it on in Settings."

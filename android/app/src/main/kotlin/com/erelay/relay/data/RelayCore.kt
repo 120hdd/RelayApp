@@ -1654,6 +1654,49 @@ class RelayCore(private val app: Application) {
         Said.OK
     }
 
+    // -- a television and a phone (link/) -----------------------------------------
+
+    /** Accounts, their servers and settings to the television at [to]. */
+    suspend fun linkSend(to: com.erelay.relay.link.LinkAddress, ids: Set<String>, relay: Boolean,
+                         sites: Boolean): Said = withContext(io) {
+        val packed = try {
+            com.erelay.relay.link.LinkShare.pack(app, prefs, com.erelay.relay.Device.name(app), ids, relay, sites)
+        } catch (e: Exception) {
+            Log.w(RelayVpnService.TAG, "link: ${e.message}")
+            return@withContext Said.no("The accounts could not be read on this phone.")
+        }
+        com.erelay.relay.link.LinkSend.send(app, to, packed)
+    }
+
+    /** What a phone sent, put in place. Blocks: the link server's own thread calls it. */
+    fun linkTake(packed: ByteArray): Said {
+        if (RelayVpnService.exitAddress.isNotEmpty() || _conn.value.mode == Mode.BUSY) {
+            return Said.no("Disconnect Relay on the TV first, then send again.")
+        }
+        val got = try {
+            com.erelay.relay.link.LinkShare.land(app, prefs, packed)
+        } catch (e: Exception) {
+            Log.w(RelayVpnService.TAG, "link: ${e.message}")
+            return Said.no("The TV could not read what was sent. Update Relay on both, then try again.")
+        }
+        if (got.accounts.isEmpty() && !got.relay) return Said.no("There was nothing in it to sign in with.")
+        _tunnel.value = readTunnel()
+        _export.update { readExport(it) }
+        _split.value = readSplit()
+        _webrtcGuard.value = guardWanted(prefs)
+        if (got.relay && got.way == Way.SERVER_EXIT.key && _tunnel.value.ready) setWay(Way.SERVER_EXIT)
+        markIntroSeen()
+        scope.launch {
+            refreshAccounts()
+            refreshList()
+            // Whatever came without its servers gets them here.
+            if (PROVIDERS.any { it in got.accounts && (_cards.value[it]?.servers ?: 0) == 0 }) prepareServers()
+        }
+        val who = got.accounts.distinct().map(Accounts::title) + listOfNotNull("your relay server".takeIf { got.relay })
+        return Said(true, if (who.size < 2) who.joinToString() else
+            who.dropLast(1).joinToString(", ") + " and " + who.last())
+    }
+
     private class Signin(val username: String, val password: String, val label: String)
 
     @Volatile private var pending: Signin? = null
@@ -2527,8 +2570,11 @@ class RelayCore(private val app: Application) {
         val pm = app.packageManager
         val iran = iranSet()
         val launchable = try {
-            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-                .mapNotNull { it.activityInfo?.packageName }.toSet()
+            // A television's apps have an icon in its own launcher and often
+            // nowhere else.
+            listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER).flatMap {
+                pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(it), 0)
+            }.mapNotNull { it.activityInfo?.packageName }.toSet()
         } catch (e: Exception) {
             emptySet<String>()
         }
@@ -3121,7 +3167,8 @@ class RelayCore(private val app: Application) {
         return com.erelay.relay.Report.build(listOf(
             "Relay" to "$appVersion, core $version",
             "Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), " +
-                "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+                "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}" +
+                if (com.erelay.relay.Device.tv) ", TV" else "",
             "Connection" to _conn.value.mode.name.lowercase(),
             "Accounts" to roster.map { it.providerName }.distinct().sorted().joinToString(", ").ifEmpty { "none" },
             "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +

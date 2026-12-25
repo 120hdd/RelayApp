@@ -138,6 +138,18 @@ Tap **Change** to pick another country.
 
 When a new version is out, an **Update** button appears on the home screen.
 
+### On a TV
+
+The same APK runs on Android TV, Google TV, TV boxes and Fire TV, from Android 7 up. The newest Fire TV sticks run Vega OS, which is not Android, and cannot install it.
+
+1. Put the `.apk` on the TV: with a USB stick and a file manager, or with an app such as **Downloader** or **Send Files to TV**. The TV asks once to allow installing from that app.
+2. Set up Relay on your phone first. Then open Relay on the TV; it shows a code.
+3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send.
+4. Not on the same Wi-Fi? Press **Not on the same Wi-Fi** on the TV, then on the phone open **Settings → Link a TV** and scan. The phone joins the TV's own Wi-Fi for a moment. Before Android 10 you join it by hand, with the name and password the TV shows.
+5. Press **See the servers**, test them, and choose one.
+
+**Settings → This TV → Connect when the TV starts** connects by itself after a restart.
+
 ### If something goes wrong
 
 - If signing in or downloading the server list fails, check that your other VPN is on.

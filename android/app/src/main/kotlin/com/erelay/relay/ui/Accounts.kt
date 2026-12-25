@@ -263,7 +263,7 @@ fun AddAccount(
         ) {
             Icon(Glyph.key, null, Modifier.size(16.dp), tint = Tone.ok)
             Spacer(Modifier.width(10.dp))
-            Text("Kept on this phone, encrypted with a key the Android keystore holds. " +
+            Text("Kept on this ${com.erelay.relay.Device.word}, encrypted with a key the Android keystore holds. " +
                 "Sent only to ${who.label}.", style = Type.small)
         }
 

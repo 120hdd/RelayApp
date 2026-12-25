@@ -95,6 +95,7 @@ fun Prefs(
     onAddAccount: (String) -> Unit,
     onImport: () -> Unit,
     onDrop: () -> Unit,
+    onLinkTv: () -> Unit,
     notice: String,
     feel: com.erelay.relay.data.Feel,
     onFeel: (com.erelay.relay.data.Feel) -> Unit,
@@ -135,7 +136,7 @@ fun Prefs(
         scroll = screen != Screen.APPS && screen != Screen.IRAN,
     ) {
         when (screen) {
-            Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel) { screen = it }
+            Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel, onLinkTv) { screen = it }
             Screen.ACCOUNTS -> if (prov.isEmpty()) {
                 AccountsList(core, accounts, cards, onAddAccount) { prov = it }
             } else {
@@ -169,7 +170,7 @@ fun Prefs(
 private fun Menu(
     core: RelayCore,
     cards: Map<String, ProviderCard>, accounts: List<Account>, tunnel: TunnelPlan, serverCount: Int,
-    feel: com.erelay.relay.data.Feel, go: (Screen) -> Unit,
+    feel: com.erelay.relay.data.Feel, onLinkTv: () -> Unit, go: (Screen) -> Unit,
 ) {
     val ready = PROVIDERS.count { cards[it]?.usable == true }
     Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -198,6 +199,8 @@ private fun Menu(
             RowLine()
         }
         SRow("Share this connection", "Wi-Fi and hotspot, with a password", Glyph.wifi) { go(Screen.SHARE) }
+        RowLine()
+        SRow("Link a TV", "send your accounts to Relay on a television", Glyph.tv, onClick = onLinkTv)
         RowLine()
         PrivacyRows(core)
     }
@@ -1070,6 +1073,15 @@ private fun Look(feel: com.erelay.relay.data.Feel, onFeel: (com.erelay.relay.dat
         ToggleRow("Show the traffic meter",
             "The live wave of what is going up and down while connected.",
             feel.meter) { onFeel(feel.copy(meter = it)) }
+    }
+
+    // A box that says it is a tablet opens here, and has a remote and no finger.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Pane(icon = Glyph.tv, title = "Television") {
+        ToggleRow("TV layout",
+            "For a TV box that opened this phone layout: one made for a remote. It is switched back " +
+                "there, under Settings, This TV.",
+            false) { if (it) com.erelay.relay.ui.tv.useTvLayout(ctx, true) }
     }
 }
 

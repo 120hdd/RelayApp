@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Only for "Connect when the TV starts", which is off until asked for. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!--
         So the connections sheet can say "Telegram" rather than "uid 10331".
@@ -29,13 +31,43 @@
          Android's installer (Updates.kt). Android asks the person once. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- OpenGL ES 3.0 for the orb. Every phone this app runs on has it. -->
-    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <!-- Linking a TV to a phone that is not on its Wi-Fi (link/LinkDirect.kt).
+         The TV makes a small network of its own and the phone joins it. To
+         Android 12 and older, making one counts as knowing where the device
+         is, hence the location line: it is asked for on a TV, when that
+         button is pressed, and never on a phone. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" tools:targetApi="33" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <!-- Settings, Link a TV: the camera reads the code on the TV's screen. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- OpenGL ES 3.0 for the orb. Every phone this app runs on has it; a
+         cheap TV box may not, and its window has no orb. -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+
+    <!-- One APK for phones and televisions, which have no touch screen and
+         never stand upright. -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
+    <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <application
         android:name=".RelayApp"
         android:label="Relay"
         android:icon="@mipmap/ic_launcher"
+        android:banner="@drawable/tv_banner"
         android:allowBackup="false"
         android:theme="@style/Theme.Relay">
 
@@ -50,9 +82,33 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The page a television's code opens (link/LinkPage.kt) hands over
+                 to this. Nothing is sent without being asked here first. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="relaytv" />
+            </intent-filter>
             <!-- Long-pressing the quick-settings tile opens the window. -->
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+        </activity>
+
+        <!-- The television's window: the same app laid out across, for a
+             remote. MainActivity hands over to it wherever Device.tv says. -->
+        <activity
+            android:name=".TvActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustPan"
+            tools:ignore="DiscouragedApi">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
 
@@ -78,6 +134,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Connects as the TV starts. Off here, and switched on by its own
+             setting (Settings, This TV). -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
 
         <!-- The quick-settings tile: one press to connect, one to stop. -->
         <service

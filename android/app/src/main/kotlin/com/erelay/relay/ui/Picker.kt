@@ -105,7 +105,7 @@ class PickerModel(
  * searches name, code and alias with a forgiving threshold. A prefix beats
  * a substring beats letters in order; nothing else matches.
  */
-private fun score(c: Country, q: String): Int? {
+internal fun score(c: Country, q: String): Int? {
     if (q.isEmpty()) return 0
     val hay = listOf(c.name.lowercase(), c.code.lowercase()) + c.alias.map { it.lowercase() }
     var best: Int? = null
@@ -130,14 +130,14 @@ private fun inOrder(h: String, q: String): Boolean {
 }
 
 /** Starred itself, or one of its cities is: either way it goes to the top. */
-private fun Country.starredIn(favourites: Set<String>) =
+internal fun Country.starredIn(favourites: Set<String>) =
     code in favourites || cities.any { it.code in favourites }
 
 /**
  * The desktop's order: starred first, then the ones that are not known dead,
  * then by the chosen measure.
  */
-private fun ordered(list: List<Country>, sort: Sort, favourites: Set<String>): List<Country> =
+internal fun ordered(list: List<Country>, sort: Sort, favourites: Set<String>): List<Country> =
     list.sortedWith(
         compareBy<Country>({ !it.starredIn(favourites) }, { it.blocked })
             .then(when (sort) {
@@ -375,7 +375,7 @@ private fun Heading(text: String, n: Int) {
 }
 
 /** What a run is doing now, said by stage: a count that goes back to the start reads as stuck. */
-private fun stageNote(r: ReachRun): String = when {
+internal fun stageNote(r: ReachRun): String = when {
     r.again > 0 -> "Asking ${r.again} that did not answer once more…"
     r.phase == "pinging" -> "Pinging ${r.done} of ${r.total}…"
     r.phase == "checking" -> "Checking ${r.done} of ${r.total}…"
@@ -492,7 +492,7 @@ private fun SourceHead(name: String, count: String, onClick: () -> Unit) {
 }
 
 /** A round time, coloured by how good it is. */
-private fun pingTone(ms: Int) = when {
+internal fun pingTone(ms: Int) = when {
     ms < 150 -> Tone.ok
     ms < 300 -> Tone.work
     else -> Tone.fail
@@ -638,7 +638,7 @@ private fun Bolt(testing: Boolean, size: Dp = 36.dp, onClick: () -> Unit) {
 }
 
 /** The core's word for why an exit failed, said for a person. */
-private fun failReason(why: String): String = when {
+internal fun failReason(why: String): String = when {
     why.isEmpty() -> "It did not answer."
     // Answered the server, signed in, and then carried next to nothing up
     // from there: the line throttles some exits' upload (core carryPass).
