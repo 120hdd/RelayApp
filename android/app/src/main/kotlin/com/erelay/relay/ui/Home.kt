@@ -95,6 +95,8 @@ data class HomeState(
     val deadCount: Int,
     val hint: String,
     val hintBad: Boolean,
+    /** When a server that turned the account away may be asked again, epoch seconds; 0 for no wait. */
+    val retryAt: Long = 0,
     val feel: com.erelay.relay.data.Feel = com.erelay.relay.data.Feel(),
     /** Every country on offer, by code: the nodes the route globe lights. */
     val known: Set<String> = emptySet(),
@@ -176,7 +178,7 @@ fun Home(
                     ConnCard(s, onWay, onPick, onCopy, onRelay)
                     GoButton(s.conn.mode, enabled = s.conn.mode == Mode.BUSY || s.conn.mode == Mode.ON || s.canStart,
                         onAct)
-                    Hint(s.hint, s.hintBad)
+                    Hint(s.hint, s.hintBad, s.retryAt)
                 }
             }
         }
@@ -674,7 +676,19 @@ private fun Side(
 
 /** The line under the button, between two hairlines: `.home-hint`. */
 @Composable
-private fun Hint(text: String, bad: Boolean) {
+private fun Hint(text: String, bad: Boolean, retryAt: Long = 0) {
+    if (retryAt > 0) {
+        var now by remember(retryAt) { mutableStateOf(System.currentTimeMillis() / 1000) }
+        LaunchedEffect(retryAt) {
+            while (now < retryAt) {
+                kotlinx.coroutines.delay(1000)
+                now = System.currentTimeMillis() / 1000
+            }
+        }
+        Text(retrySaid(retryAt, now), textAlign = TextAlign.Center,
+            style = Type.rowName.copy(fontFeatureSettings = "tnum"),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+    }
     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         if (text.isNotEmpty()) {

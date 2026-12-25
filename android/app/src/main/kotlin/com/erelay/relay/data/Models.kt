@@ -256,6 +256,10 @@ data class SplitPlan(
     val mode: SplitMode = SplitMode.OFF,
     /** The Iranian preset: the core's domains and ranges, and its list of Iranian apps. */
     val iran: Boolean = true,
+    /** Lines of that preset taken out of it, as they are written there. */
+    val iranOff: List<String> = emptyList(),
+    /** Lines of the person's own put into it, each as the core normalised it. */
+    val iranOwn: List<String> = emptyList(),
     /** Package names the user picked. */
     val apps: Set<String> = emptySet(),
     /** Domains, addresses and ranges, each as the core normalised it. */
@@ -267,6 +271,35 @@ data class SplitPlan(
     /** Nothing listed at all: Only these would then carry nothing, so it carries everything. */
     val empty get() = !iran && apps.isEmpty() && domains.isEmpty()
 }
+
+/** What became of something typed into the Iranian list. */
+data class IranAdded(
+    val said: Said,
+    /** What went into the list, new or put back. */
+    val lines: List<String>,
+    /** What could not be a rule, left in the field to be fixed. */
+    val left: String,
+)
+
+/** [IranAdded] from the core's four piles. */
+fun iranAdded(
+    add: List<String>, back: List<String>, covered: List<Pair<String, String>>, bad: List<String>,
+): IranAdded {
+    val words = mutableListOf<String>()
+    if (bad.isNotEmpty()) words += "Not a domain, an IPv4 address or a range: ${bad.joinToString(", ")}."
+    if (add.isNotEmpty()) words += if (add.size <= 3) "Added ${add.joinToString(", ")}." else "Added ${add.size}."
+    if (back.isNotEmpty()) words += "Put back ${back.joinToString(", ")}."
+    if (covered.size > 1) words += "${covered.size} were on the list already."
+    covered.singleOrNull()?.let { (v, by) ->
+        words += if (v == by) "$v is on the list already." else "$v is on the list already, under $by."
+    }
+    if (words.isEmpty()) words += "Type a domain, an address or a range."
+    val nothing = add.isEmpty() && back.isEmpty() && covered.isEmpty()
+    return IranAdded(Said(bad.isEmpty() && !nothing, words.joinToString(" ")), add + back, bad.joinToString(" "))
+}
+
+/** Whether a line of the split's lists is an address or a range rather than a name. */
+fun isRange(line: String) = Regex("""\d+(\.\d+){3}(/\d+)?""").matches(line)
 
 /** An app the split tunnel's picker offers: one with an icon in the launcher. */
 data class InstalledApp(

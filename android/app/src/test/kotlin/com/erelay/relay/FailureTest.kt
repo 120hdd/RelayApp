@@ -1,6 +1,9 @@
 package com.erelay.relay
 
 import com.erelay.relay.ui.failureSaid
+import com.erelay.relay.ui.retrySaid
+import com.erelay.relay.ui.turnedAwaySaid
+import com.erelay.relay.ui.turnedAwayUntil
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,5 +46,34 @@ class FailureTest {
         val said = failureSaid("credentials-refused: 6 of 6 exits turned this account away",
             "de", emptyMap())
         assertTrue(said, said.contains("manual-setup"))
+    }
+
+    @Test
+    fun oneNordServerRefusingIsAWaitNotTryAgain() {
+        val why = "turned-away: 1 of 1 NordVPN exits refused this account; until 1800000240"
+        val said = failureSaid(why, "file:x", emptyMap())
+        assertTrue(said, said.startsWith("NordVPN turned your account away for now"))
+        assertEquals(1800000240L, turnedAwayUntil(why))
+        assertEquals("Try again in 3:58", retrySaid(1800000240L, 1800000002L))
+        assertEquals("You can try again now", retrySaid(1800000240L, 1800000240L))
+        // Pressed again meanwhile: nobody was asked, and it still says who.
+        assertTrue(failureSaid("turned-away: NordVPN exits refused this account a moment ago; until 5",
+            "auto", emptyMap()).startsWith("NordVPN turned"))
+    }
+
+    @Test
+    fun aRefusalWithNoKnownWaitCountsDownToNothing() {
+        val why = "turned-away: 1 of 1 Surfshark exits refused this account"
+        assertEquals(0L, turnedAwayUntil(why))
+        assertEquals("", retrySaid(0L, 1800000000L))
+        assertEquals("Surfshark turned your account away.", turnedAwaySaid(why))
+        assertTrue(failureSaid(why, "de", emptyMap()).contains("on this server"))
+    }
+
+    @Test
+    fun aRefusedNordAccountIsNotSentToAManualSetupPage() {
+        val said = failureSaid("credentials-refused: 5 of 5 NordVPN exits turned this account away",
+            "de", emptyMap())
+        assertTrue(said, said.contains("few minutes") && !said.contains("manual-setup"))
     }
 }

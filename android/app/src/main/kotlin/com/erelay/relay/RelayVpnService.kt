@@ -415,6 +415,9 @@ class RelayVpnService : VpnService() {
     private class CoreSplit(
         val mode: SplitMode,
         val iran: Boolean,
+        /** Lines taken out of that preset, and put into it, one a line, as saved. */
+        val iranOff: String,
+        val iranOwn: String,
         /** The user's domains, addresses and ranges, one a line, as saved. */
         val entries: String,
         /** The listed apps' uids, comma-joined, when the core is to ask whose a connection is. */
@@ -456,6 +459,8 @@ class RelayVpnService : VpnService() {
         val prefs = getSharedPreferences("relay", MODE_PRIVATE)
         val mode = SplitMode.of(prefs.getString("splitMode", "off"))
         val iran = prefs.getBoolean("splitIran", true)
+        val iranOff = prefs.getString("splitIranOff", "").orEmpty().trim()
+        val iranOwn = prefs.getString("splitIranOwn", "").orEmpty().trim()
         val entries = prefs.getString("splitDomains", "").orEmpty().trim()
         val hasDest = iran || entries.isNotEmpty()
 
@@ -467,7 +472,8 @@ class RelayVpnService : VpnService() {
         // wherever the split sends the rest of what they do.
         val guard = prefs.getBoolean("webrtcGuard", false)
         var guarded = ""
-        fun told(m: SplitMode, uids: String = "") = CoreSplit(m, iran, entries, uids, guarded)
+        fun told(m: SplitMode, uids: String = "") =
+            CoreSplit(m, iran, iranOff, iranOwn, entries, uids, guarded)
 
         if (mode == SplitMode.OFF) {
             leaveSelfOut()
@@ -664,7 +670,7 @@ class RelayVpnService : VpnService() {
             "${s.uids.split(',').count { it.isNotBlank() }} apps by uid, " +
             "line DNS ${dns.ifEmpty { "unknown" }}")
         return try {
-            c.setSplit(s.mode.key, s.iran, s.entries, s.uids, s.guarded, dns)
+            c.setSplit(s.mode.key, s.iran, s.iranOff, s.iranOwn, s.entries, s.uids, s.guarded, dns)
             true
         } catch (e: Exception) {
             fail("the split tunnel settings were not taken: " + (e.message ?: e.toString()).take(140))
@@ -1389,6 +1395,8 @@ class RelayVpnService : VpnService() {
                 (if (exitProvider.isNotEmpty()) exitName else exitAddress)
             text.startsWith("reconnecting") -> "Reconnecting…" to
                 text.removePrefix("reconnecting: ").replaceFirstChar { it.uppercase() }
+            text.startsWith("failed: turned-away") -> "Could not connect" to
+                com.erelay.relay.ui.turnedAwaySaid(text.removePrefix("failed: "))
             text.startsWith("failed") -> "Could not connect" to
                 text.removePrefix("failed: ").replaceFirstChar { it.uppercase() }
             text.startsWith("asked") -> "Connecting…" to "Asked ${asked} of $total exits"

@@ -2360,7 +2360,7 @@ class RelayCore(private val app: Application) {
 
     // -- the split tunnel ----------------------------------------------------------
     //
-    // Four prefs, read by the service when it builds the interface - which is
+    // A few prefs, read by the service when it builds the interface - which is
     // the only moment they can mean anything, since which apps an interface
     // admits is fixed when it is established. So, like the LAN switch, a
     // change takes effect on the next connect, and [splitPending] says so
@@ -2372,6 +2372,8 @@ class RelayCore(private val app: Application) {
     private fun readSplit() = SplitPlan(
         mode = SplitMode.of(prefs.getString("splitMode", "off")),
         iran = prefs.getBoolean("splitIran", true),
+        iranOff = prefLines("splitIranOff").distinct(),
+        iranOwn = prefLines("splitIranOwn").distinct(),
         apps = prefLines("splitApps").toSet(),
         domains = prefLines("splitDomains").distinct(),
     )
@@ -2391,6 +2393,60 @@ class RelayCore(private val app: Application) {
     fun setSplitIran(on: Boolean) {
         prefs.edit().putBoolean("splitIran", on).apply()
         changedSplit(_split.value.copy(iran = on))
+    }
+
+    /** The Iranian preset as it is written: its domains, and its ranges. */
+    suspend fun iranLists(): Pair<List<String>, List<String>> = withContext(io) {
+        fun read(get: () -> String) = try {
+            get().lines().filter { it.isNotEmpty() }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        read { Relay.splitIranDomains() } to read { Relay.splitIranRanges() }
+    }
+
+    private fun editIran(off: List<String>, own: List<String>) {
+        prefs.edit().putString("splitIranOff", off.joinToString("\n"))
+            .putString("splitIranOwn", own.joinToString("\n")).apply()
+        changedSplit(_split.value.copy(iranOff = off, iranOwn = own))
+    }
+
+    /** A line of the preset taken out of it, or put back. */
+    fun flipIran(line: String) {
+        val s = _split.value
+        editIran(if (line in s.iranOff) s.iranOff - line else s.iranOff + line, s.iranOwn)
+    }
+
+    /** A line of the person's own, removed. */
+    fun removeIran(line: String) {
+        val s = _split.value
+        editIran(s.iranOff, s.iranOwn - line)
+    }
+
+    /**
+     * Add what was typed to the Iranian list. The core sorts it out
+     * (split.go's IranCheck): what is new goes in, a line of the preset taken
+     * out before is put back, what the list covers already is said with the
+     * line that covers it, and what is not a rule stays in the field.
+     */
+    suspend fun addIran(text: String): IranAdded = withContext(io) {
+        val s = _split.value
+        val got = try {
+            JSONObject(Relay.splitIranCheckJSON(text, s.iranOff.joinToString("\n"), s.iranOwn.joinToString("\n")))
+        } catch (e: Exception) {
+            return@withContext IranAdded(Said.no("That could not be added."), emptyList(), text)
+        }
+        fun list(key: String) = got.optJSONArray(key).let { a -> List(a?.length() ?: 0) { a!!.getString(it) } }
+        val covered = got.optJSONArray("covered").let { a ->
+            List(a?.length() ?: 0) { a!!.getJSONArray(it).let { c -> c.getString(0) to c.getString(1) } }
+        }
+        val added = iranAdded(list("add"), list("back"), covered, list("bad"))
+        if (added.lines.isNotEmpty()) {
+            // Read again: the list may have been edited while the core looked.
+            val was = _split.value
+            editIran(was.iranOff - list("back").toSet(), (was.iranOwn + list("add")).distinct())
+        }
+        added
     }
 
     fun setSplitApp(pkg: String, on: Boolean) {

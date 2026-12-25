@@ -282,6 +282,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
                 known = countries.mapTo(HashSet()) { it.code.substringBefore('/').lowercase() },
                 serverCount = serverCount, loaded = loaded, hasCredentials = hasCredentials,
                 deadCount = dead.dead, hint = hint, hintBad = hintBad, feel = feel,
+                retryAt = if (said == null && conn.mode == Mode.FAIL)
+                    turnedAwayUntil(conn.failure.orEmpty()) else 0,
                 relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen,
             ),
             orbPaused = over != Over.NONE || over2 != Over2.NONE || !foreground || showWelcome,
@@ -478,12 +480,53 @@ private fun hintOf(
     }
 }
 
+/** Whose servers refused, in the core's "turned-away: 1 of 1 NordVPN exits ..." (rest.go). */
+private fun turnedAwayWho(why: String) =
+    Regex("turned-away: (?:\\d+ of \\d+ )?(.+?) exits").find(why)?.groupValues?.get(1) ?: "The provider"
+
+/** When that server is worth asking again, in epoch seconds; 0 where there is no such time. */
+fun turnedAwayUntil(why: String): Long =
+    if (!why.startsWith("turned-away")) 0
+    else Regex("until (\\d+)").find(why)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+
+/** The same for the notification, which cannot count down: when, by the clock. */
+fun turnedAwaySaid(why: String): String {
+    val until = turnedAwayUntil(why)
+    return "${turnedAwayWho(why)} turned your account away." + if (until == 0L) "" else {
+        // To the minute after, so that the minute named is not too early.
+        val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+            .format(java.util.Date((until + 59) / 60 * 60_000))
+        " Try again at $at."
+    }
+}
+
+/** The line that counts down to it, or "" when there is nothing to wait for. */
+fun retrySaid(until: Long, now: Long): String = when {
+    until == 0L -> ""
+    now < until -> "Try again in ${(until - now) / 60}:${((until - now) % 60).toString().padStart(2, '0')}"
+    else -> "You can try again now"
+}
+
 /** The core's word for why, turned into what to do about it. */
 fun failureSaid(why: String, picked: String, names: Map<String, String>): String = when {
     why.startsWith("all-refused") -> if (picked == "auto")
         "No server accepted just now. That happens — wait a moment and try again."
     else "No ${nameOfPick(picked, names)} server accepted just now. Try again, or let it take " +
         "whichever answers first."
+    // One or two servers, which proves nothing about the account.
+    why.startsWith("turned-away") -> turnedAwayWho(why).let { who ->
+        if (turnedAwayUntil(why) > 0) "$who turned your account away for now. It usually passes in a few " +
+            "minutes, and Relay leaves the server alone until then. To connect now, pick a location " +
+            "from another provider."
+        else "$who turned your account away on this server. Your line is fine. Pick another server or " +
+            "location; if they refuse it too, check the account under Settings → Accounts."
+    }
+    // NordVPN's pass by themselves, and it has no manual-setup password.
+    why.startsWith("credentials-refused") && "NordVPN" in why && " and " !in why ->
+        "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. NordVPN does this for a few " +
+            "minutes at a time, even to an account that worked a moment ago. Wait before trying " +
+            "again, or connect through another provider. If it lasts, sign in to NordVPN again " +
+            "under Settings → Accounts."
     why.startsWith("credentials-refused") ->
         "${why.removePrefix("credentials-refused").trimStart(':', ' ').ifEmpty { "Every server turned this account away" }}. " +
             "So this is the account rather than the servers. " +

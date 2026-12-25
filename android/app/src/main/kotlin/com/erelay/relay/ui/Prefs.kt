@@ -63,6 +63,7 @@ private enum class Screen(val title: String, val note: String) {
     RELAY("Upstream relay server", "your server between you and the exit"),
     APPS("Apps", ""),
     SITES("Sites", ""),
+    IRAN("Iranian sites", ""),
     SERVERS("Servers", "finding them, pinning them, timing them"),
     SHARE("Share this connection", "Wi-Fi and hotspot, with a password"),
     EXPORT("Export for phones", "up to 12 servers as one sing-box file"),
@@ -127,11 +128,11 @@ fun Prefs(
         onBack = when {
             screen == Screen.MENU -> null
             prov.isNotEmpty() -> ({ prov = "" })
-            screen == Screen.APPS || screen == Screen.SITES -> ({ screen = Screen.ROUTING })
+            screen == Screen.APPS || screen == Screen.SITES || screen == Screen.IRAN -> ({ screen = Screen.ROUTING })
             else -> ({ screen = Screen.MENU })
         },
-        // The apps are a long list of their own, scrolled lazily.
-        scroll = screen != Screen.APPS,
+        // The apps and the Iranian sites are long lists of their own, scrolled lazily.
+        scroll = screen != Screen.APPS && screen != Screen.IRAN,
     ) {
         when (screen) {
             Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel) { screen = it }
@@ -144,9 +145,10 @@ fun Prefs(
             Screen.CONNECTION -> Connection(core, tunnel, allowLan)
             Screen.RELAY -> RelayScreen(core, tunnel)
             Screen.ROUTING -> RoutingScreen(core, allowLan, onApps = { screen = Screen.APPS },
-                onSites = { screen = Screen.SITES })
+                onSites = { screen = Screen.SITES }, onIran = { screen = Screen.IRAN })
             Screen.APPS -> SplitAppsScreen(core)
             Screen.SITES -> SplitSitesScreen(core)
+            Screen.IRAN -> IranSitesScreen(core)
             Screen.SERVERS -> Servers(core, serverCount, countryCount, pinPlan, pinRun,
                 deadCount, asideCount, onImport, onDrop)
             Screen.SHARE -> ShareScreen(core)
