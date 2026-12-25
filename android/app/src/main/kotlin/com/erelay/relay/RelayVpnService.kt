@@ -470,7 +470,7 @@ class RelayVpnService : VpnService() {
         fun leaveSelfOut() = b.addDisallowedApplication(packageName)
         // WebRTC leak protection: browsers' UDP never goes around the exit,
         // wherever the split sends the rest of what they do.
-        val guard = prefs.getBoolean("webrtcGuard", false)
+        val guard = com.erelay.relay.data.guardWanted(prefs)
         var guarded = ""
         fun told(m: SplitMode, uids: String = "") =
             CoreSplit(m, iran, iranOff, iranOwn, entries, uids, guarded)
@@ -1375,6 +1375,7 @@ class RelayVpnService : VpnService() {
     }
 
     private fun fail(text: String) {
+        FailureLog.add(this, text, try { Relay.lastFailures() } catch (e: Throwable) { "" })
         say("failed: $text")
     }
 
@@ -1397,6 +1398,9 @@ class RelayVpnService : VpnService() {
                 text.removePrefix("reconnecting: ").replaceFirstChar { it.uppercase() }
             text.startsWith("failed: turned-away") -> "Could not connect" to
                 com.erelay.relay.ui.turnedAwaySaid(text.removePrefix("failed: "))
+            text.startsWith("failed: all-refused") -> "Could not connect" to
+                com.erelay.relay.ui.refusalSaid(text.removePrefix("failed: "))
+                    .ifEmpty { "No server accepted just now. Try again, or pick another place." }
             text.startsWith("failed") -> "Could not connect" to
                 text.removePrefix("failed: ").replaceFirstChar { it.uppercase() }
             text.startsWith("asked") -> "Connecting…" to "Asked ${asked} of $total exits"

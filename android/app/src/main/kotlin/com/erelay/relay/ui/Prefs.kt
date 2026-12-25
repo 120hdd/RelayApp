@@ -1116,14 +1116,13 @@ private fun About(core: RelayCore) {
         Line("Data", core.dataFolder)
     }
 
-    // Asked only when pressed: nothing here runs on its own.
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<com.erelay.relay.Updates.Answer?>(null) }
     Pane(icon = Glyph.refresh, title = "Updates",
-        help = "One request to GitHub for the public list of releases, only when you press the " +
-            "button. Nothing about this phone is sent with it.") {
+        help = "One request to GitHub for the public list of releases, when you press the button " +
+            "and by itself every six hours. Nothing about this phone is sent with it.") {
         val a = answer
         Text(when {
             asking -> "Asking GitHub…"
@@ -1153,6 +1152,34 @@ private fun About(core: RelayCore) {
                     asking = false
                 }
             }, enabled = !asking)
+        }
+    }
+
+    // The text first, to read and change; GitHub's own form after (Report.kt).
+    var report by rememberSaveable { mutableStateOf<String?>(null) }
+    Pane(icon = Glyph.alert, title = "Report a problem",
+        help = "Issues are public, and you need a GitHub account. Passwords, account names, addresses " +
+            "and the sites you visited are left out. Nothing is sent until you submit it on GitHub.") {
+        val text = report
+        if (text == null) {
+            Text("Writes down the version, your switches and the last errors, for you to read and " +
+                "open as an issue on GitHub.", style = Type.small.copy(color = Tone.textMuted))
+            ButtonRow { Btn("Write the report", { report = core.reportText() }) }
+        } else {
+            Field(text, { report = it }, "", mono = true, lines = 12)
+            ButtonRow {
+                Btn("Open on GitHub", {
+                    core.copy(text)
+                    try {
+                        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(com.erelay.relay.Report.issueUrl(
+                                "Problem report: Relay ${core.appVersion} on Android", text))))
+                    } catch (e: Exception) {
+                        // No browser: the text is on the clipboard all the same.
+                    }
+                }, strong = true)
+                Btn("Copy", { core.copy(text) }, icon = Glyph.copy)
+            }
         }
     }
 }

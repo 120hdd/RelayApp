@@ -159,7 +159,7 @@ class RelayCore(private val app: Application) {
     private val _allowLan = MutableStateFlow(prefs.getBoolean("allowLan", true))
     val allowLan: StateFlow<Boolean> = _allowLan.asStateFlow()
     /** Settings → Connection: browsers' UDP never around the exit (RelayVpnService.splitInto). */
-    private val _webrtcGuard = MutableStateFlow(prefs.getBoolean("webrtcGuard", false))
+    private val _webrtcGuard = MutableStateFlow(guardWanted(prefs))
     val webrtcGuard: StateFlow<Boolean> = _webrtcGuard.asStateFlow()
     /** Settings → Connection: the phone's position follows the exit (GeoMock). */
     private val _geoSpoof = MutableStateFlow(prefs.getBoolean("geoSpoof", false))
@@ -2390,8 +2390,11 @@ class RelayCore(private val app: Application) {
         changedSplit(_split.value.copy(mode = mode))
     }
 
+    /** On takes leak protection with it; off leaves that as it is, and saved. */
     fun setSplitIran(on: Boolean) {
-        prefs.edit().putBoolean("splitIran", on).apply()
+        val guard = on || _webrtcGuard.value
+        prefs.edit().putBoolean("splitIran", on).putBoolean("webrtcGuard", guard).apply()
+        _webrtcGuard.value = guard
         changedSplit(_split.value.copy(iran = on))
     }
 
@@ -3103,6 +3106,31 @@ class RelayCore(private val app: Application) {
         }
         if (seen != current) prefs.edit().putString("seenVersion", current).apply()
         return found
+    }
+
+    /** What "Report a problem" would put in the issue, to be read and changed first. */
+    fun reportText(): String {
+        val roster = _accounts.value
+        val s = _split.value
+        val names = roster.map { it.providerName.lowercase() }
+        // A label is often just the provider's name, which is not a secret.
+        val hide = com.erelay.relay.Report.secretsIn(prefs.all) +
+            roster.flatMap { listOf(it.username, it.label) }
+                .filter { it.length >= 4 && it.lowercase() !in names }
+        fun onOff(on: Boolean) = if (on) "on" else "off"
+        return com.erelay.relay.Report.build(listOf(
+            "Relay" to "$appVersion, core $version",
+            "Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), " +
+                "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+            "Connection" to _conn.value.mode.name.lowercase(),
+            "Accounts" to roster.map { it.providerName }.distinct().sorted().joinToString(", ").ifEmpty { "none" },
+            "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
+                "${s.apps.size} apps, ${s.domains.size} sites",
+            "Leak protection" to onOff(_webrtcGuard.value),
+            "Geo spoof" to onOff(_geoSpoof.value),
+            "Reach the local network" to onOff(_allowLan.value),
+        ), _notes.value.map { com.erelay.relay.Report.Message(it.text, it.bad, it.at) }, hide,
+            com.erelay.relay.FailureLog.read(app))
     }
 
     val dataFolder: String get() = AppFiles.root(app).absolutePath

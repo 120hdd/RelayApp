@@ -616,6 +616,8 @@ fun Field(
     secret: Boolean = false,
     mono: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Text,
+    /** More than one makes it a box of that many lines, scrolled inside. */
+    lines: Int = 1,
 ) {
     var shown by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -634,7 +636,8 @@ fun Field(
             .onFocusChanged { focused = it.hasFocus }) {
             if (value.isEmpty()) Text(placeholder, style = style.copy(color = Tone.textOff))
             BasicTextField(
-                value = value, onValueChange = onChange, singleLine = true, textStyle = style,
+                value = value, onValueChange = onChange, singleLine = lines == 1,
+                minLines = lines, maxLines = lines, textStyle = style,
                 cursorBrush = SolidColor(Tone.ok),
                 visualTransformation = if (secret && !shown) PasswordVisualTransformation()
                     else VisualTransformation.None,

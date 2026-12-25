@@ -11,6 +11,18 @@ import org.junit.Test
 class FailureTest {
 
     @Test
+    fun oneReasonFromEveryServerIsSaidAsWhatToDo() {
+        fun said(why: String) = failureSaid(why, "de", mapOf("de" to "Germany"))
+        assertTrue(said("all-refused: 9 no internet").startsWith("This phone has no internet"))
+        assertTrue(said("all-refused: 1 answered 403").startsWith("The server answered 403"))
+        assertTrue(said("all-refused: 6 timed out").contains("may be blocking them"))
+        // Different reasons are about no one thing: counted, as they were.
+        assertEquals("No Germany server accepted just now (6 timed out, 2 hung up). Try again, or let " +
+            "it take whichever answers first.", said("all-refused: 6 timed out, 2 hung up"))
+        assertTrue(said("all-refused").startsWith("No Germany server accepted just now. "))
+    }
+
+    @Test
     fun aUsedUpMonthIsSaidInWindscribesTermsNotAsAPassword() {
         val why = "windscribe-limit: This Windscribe account has used up its free data " +
             "for the month - 10 of 10 GB, so every server turns it away until it resets on 20 Dec 2026."

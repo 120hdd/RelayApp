@@ -272,6 +272,17 @@ data class SplitPlan(
     val empty get() = !iran && apps.isEmpty() && domains.isEmpty()
 }
 
+/**
+ * Leak protection as saved, and where nobody has ever set it, on whenever
+ * Iranian sites is: that preset starts on, and what goes straight to an
+ * Iranian address over UDP shows it this phone's own. main.py's guard_wanted.
+ */
+fun guardWanted(saved: Boolean?, iran: Boolean): Boolean = saved ?: iran
+
+fun guardWanted(prefs: android.content.SharedPreferences): Boolean = guardWanted(
+    if (prefs.contains("webrtcGuard")) prefs.getBoolean("webrtcGuard", false) else null,
+    prefs.getBoolean("splitIran", true))
+
 /** What became of something typed into the Iranian list. */
 data class IranAdded(
     val said: Said,

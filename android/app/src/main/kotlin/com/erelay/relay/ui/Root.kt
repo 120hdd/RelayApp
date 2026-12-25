@@ -507,12 +507,41 @@ fun retrySaid(until: Long, now: Long): String = when {
     else -> "You can try again now"
 }
 
+/**
+ * "all-refused: 3 no internet" as what to do about it, or "" when the servers
+ * gave different reasons or one with nothing to add. The words are the
+ * core's (FailureKind); the desktop's whySaid.
+ */
+fun refusalSaid(why: String): String {
+    val kind = Regex("^all-refused: \\d+ ([^,]+)$").find(why)?.groupValues?.get(1) ?: return ""
+    if (kind.startsWith("answered "))
+        return "The server $kind instead of connecting. Try another server; if they all say it, " +
+            "check under Settings → Accounts that your plan is still running."
+    return when (kind) {
+        "no internet" -> "This phone has no internet right now. Check Wi-Fi or mobile data, then connect again."
+        "blocked on this phone" -> "Something on this phone blocked the connection: another VPN, a firewall " +
+            "or a data saver. The server was never reached."
+        "timed out", "filtered" -> "The servers did not answer. Your line may be blocking them: pick another " +
+            "place, or try again later."
+        "hung up" -> "The connection was cut before the server answered. Your line may be blocking this " +
+            "server: try another one, or another place."
+        "not listening" -> "That server is not taking connections. Try another one."
+        "bad certificate" -> "The server showed a certificate Relay cannot verify, so it did not connect. " +
+            "Try another server, and check for a newer Relay."
+        else -> ""
+    }
+}
+
 /** The core's word for why, turned into what to do about it. */
 fun failureSaid(why: String, picked: String, names: Map<String, String>): String = when {
-    why.startsWith("all-refused") -> if (picked == "auto")
-        "No server accepted just now. That happens — wait a moment and try again."
-    else "No ${nameOfPick(picked, names)} server accepted just now. Try again, or let it take " +
-        "whichever answers first."
+    why.startsWith("all-refused") -> refusalSaid(why).ifEmpty {
+        val counted = why.removePrefix("all-refused").trimStart(':', ' ')
+            .let { if (it.isEmpty()) "" else " ($it)" }
+        if (picked == "auto")
+            "No server accepted just now$counted. That happens — wait a moment and try again."
+        else "No ${nameOfPick(picked, names)} server accepted just now$counted. Try again, or let it take " +
+            "whichever answers first."
+    }
     // One or two servers, which proves nothing about the account.
     why.startsWith("turned-away") -> turnedAwayWho(why).let { who ->
         if (turnedAwayUntil(why) > 0) "$who turned your account away for now. It usually passes in a few " +

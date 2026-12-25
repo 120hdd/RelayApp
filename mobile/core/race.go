@@ -129,6 +129,7 @@ var askExit = AskExit
 func Race(ctx context.Context, servers []Server, logins Logins,
 	timeout time.Duration, width int, progress Progress) (Winner, error) {
 
+	forgetFailures()
 	if len(servers) == 0 {
 		return Winner{}, ErrNoServers
 	}
@@ -174,6 +175,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 	// account", which an all-refused alone cannot tell apart.
 	var tally sync.Mutex
 	refusedBy := map[string]int{}
+	kinds := map[string]int{}
 	var refusers []Server
 
 	var wg sync.WaitGroup
@@ -198,12 +200,17 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 					progress(int(n), total)
 				}
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					keepFailure(s, err)
+					tally.Lock()
+					kinds[FailureKind(err)]++
 					if strings.Contains(err.Error(), REFUSED) {
-						tally.Lock()
 						refusedBy[exitProviderOf(s)]++
 						refusers = append(refusers, s)
-						tally.Unlock()
 					}
+					tally.Unlock()
 					continue
 				}
 				select {
@@ -257,7 +264,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 				return Winner{}, &TurnedAwayError{
 					Refused: n, Asked: asked, By: refusedBy, Until: until}
 			}
-			return Winner{}, ErrAllRefused
+			return Winner{}, &AllRefusedError{Kinds: kinds}
 		}
 	case <-ctx.Done():
 		return Winner{}, ctx.Err()
