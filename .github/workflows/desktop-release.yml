@@ -9,6 +9,18 @@ on:
     # release.yml; a shared v* would release both and collide.
     tags:
       - 'desktop-v*'
+    # And every branch that touches the desktop app, so a broken test is
+    # found on the day rather than by the tag. Only a tag publishes; paths
+    # are not looked at for one.
+    branches:
+      - '**'
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'lists/**'
+      - 'mobile/core/**'
+      - 'requirements-desktop-build.txt'
+      - '.github/workflows/desktop-release.yml'
   workflow_dispatch:
 
 permissions:
@@ -87,29 +99,11 @@ jobs:
         run: |
           python -m compileall -q app core
           if ($LASTEXITCODE -ne 0) { throw 'Python compilation failed' }
-          $tests = @(
-            'app/engine-test.py',
-            'app/build-test.py',
-            'app/paths-test.py',
-            'app/accounts-permissions-test.py',
-            'app/pin-test.py',
-            'app/sweep-test.py',
-            'app/tun-test.py',
-            'app/hold-test.py',
-            'app/updates-test.py',
-            'app/phoneexport-test.py',
-            'app/multi-test.py',
-            'app/split-test.py',
-            'app/connect-test.py',
-            'app/winproxy-test.py',
-            'app/quickpin-test.py',
-            'app/webmark-test.py',
-            'app/key-test.py',
-            'app/relay-test.py',
-            'core/ovpn-proxy-test.py',
-            'core/patt-diagnose-test.py',
-            'core/patt-ab-test.py'
-          )
+          # Every one there is, rather than a list: five had been written and
+          # never added to it, so no release had ever run them.
+          $tests = @(Get-ChildItem app, core -Filter '*-test.py' | Sort-Object FullName |
+            ForEach-Object { Resolve-Path -Relative $_.FullName })
+          if ($tests.Count -lt 26) { throw "Only $($tests.Count) test files found" }
           foreach ($test in $tests) {
             python $test
             if ($LASTEXITCODE -ne 0) {

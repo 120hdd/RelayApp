@@ -63,13 +63,11 @@ env:
   GO_VERSION: '1.27'
 
 jobs:
-  # The core on its own, and allowed to be yellow. Its tests reach real exits
-  # on the real line on purpose - a stubbed certificate would prove the
-  # harness works and nothing about the exits - so on a runner they skip, and
-  # a skip is not a reason to withhold an APK.
+  # The core on its own. Its tests that reach real exits skip on a runner,
+  # which counts as passing; one that fails is a fault, and since release.yml
+  # waits for this whole workflow, it stops the release.
   core:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -157,7 +155,7 @@ jobs:
         working-directory: android
         run: |
           if [ "${{ inputs.release }}" = "true" ]; then
-            ./gradlew --no-daemon :app:assembleRelease
+            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
           else
             ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
           fi
