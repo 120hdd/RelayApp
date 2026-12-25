@@ -90,12 +90,14 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 
 - **Block internet if it drops**, the kill switch (under Routing, on by default): if the connection drops, your internet is blocked so your real address doesn't leak.
 - **Internet only through Relay** (off by default): a stricter version. With it on, you have no internet at all unless Relay is connected, even after a restart. If you are not sure you need it, you don't.
-- **Iranian sites direct:** under **Settings → Routing**, set Split tunnel to **Except these** and turn on **Iranian sites**. Iranian sites then use your normal connection and everything else uses the VPN.
+- **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Turning it on also turns on Leak protection, so your internet provider is not asked about the sites you open.
 - **Proxy & sharing:** lets a phone or laptop on the same Wi-Fi use your computer's connection.
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
 - **Leak protection** stops your browser from quietly revealing your real address. **Geo spoof** sets Windows' time zone to match the country you are connected to.
 
 When a new version is out, an **Update** button appears at the top of the window.
+
+Something not working? **Settings → About → Report a problem** writes a report without your passwords or the sites you visited, lets you read it, and opens an issue on GitHub with it.
 
 ### If it does not connect
 

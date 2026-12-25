@@ -613,6 +613,7 @@ def main():
         # What changed in each release: the window shown once after updating.
         '--add-data', f'{os.path.join(ROOT, "whatsnew.json")}{sep}.',
         '--hidden-import', 'whatsnew',
+        '--hidden-import', 'report',
         '--hidden-import', 'winproxy',
         '--hidden-import', 'winwindow',
         '--hidden-import', 'oneinstance',

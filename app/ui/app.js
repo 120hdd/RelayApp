@@ -1095,6 +1095,9 @@ window.onFailed = (err) => {
       // 2 filtered" is this line blocking the place, where waiting helps
       // less than another location does.
       const why = (err.detail || '').replace(/^all-refused:?\s*/, '');
+      // One reason said by every server is said as what to do about it.
+      const known = whySaid(why);
+      if (known) return known;
       const line = /timed out|filtered/.test(why) && !/refused|other/.test(why);
       if (state.picked === 'auto') {
         return 'No server accepted just now'
@@ -2370,6 +2373,8 @@ const splitPane = (() => {
   const MODES = ['off', 'bypass', 'only'];
   const SAID = {
     off: 'Everything goes through Relay. The list waits here until one of the other two is chosen.',
+    offIran: 'Everything goes through Relay except Iranian sites, which go straight out. '
+      + 'Programs and Sites wait here until one of the other two is chosen.',
     bypass: 'Everything goes through Relay except what is listed, which goes straight out.',
     only: 'Only what is listed goes through Relay; everything else goes straight out.',
   };
@@ -2423,7 +2428,8 @@ const splitPane = (() => {
     for (const b of seg.querySelectorAll('.seg__opt')) {
       b.setAttribute('aria-pressed', String(b.dataset.split === d.mode));
     }
-    $('splitSaid').textContent = SAID[d.mode];
+    $('splitSaid').textContent = d.mode === 'off' && d.iran ? SAID.offIran : SAID[d.mode];
+    leakNote();
     $('splitIran').setAttribute('aria-checked', String(d.iran));
     paintLists();
     chips(apps, d.apps);
@@ -2461,6 +2467,26 @@ const splitPane = (() => {
   /* Through the proxy setting the only traffic Relay ever sees is what a
      program chose to send it, so a program that ignores the setting is not
      "except" anything - it was never coming through in the first place. */
+  /* Why Iranian sites turns Leak protection on, under the switches - and what
+     is given away where it has been turned off again (split.private). */
+  function leakNote() {
+    const el = $('splitLeak');
+    el.hidden = !draft || !draft.iran || !state.privacy;
+    if (el.hidden) return;
+    const on = !!state.privacy.webrtc;
+    // "Only these" sends Iranian sites through, and asks the line nothing.
+    const asks = draft.mode !== 'only';
+    el.textContent = on
+      ? 'Leak protection is on with Iranian sites. ' + (asks
+        ? 'Without it, Relay asks your internet provider’s DNS whether a site that is not on '
+          + 'the list is Iranian, so the provider sees which sites you open. '
+        : '') + 'It also keeps your browser from giving away your real address.'
+      : 'Leak protection is off. ' + (asks
+        ? 'Relay asks your internet provider’s DNS whether a site that is not on the list is '
+          + 'Iranian, so the provider sees which sites you open. '
+        : 'Your browser can give away your real address. ') + 'Turn it on in Settings.';
+  }
+
   function note() {
     $('splitAppsNote').textContent = state.routeWith === 'tun'
       ? 'Every program is affected.'
@@ -2687,7 +2713,8 @@ const splitPane = (() => {
     const want = copy(draft);
     const before = state.split;
     const tunUp = state.mode === 'on' && state.systemProxy && state.routeWith === 'tun'
-      && !(want.mode === 'off' && (!before || before.mode === 'off'));
+      && !(want.mode === 'off' && (!before || before.mode === 'off')
+           && !want.iran && !(before && before.iran));
     applying = true;
     answer = null;
     busy(apply, true);
@@ -2719,10 +2746,25 @@ const splitPane = (() => {
           : tunUp ? 'In force — the adapter is back up with the new list.'
             : 'In force on the connection that is up now.';
       } else if (before && before.mode !== 'off') {
-        text = now ? 'Off. Everything goes through Relay again.'
-          : 'Saved. It is off from the next time Relay connects.';
+        text = !now ? 'Saved. It is off from the next time Relay connects.'
+          : state.split.iran ? 'Off. Only Iranian sites go straight out now.'
+            : 'Off. Everything goes through Relay again.';
+      } else if (before && before.iran !== state.split.iran) {
+        text = !now ? 'Saved. It takes effect the next time Relay connects.'
+          : state.split.iran ? 'In force. Iranian sites go straight out.'
+            : 'In force. Iranian sites go through Relay too.';
+      } else if (state.split.iran && before
+                 && (key(before.iranOff) !== key(state.split.iranOff)
+                     || key(before.iranAdd) !== key(state.split.iranAdd))) {
+        text = now ? 'In force on the connection that is up now.'
+          : 'Saved. It takes effect the next time Relay connects.';
       } else {
         text = 'Saved. The list is kept for when it is turned on.';
+      }
+      if (r.privacy) {
+        paintPrivacy(r.privacy);
+        const open = (r.restart || []).join(', ');
+        if (open) text += ` Quit and restart ${open} for leak protection to reach it.`;
       }
       answer = { kind: 'good', text };
     }
@@ -2756,7 +2798,7 @@ const splitPane = (() => {
     edited();
   }
 
-  return { take, paint, note, hide: () => pop.hide(false),
+  return { take, paint, note, leakNote, hide: () => pop.hide(false),
            iranOn: () => !!(draft && draft.iran),
            iranOff: () => (draft ? draft.iranOff : []),
            iranAdd: () => (draft ? draft.iranAdd : []),
@@ -4773,6 +4815,8 @@ function paintSafety(info) {
 /* Settings -> Connection: WebRTC leak protection and geo spoof (guard.py). */
 function paintPrivacy(p) {
   if (!p) return;
+  state.privacy = p;
+  splitPane.leakNote();
   $('webrtcGuard').setAttribute('aria-checked', String(!!p.webrtc));
   $('geoSpoof').setAttribute('aria-checked', String(!!p.geo));
   const place = p.place;
@@ -4797,11 +4841,13 @@ $('webrtcGuard').addEventListener('click', async () => {
   }
   const open = (r.restart || []).join(', ');
   said($('privacySaid'), r.said || (on
-    ? 'On. DNS no longer touches your own line. ' +
+    ? 'On. Sites that go through Relay are not looked up on your own line. ' +
       (open ? `${open} ${r.restart.length > 1 ? 'are' : 'is'} open and still leaks WebRTC: quit it fully (also from the tray) and start it again. `
             : 'Browsers you start from now on are covered. ') +
       (r.reconnect ? 'Tunnel mode takes it on the next connect.' : '')
-    : 'Off. Iranian sites are looked up on your line again; browsers get their own WebRTC settings back after a restart.'),
+    : (state.split && state.split.iran && state.split.mode !== 'only'
+      ? 'Off. Your internet provider’s DNS is asked which sites are Iranian again, so it can see their names. '
+      : 'Off. ') + 'Browsers get their own WebRTC settings back after a restart.'),
   r.said ? 'bad' : 'good');
 });
 
@@ -4997,7 +5043,7 @@ async function showUpdateResult() {
   b.title = r.why || 'The update did not finish.';
 }
 
-/* About: whether GitHub has a newer copy. Asked only when pressed. */
+/* About: whether GitHub has a newer copy, asked now. */
 let updateUrl = '';
 $('updateCheck').addEventListener('click', async () => {
   const b = $('updateCheck');
@@ -5054,6 +5100,36 @@ for (const row of document.querySelectorAll('#aboutCard [data-place]')) {
     said($('aboutSaid'), r && !r.ok ? r.error : '', r && !r.ok ? 'bad' : '');
   });
 }
+
+/* Report a problem: the text in a box first, to read and change, and then
+   GitHub's own form in the browser. Nothing is sent from here (report.py). */
+$('reportGo').addEventListener('click', () => showScreen('report'));
+async function reportOpened() {
+  const box = $('reportText');
+  said($('reportSaid'), '');
+  // What was typed is kept while the window is open.
+  if (box.value.trim()) return;
+  box.placeholder = 'Collecting…';
+  let r = null;
+  try { r = await window.pywebview.api.reportText(); } catch (err) { r = null; }
+  box.placeholder = '';
+  if (!r || !r.ok) { said($('reportSaid'), 'The report could not be put together.', 'bad'); return; }
+  box.value = r.text;
+  box.scrollTop = 0;
+}
+$('reportCopy').addEventListener('click', async (e) => {
+  await copyText(e.currentTarget, $('reportText').value);
+  said($('reportSaid'), 'Copied.', 'good');
+});
+$('reportSend').addEventListener('click', async (e) => {
+  const text = $('reportText').value;
+  await copyText(e.currentTarget, text);
+  const r = await window.pywebview.api.openReport(text);
+  if (!r || !r.ok) { said($('reportSaid'), (r && r.error) || 'The browser did not open.', 'bad'); return; }
+  said($('reportSaid'), r.paste
+    ? 'GitHub is open in your browser. The report is copied: paste it there with Ctrl+V, then submit.'
+    : 'GitHub is open in your browser with the report in it. Submit it there.', 'good');
+});
 
 /* Routing: Programs and Sites are pages of their own, and the Iranian sites
    row opens the whole list - except where the switch on it is pressed. */
@@ -7343,6 +7419,7 @@ function showScreen(slug) {
   exportPane.screen(state.screen);
   multiPane.screen(state.screen);
   if (state.screen === 'iran') iranPage.opened();
+  if (state.screen === 'report') reportOpened();
   if (state.screen === 'addprov') paintAddProv();
   if (state.screen === 'relay') { relayPaintScreen(); relayRefresh(); }
   // The floor belongs to the top level and nowhere else. Behind a screen
@@ -7368,7 +7445,8 @@ function showSettingsMenu() {
    rather than to the menu: Other devices is opened from Connection. */
 const SCREEN_PARENT = { surfshark: 'accounts', windscribe: 'accounts', nordvpn: 'accounts',
   firefox: 'accounts',
-  addprov: 'accounts', apps: 'routing', sites: 'routing', iran: 'routing' };
+  addprov: 'accounts', apps: 'routing', sites: 'routing', iran: 'routing',
+  report: 'about-this-copy' };
 function paintAddProv() {
   for (const key of PROVIDER_KEYS) {
     const n = acct.rows.filter((r) => r.provider === key).length;
@@ -9700,7 +9778,29 @@ function proxyAsk(anchor, where, verb, onDirect, onRetry) {
    it is an antivirus and the kill switch's hold fighting over the line, and
    Settings → Reset network is what clears it (it fixed 2026-12-10's). Asked
    where the proxy's question is asked, in the same box, with Retry. */
-const LOCAL_CUT = /10053|10013|aborted by the software in your host|forbidden by its access permissions|cut during the secure handshake|UNEXPECTED_EOF|EOF occurred/i;
+const LOCAL_CUT = /10053|10013|blocked on this PC|aborted by the software in your host|forbidden by its access permissions|cut during the secure handshake|UNEXPECTED_EOF|EOF occurred/i;
+
+/* "3 no internet" as a sentence: only when one reason covers them all, since
+   a mixed answer is about no one thing. The words are engine.failure_kind's. */
+function whySaid(why) {
+  const m = why.match(/^\d+ (.+)$/);
+  if (!m || why.includes(',')) return '';
+  const code = (m[1].match(/^answered (\d+)$/) || [])[1];
+  if (code) {
+    return `The server answered ${code} instead of connecting. Try another server; `
+      + 'if they all say it, check in Settings → Accounts that your plan is still running.';
+  }
+  return {
+    'no internet': 'This PC has no internet right now. Check the Wi-Fi or cable, then connect again.',
+    'blocked on this PC': 'Something on this PC blocked the connection: a firewall, an antivirus '
+      + 'or another VPN. The server was never reached.',
+    'hung up': 'The connection was cut before the server answered. Your line may be blocking '
+      + 'this server: try another one, or another location.',
+    'not listening': 'That server is not taking connections. Try another one.',
+    'bad certificate': 'The server showed a certificate that is not its own, so Relay did not '
+      + 'connect. Something on the way may be answering in its place: try another server.',
+  }[m[1]] || '';
+}
 
 function wantsReset(err) {
   if (err.blocked || err.kind === 'cancelled' || err.kind === 'relay-blocked') return false;

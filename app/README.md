@@ -146,7 +146,8 @@ the worker goes, so the machine is never left pointed at nothing. Its files and
 Under the routing choice: which connections go through the exit and which go
 straight out on this machine's own line.
 
-- **Off** — everything through the exit (the default).
+- **Off** — everything through the exit (the default), except Iranian sites
+  while that switch is on, which it is from the start.
 - **Except these** — everything through the exit except the list.
 - **Only these** — only the list goes through the exit.
 
@@ -156,6 +157,10 @@ means it and everything under it), addresses and ranges (`5.6.0.0/16`), and the
 Iranian services, from `lists/` at the top of the repo — the same files the
 phone uses. The ranges are RIPE NCC's record of what was handed to Iran,
 regenerated with `python lists/update.py`; the domains are kept by hand.
+
+Turning Iranian sites on turns Leak protection on with it. Without it, a name
+the list does not know is asked of this line's DNS, to see whether its address
+is Iranian - which names every site opened to the provider.
 
 Who applies it depends on how Windows is routed:
 

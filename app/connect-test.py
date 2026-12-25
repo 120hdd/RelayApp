@@ -244,7 +244,56 @@ def test_relays_own_port_is_never_the_way_to_connect():
         api._sysproxy.stashed = stash
 
 
+def test_iranian_sites_takes_leak_protection_with_it():
+    api = main.Api()
+    wrote, browsers = [], []
+    was = main.save_settings, main.guard.set_webrtc
+    main.save_settings = lambda s: wrote.append(dict(s))
+    main.guard.set_webrtc = lambda on: browsers.append(on) or (True, '', ['Chrome'])
+    api._engine.running = lambda: False
+    handed = []
+    api._engine.hand_split = lambda: handed.append(api._engine.webrtc_guard)
+    try:
+        api._settings = {}
+        api._engine.split = {'mode': 'off', 'iran': False}
+        api._engine.webrtc_guard = False
+        r = api.setSplit({'mode': 'off', 'iran': True})
+        assert r['ok'] and r['privacy']['webrtc'] is True, r
+        assert r['restart'] == ['Chrome'] and browsers == [True], (r, browsers)
+        assert handed == [True], 'on before the rules go out'
+        assert wrote[-1]['webrtcGuard'] is True, wrote
+        # Turned off by hand after: a later change of the list leaves it off.
+        api._engine.webrtc_guard = False
+        r = api.setSplit({'mode': 'off', 'iran': True, 'iranAdd': ['a.example']})
+        assert 'privacy' not in r and api._engine.webrtc_guard is False, r
+        # Switching Iranian sites off takes nothing away.
+        api._engine.webrtc_guard = True
+        r = api.setSplit({'mode': 'off', 'iran': False})
+        assert api._engine.webrtc_guard is True and 'privacy' not in r, r
+        # Rules that would not go in leave it as it was.
+        api._engine.webrtc_guard = False
+        def fails():
+            raise RuntimeError('no')
+        api._engine.hand_split = fails
+        r = api.setSplit({'mode': 'off', 'iran': True})
+        assert not r['ok'] and api._engine.webrtc_guard is False, r
+    finally:
+        main.save_settings, main.guard.set_webrtc = was
+
+
+def test_leak_protection_starts_with_iranian_sites():
+    want = main.guard_wanted
+    assert want({}) is True, 'Iranian sites is on from the start'
+    assert want({'split': {'iran': False}}) is False
+    assert want({'webrtcGuard': False}) is False, 'an answer given is kept'
+    assert want({'webrtcGuard': True, 'split': {'iran': False}}) is True
+
+
 if __name__ == '__main__':
+    test_iranian_sites_takes_leak_protection_with_it()
+    print('ok test_iranian_sites_takes_leak_protection_with_it')
+    test_leak_protection_starts_with_iranian_sites()
+    print('ok test_leak_protection_starts_with_iranian_sites')
     test_relays_own_port_is_never_the_way_to_connect()
     print('ok test_relays_own_port_is_never_the_way_to_connect')
     for t in (test_the_stall_rule_needs_all_three,

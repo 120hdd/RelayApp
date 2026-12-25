@@ -879,6 +879,13 @@ SCENES = [
         "window.onFailed({kind: 'turned-away', refusedBy: ['nordvpn'], detail:"
         " 'turned-away: 1 of 1 refused this account; wait 238s'})", 0.8),
      lambda p: (p.do("window.pywebview.api.notify = window.__notify"), _idle(p))),
+    # A connect this PC's own firewall stopped: said as that, with the reset.
+    ('main-blocked-here', lambda p: p.do(
+        "window.__notify = window.pywebview.api.notify;"
+        "window.pywebview.api.notify = () => null;"
+        "window.onFailed({kind: 'all-refused', detail:"
+        " 'all-refused: 1 blocked on this PC'})", 0.8),
+     lambda p: (p.do("window.pywebview.api.notify = window.__notify"), _idle(p))),
     # The Iranian sites, with lines of the person's own. setSplit stubbed:
     # what is added here is not to be saved.
     ('prefs-iran', lambda p: (_prefs(p), p.do(
@@ -893,6 +900,26 @@ SCENES = [
      lambda p: (p.do("splitPane.take({ split: window.__split });"
                      "window.pywebview.api.setSplit = window.__setSplit;"
                      "document.getElementById('iranSite').value = '';"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
+    # Iranian sites and what it says of Leak protection, on and off.
+    ('prefs-leak-on', lambda p: (_prefs(p), p.do(
+        "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
+        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "paintPrivacy({ ...state.privacy, webrtc: true });"
+        "showScreen('routing');"
+        "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
+     lambda p: (p.do("paintPrivacy(window.__priv); splitPane.take({ split: window.__split });"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
+    ('prefs-leak-off', lambda p: (_prefs(p), p.do(
+        "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
+        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "paintPrivacy({ ...state.privacy, webrtc: false });"
+        "showScreen('routing');"
+        "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
+     lambda p: (p.do("paintPrivacy(window.__priv); splitPane.take({ split: window.__split });"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
+    ('prefs-report', lambda p: (_prefs(p), p.do("showScreen('report')", 1.5)),
+     lambda p: (p.do("document.getElementById('reportText').value = '';"
                      "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-reset-called', lambda p: p.do('openReset()', 1.2), _shut_prefs),
     ('export-relay', *_relay_screen('export')),

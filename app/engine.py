@@ -99,17 +99,51 @@ REFUSED = 'no proxy for this account'
 FORGET_FAILURES_AFTER = 7 * 24 * 3600
 
 
+# What Windows' own numbers say about a connection that failed, and Linux's
+# for the same things. 10013 and 10053 are this PC's own software: every one
+# of the 781 on 2026-12-10 was a firewall here, and the window said "1 other".
+WIN_ERRORS = {
+    10013: 'blocked on this PC', 10053: 'blocked on this PC',
+    10050: 'no internet', 10051: 'no internet', 10065: 'no internet',
+    11001: 'no internet', 11002: 'no internet', 11004: 'no internet',
+    101: 'no internet', 113: 'no internet',
+    10054: 'hung up', 104: 'hung up',
+    10060: 'timed out', 110: 'timed out',
+    10061: 'not listening', 111: 'not listening',
+}
+
+
 def failure_kind(why):
     """One exit's failure, as one of the few things it can mean here:
     'refused' (the account), 'filtered' (this line), 'timed out' (this line,
-    or the exit being down - the two look the same from here), or 'other'."""
+    or the exit being down - the two look the same from here), and the ones
+    that all used to be 'other' and gave nobody anything to act on:
+    'blocked on this PC' (a firewall or an antivirus here), 'no internet',
+    'hung up' (the far end, or the line, cut it), 'not listening',
+    'bad certificate' and 'answered 403' with whatever number it was.
+
+    By Windows' error numbers rather than its sentences: those come in the
+    language Windows is in."""
     why = (why or '').lower()
     if REFUSED in why:
         return 'refused'
     if 'filtered' in why:
         return 'filtered'
+    m = re.search(r'\[(?:winerror|errno) (-?\d+)\]', why)
+    code = int(m.group(1)) if m else None
+    if code in WIN_ERRORS:
+        return WIN_ERRORS[code]
     if 'timed out' in why or 'timeout' in why:
         return 'timed out'
+    m = re.search(r'connect refused: http/\S+ (\d{3})|the exit answered (\d{3})',
+                  why)
+    if m:
+        return f'answered {m.group(1) or m.group(2)}'
+    if 'certificate' in why:
+        return 'bad certificate'
+    if ('closed the connection' in why or 'eof occurred' in why
+            or 'unexpected_eof' in why or 'carried nothing back' in why):
+        return 'hung up'
     return 'other'
 
 
@@ -845,6 +879,8 @@ class Engine:
         # within minutes. See _rest_left().
         self.rests = {nordvpn.AUTH_FILE: nordvpn.REFUSAL_REST}
         self.resting = {}
+        # What each exit said in the last race that found none.
+        self.failures = []
         # Firefox VPN's pass lasts ten minutes; a connection through its
         # exits keeps it renewed for as long as it is up.
         firefox.IN_USE = lambda: str(
@@ -2106,6 +2142,8 @@ class Engine:
         # gets run most, and every finding of it was thrown away.
         kinds = {}
         learned = {}
+        # The words themselves, for connect-errors.log and the report.
+        self.failures = []
         progress({'phase': 'probing', 'asked': 0, 'total': asked})
 
         def probe(s):
@@ -2134,6 +2172,9 @@ class Engine:
                             else failure_kind(str(e)))
                     if kind != 'cancelled':
                         kinds[kind] = kinds.get(kind, 0) + 1
+                        self.failures.append(
+                            (which[fut].file, str(e).strip()[:200]
+                             or e.__class__.__name__))
                     # Only what says something about the exit or the account
                     # for certain. A timeout in a race of eight is as often
                     # the race as the exit, and a week of "blocked" on the
@@ -2218,6 +2259,18 @@ class Engine:
         self.resting.pop(
             _which_account(self.auth_file_for(winners[0][1])), None)
         return winners[0]
+
+    def failures_text(self, kind, most=12):
+        """What the exits themselves said, a line each, for the log of a
+        connect that failed: 142 of those were kept in six weeks and the 45
+        that said only "other" could not be explained afterwards."""
+        if kind not in ('all-refused', 'turned-away', 'place-refused',
+                        'credentials-refused'):
+            return ''
+        said = [f'  {name}: {why}\n' for name, why in self.failures[:most]]
+        if len(self.failures) > most:
+            said.append(f'  and {len(self.failures) - most} more\n')
+        return ''.join(said)
 
     def _rest(self, servers):
         """These exits refused the account just now; see _rest_left()."""

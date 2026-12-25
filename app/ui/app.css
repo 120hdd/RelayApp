@@ -6089,6 +6089,11 @@ canvas.blob__body {
 .split__add { margin-top: 8px; }
 .split__add .field__in { height: 30px; font-size: 11px; }
 .split__go { flex-wrap: wrap; }
+/* The report, whole lines of a log in it: small, and scrolled inside. */
+#prefs .report { padding-top: 12px; }
+#prefs .report .report__text { display: block; width: calc(100% - 24px); height: 380px; margin: 0 12px 12px;
+  resize: none; padding: 10px; font: 400 11px/1.5 var(--mono, monospace); white-space: pre-wrap;
+  overflow-wrap: anywhere; }
 .split__go .note { margin-top: 0; flex: 1; min-width: 140px; }
 
 /* A chip that can be taken off: the name, then a small cross. */

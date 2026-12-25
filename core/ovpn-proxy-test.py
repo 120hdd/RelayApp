@@ -866,6 +866,54 @@ def test_share_password():
 
 
 
+def test_log():
+    """proxy.log reached 7 MB and 74,000 lines, two thirds of them one line."""
+    print('the log')
+    import tempfile
+    was, clock = px.LOG_PATH, px.time.monotonic
+    now = [1000.0]
+    with tempfile.TemporaryDirectory() as tmp:
+        px.LOG_PATH = os.path.join(tmp, 'proxy.log')
+        px._log_seen.clear()
+        px.time.monotonic = lambda: now[0]
+
+        def lines(path=None):
+            with open(path or px.LOG_PATH, encoding='utf-8') as f:
+                return [l.split('  ', 1)[1].strip() for l in f]
+        try:
+            for _ in range(500):
+                px.log('FAIL', 'a: refused')
+            px.log('FAIL', 'b: refused')
+            check('a line said 500 times is written once', lines(),
+                  ['FAIL  a: refused', 'FAIL  b: refused'])
+            now[0] += px.LOG_REPEAT + 1
+            px.log('FAIL', 'a: refused')
+            check('and counted when its minute is over', lines()[2:],
+                  ['FAIL  a: refused (499 more like it)', 'FAIL  a: refused'])
+            px.log('FAIL', 'a: refused')
+            px.log('STOP', 'done')
+            px.log('STOP', 'done')
+            check('a stop writes what is still counted, and is always written',
+                  lines()[4:], ['FAIL  a: refused (1 more like it)',
+                                'STOP  done', 'STOP  done'])
+            # The file somebody already has, seven times the size.
+            with open(px.LOG_PATH, 'w', encoding='utf-8') as f:
+                f.writelines(f'old  line {i:060}\n' for i in range(100_000))
+            px.log('FAIL', 'after')
+            old = px.LOG_PATH + '.1'
+            check('a log over its size is moved aside, and cut',
+                  (os.path.exists(px.LOG_PATH), os.path.getsize(old) <= px.LOG_MAX),
+                  (False, True))
+            check('its end is what is kept, from a whole line',
+                  (lines(old)[-1], lines(old)[0].startswith('line 0')),
+                  ('FAIL  after', True))
+            px.log('FAIL', 'next')
+            check('and the next line starts a new one', lines(), ['FAIL  next'])
+        finally:
+            px.LOG_PATH, px.time.monotonic = was, clock
+            px._log_seen.clear()
+
+
 def main():
     for test in (test_keepalive, test_body, test_pipelining, test_connect,
                  test_connect_asks_the_exit_plainly,
@@ -873,7 +921,7 @@ def main():
                  test_plain_http_through_a_tunnel_only_exit, test_long_poll,
                  test_dead_exit,
                  test_chunked, test_socks5, test_socks5_refused, test_meter,
-                 test_exit_health,
+                 test_exit_health, test_log,
                  test_ledger, test_via, test_share_password):
         test()
     print()

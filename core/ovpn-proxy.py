@@ -180,16 +180,70 @@ def talk_on(stream):
     C = _colours(stream)
 
 
+# The log's size: this much in proxy.log, and as much again of what came
+# before it in proxy.log.1. Without an end it was 7 MB and 74,000 lines, two
+# thirds of them one program retrying one address up to 41 times a second.
+LOG_MAX = 1_000_000
+# A line said again within this many seconds is counted rather than written.
+LOG_REPEAT = 60
+# What happens once: never counted, always written.
+LOG_ONCE = ('START', 'STOP', 'MOVED')
+_log_seen = {}                    # (level, msg) -> [first at, how many since]
+_log_lock = threading.Lock()
+
+
+def _log_trim():
+    """proxy.log over its size becomes proxy.log.1, and that is cut to its
+    last part. Several workers write the one file: Windows refuses to move it
+    while another has it open, and then the next line tries again."""
+    if os.path.getsize(LOG_PATH) <= LOG_MAX:
+        return
+    old = LOG_PATH + '.1'
+    os.replace(LOG_PATH, old)
+    if os.path.getsize(old) > LOG_MAX * 3 // 2:
+        with open(old, 'rb') as f:
+            f.seek(-LOG_MAX, os.SEEK_END)
+            f.readline()          # the rest of a line cut in half
+            tail = f.read()
+        with open(old, 'wb') as f:
+            f.write(tail)
+
+
+def _log_counted(now, every=False):
+    """The lines whose minute is over, as "(N more like it)", and forgets
+    them. `every` for all of them, when the worker stops."""
+    out = []
+    for key in [k for k, v in _log_seen.items()
+                if every or now - v[0] >= LOG_REPEAT]:
+        n = _log_seen.pop(key)[1]
+        if n:
+            out.append((key[0], f'{key[1]} ({n} more like it)'))
+    return out
+
+
 def log(level, msg):
     """Every warning and failure also goes to .state/proxy.log, because the
     interesting ones happen while a browser is using this and the terminal
     has scrolled. Best effort - a proxy that cannot write its log should
     still proxy."""
     try:
-        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
-        with open(LOG_PATH, 'a', encoding='utf-8') as f:
-            f.write(f'{stamp}  {level:<5} {msg}\n')
+        now = time.monotonic()
+        with _log_lock:
+            lines = _log_counted(now, every=level in LOG_ONCE)
+            seen = None if level in LOG_ONCE else _log_seen.get((level, msg))
+            if seen:
+                seen[1] += 1
+            else:
+                lines.append((level, msg))
+                if level not in LOG_ONCE and len(_log_seen) < 1000:
+                    _log_seen[(level, msg)] = [now, 0]
+            if not lines:
+                return
+            os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+            stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+            with open(LOG_PATH, 'a', encoding='utf-8') as f:
+                f.writelines(f'{stamp}  {a:<5} {b}\n' for a, b in lines)
+            _log_trim()
     except OSError:
         pass
 

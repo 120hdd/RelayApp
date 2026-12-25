@@ -1209,6 +1209,7 @@
                 disabled>Apply</button>
         <p class="note" id="splitApplied" role="status" aria-live="polite"></p>
       </div>
+      <p class="snote" id="splitLeak" hidden></p>
     </section>
 
     </section>
@@ -1265,6 +1266,23 @@
               means the site and every subdomain of it. Addresses and ranges
               such as <span class="mono">5.160.0.0/16</span> work too.</p>
     </section>
+    </section>
+
+    <section class="screen" data-screen="report" data-title="Report a problem" hidden>
+
+    <section class="pane scard report">
+      <textarea class="field__in mono report__text" id="reportText" spellcheck="false"
+                aria-label="The report, which you can change before sending"
+                aria-describedby="reportNote"></textarea>
+      <div class="sacts">
+        <button class="btn btn--quiet btn--auto btn--teal" id="reportSend" type="button">Open on GitHub</button>
+        <button class="btn btn--quiet btn--auto" id="reportCopy" type="button">Copy</button>
+      </div>
+      <p class="note snote" id="reportSaid" role="status" aria-live="polite"></p>
+    </section>
+    <p class="snote snote--out" id="reportNote">Issues are public, and you need a GitHub account.
+      Passwords, account names, addresses and the sites you visited are left out. Read it, change
+      what you like, and submit it on GitHub. Nothing is sent before that.</p>
     </section>
 
     <section class="screen" data-screen="iran" data-title="Iranian sites" hidden>
@@ -2026,11 +2044,20 @@
     </section>
     <p class="snote snote--out" id="aboutSaid"></p>
 
+    <p class="setcap">SOMETHING WRONG?</p>
+    <section class="pane scard">
+      <button class="srow srow--go" type="button" id="reportGo">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-alert"/></svg>
+        <span class="srow__copy"><b>Report a problem</b><small>opens an issue on GitHub, after you have read it</small></span>
+        <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+      </button>
+    </section>
+
     <p class="setcap">UPDATES</p>
     <section class="pane scard" id="updateCard">
       <button class="srow srow--go" type="button" id="updateCheck">
         <svg class="ico srow__ico" aria-hidden="true"><use href="#i-refresh"/></svg>
-        <span class="srow__copy"><b id="updateTitle">Check for a newer version</b><small id="updateSay">asks GitHub once, only when pressed</small></span>
+        <span class="srow__copy"><b id="updateTitle">Check for a newer version</b><small id="updateSay">also asked by itself every six hours</small></span>
       </button>
       <button class="srow srow--go" type="button" id="updateOpen" hidden>
         <svg class="ico srow__ico" aria-hidden="true"><use href="#i-folder"/></svg>

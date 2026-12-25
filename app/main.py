@@ -297,6 +297,23 @@ def app_version():
         return 'dev'
 
 
+def guard_wanted(settings):
+    """Leak protection, as saved - and where nobody has ever set it, on
+    whenever Iranian sites is: that switch starts on, and without the
+    protection it asks this line's DNS about every name it does not know
+    (split.private). An answer once given is kept, either way."""
+    on = settings.get('webrtcGuard')
+    if on is None:
+        return split.clean(settings.get('split'))[0]['iran']
+    return bool(on)
+
+
+# Run to look at the page (uilayout.py, ui_check) or by a test, not to be used.
+CHECKING = (sys.argv[0].endswith('-test.py')
+            or any(f in sys.argv for f in ('--ui-check', '--ui-layout',
+                                           '--ui-drive', '--ui-perf')))
+
+
 def load_settings():
     try:
         with open(SETTINGS, encoding='utf-8') as f:
@@ -709,7 +726,7 @@ class Api:
             lan_share=bool(self._settings_early.get('lanShare')),
             lan_password=share_pw,
             kill_switch=self._settings_early.get('killSwitch', True))
-        self._engine.webrtc_guard = bool(self._settings_early.get('webrtcGuard'))
+        self._engine.webrtc_guard = guard_wanted(self._settings_early)
         # Geo spoofing follows the connection on a thread of its own: every
         # way a connection ends (Disconnect, a failure, a switch, a drop) is
         # one it notices, not one somebody had to remember to call it from.
@@ -717,7 +734,10 @@ class Api:
         self._geo.start(bool(self._settings_early.get('geoSpoof')))
         # Chromium browsers' WebRTC preference, written whenever one is closed.
         self._webrtc_keeper = guard.Keeper(lambda: self._engine.webrtc_guard)
-        self._webrtc_keeper.start()
+        # Not while being checked: this writes the person's own browsers'
+        # profiles, by whatever the checked copy's settings happen to say.
+        if not CHECKING:
+            self._webrtc_keeper.start()
         # A newer release, once GitHub has said there is one: the title bar's
         # Update button reads this. Asked a little after start and every six
         # hours, never in the demo copy.
@@ -2018,6 +2038,12 @@ class Api:
         cleaned, rejected = split.clean(payload)
         was = self._engine.split
         self._engine.split = cleaned
+        # Iranian sites switched on takes leak protection with it, before the
+        # rules go out so they go out once: see split.private for why.
+        guards = (cleaned['iran'] and not split.clean(was)[0]['iran']
+                  and not self._engine.webrtc_guard)
+        if guards:
+            self._engine.webrtc_guard = True
         applied = 'next'
         running = self._engine.running()
         try:
@@ -2033,6 +2059,8 @@ class Api:
                 applied = 'now' if running else 'next'
         except Exception as e:
             self._engine.split = was
+            if guards:
+                self._engine.webrtc_guard = False
             try:
                 self._engine.reroute() if running else self._engine.hand_split()
             except Exception:
@@ -2041,9 +2069,24 @@ class Api:
                     'rejected': rejected,
                     'error': tun.explain(e) or str(e)[:200]}
         self._settings['split'] = cleaned
+        # Never set before: kept as it is now, or switching Iranian sites off
+        # would take it away at the next start.
+        self._settings.setdefault('webrtcGuard', self._engine.webrtc_guard)
+        if guards:
+            self._settings['webrtcGuard'] = True
         save_settings(self._settings)
-        return {'ok': True, 'split': cleaned, 'rejected': rejected,
-                'applied': applied}
+        out = {'ok': True, 'split': cleaned, 'rejected': rejected,
+               'applied': applied}
+        if guards:
+            # The browsers' half. The rules are in force without it, so what
+            # goes wrong here does not undo them.
+            try:
+                waiting = guard.set_webrtc(True)[2]
+            except Exception:
+                waiting = []
+            self._webrtc_keeper.nudge()
+            out.update(privacy=self._privacy(), restart=waiting)
+        return out
 
     def pickApps(self):
         """Programs for the split list, chosen in Windows' own file picker.
@@ -4485,6 +4528,56 @@ class Api:
             return {'ok': False, 'error': str(e)}
         return {'ok': True}
 
+    def reportText(self):
+        """What "Report a problem" would put in the issue, for the person to
+        read and change first. See report.py for what is left out."""
+        import report
+
+        def tail(name, most=200_000):
+            try:
+                path = os.path.join(paths.STATE_DIR, name)
+                with open(path, 'rb') as f:
+                    f.seek(max(0, os.path.getsize(path) - most))
+                    return f.read().decode('utf-8', 'replace').replace('\r', '')
+            except OSError:
+                return ''
+        roster = [a for a in accounts.load().get('accounts') or []
+                  if isinstance(a, dict)]
+        hide = report.secrets_in(self._settings) | report.secrets_in(roster)
+        # A label is often just the provider's name, which is not a secret.
+        hide = {s for s in hide if s.lower() not in (
+            'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn')}
+        try:
+            ver = sys.getwindowsversion()
+            windows = f'Windows {ver.major}.{ver.minor}.{ver.build}'
+        except AttributeError:
+            windows = sys.platform
+        now = dict(self._settings, webrtcGuard=self._engine.webrtc_guard,
+                   killSwitch=self._engine.kill_switch,
+                   systemProxy=self._engine.set_system_proxy,
+                   routeWith=self._engine.route_with)
+        return {'ok': True, 'text': report.build(
+            app_version(), windows, now,
+            split=split.clean(self._settings.get('split'))[0],
+            providers=sorted({str(a.get('provider')) for a in roster}),
+            connected=bool(self._engine.running()),
+            errors=tail('connect-errors.log'), log=tail('proxy.log'),
+            secrets=hide)}
+
+    def openReport(self, text=''):
+        """GitHub's new-issue page with the text the person left in the box.
+        `paste` when it was too long for an address: it is on the clipboard,
+        where the page put it, and the form says so."""
+        import report
+        url, paste = report.issue_url(
+            f'Problem report: Relay {app_version()} on Windows',
+            str(text or '')[:60_000])
+        try:
+            os.startfile(url)
+        except (OSError, AttributeError) as e:
+            return {'ok': False, 'error': f'Could not open the browser: {e}'}
+        return {'ok': True, 'paste': paste}
+
     def splitIranList(self):
         """The Iran preset as it is written, for the list that can take
         lines out of it."""
@@ -5273,7 +5366,8 @@ class Api:
                     path = os.path.join(paths.STATE_DIR, 'connect-errors.log')
                     with open(path, 'a', encoding='utf-8') as f:
                         f.write(time.strftime('%Y-%m-%d %H:%M:%S ')
-                                + f'{country!r}\n' + traceback.format_exc() + '\n')
+                                + f'{country!r}\n' + traceback.format_exc()
+                                + self._engine.failures_text(kind) + '\n')
                     if os.path.getsize(path) > 64_000:
                         with open(path, encoding='utf-8') as f:
                             tail = f.read()[-32_000:]

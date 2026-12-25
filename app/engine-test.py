@@ -354,6 +354,8 @@ def test_race_says_why_and_learns():
                 got = str(err)
             check('every failure counted by kind',
                   got == 'all-refused: 3 timed out, 1 filtered', got)
+            check('and what each said is kept for the log',
+                  sorted(e.failures) == sorted(said.items()), str(e.failures))
             kept = e.reach()
             check('filtering is kept for the list', kept.get(names[2], {}).get('ok') is False)
             check('a timeout in the race is not', names[0] not in kept)
@@ -369,6 +371,39 @@ def test_race_says_why_and_learns():
                   rec.get('ok') is True and not rec.get('why'), str(rec))
         finally:
             engine.REACH_PATH = old
+
+
+def test_a_failure_is_named():
+    section('what a failed exit said, as something to act on')
+    for why, want in (
+            ('no proxy for this account', 'refused'),
+            ('filtered here - TCP answers, TLS gets nothing back', 'filtered'),
+            ('timed out', 'timed out'),
+            ('[WinError 10060] A connection attempt failed because', 'timed out'),
+            ('[WinError 10013] Der Zugriff auf einen Socket', 'blocked on this PC'),
+            ('[WinError 10053] An established connection was aborted',
+             'blocked on this PC'),
+            ('[WinError 10051] A socket operation was attempted to an '
+             'unreachable network', 'no internet'),
+            ('[Errno 11001] getaddrinfo failed', 'no internet'),
+            ('[WinError 10054] An existing connection was forcibly closed',
+             'hung up'),
+            ('the exit closed the connection on CONNECT', 'hung up'),
+            ('[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred', 'hung up'),
+            ('[WinError 10061] No connection could be made', 'not listening'),
+            ('CONNECT refused: HTTP/1.1 403 Forbidden', 'answered 403'),
+            ('the exit answered 502 through the tunnel', 'answered 502'),
+            ('the certificate at 1.2.3.4 does not serve h', 'bad certificate'),
+            ('something new', 'other'), ('', 'other')):
+        got = engine.failure_kind(why)
+        check(f'{why[:44] or "(nothing)"} -> {want}', got == want, got)
+    e = engine.Engine(_NoProxy())
+    e.failures = [(f'{i}.ovpn', 'why') for i in range(14)]
+    text = e.failures_text('all-refused')
+    check('the words are kept for the log, a dozen of them',
+          text.count('why') == 12 and 'and 2 more' in text, text)
+    check('and not for a failure that is not about them',
+          e.failures_text('relay-down') == '')
 
 
 def test_a_quiet_exit_is_replaced_from_its_country():
@@ -783,6 +818,7 @@ def main():
     test_one_city_two_names()
     test_old_failures_forgotten()
     test_race_says_why_and_learns()
+    test_a_failure_is_named()
     test_a_quiet_exit_is_replaced_from_its_country()
     test_exit_health_reading()
     test_place_is_not_the_account()
