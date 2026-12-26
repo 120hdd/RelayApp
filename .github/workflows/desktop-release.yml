@@ -17,6 +17,7 @@ on:
     paths:
       - 'app/**'
       - 'core/**'
+      - 'linux/**'
       - 'lists/**'
       - 'mobile/core/**'
       - 'requirements-desktop-build.txt'
@@ -201,7 +202,7 @@ jobs:
           # What changed, from the same list the app shows once after
           # updating, above the fixed text. No entry for this version: the
           # fixed text alone.
-          $fixed = "Windows x64 portable desktop build. Extract the whole ZIP before running Relay.exe. The bundle includes credential-free starter servers for Surfshark and Windscribe; add your own provider account in the app. Relay stores accounts, settings and server data under %LOCALAPPDATA%\Relay, so it can run from Program Files without Administrator access. Existing data beside the EXE is imported on first run. Accounts and credentials are not included in the download. This executable is not code-signed, so Windows may show a SmartScreen warning. Verify the accompanying SHA-256 file before running it."
+          $fixed = "Linux (Ubuntu 24.04 and newer, x64): the relay-vpn .deb. In the folder it was downloaded to, run: sudo apt install ./relay-vpn_*_amd64.deb`n`nWindows x64 portable desktop build. Extract the whole ZIP before running Relay.exe. The bundle includes credential-free starter servers for Surfshark and Windscribe; add your own provider account in the app. Relay stores accounts, settings and server data under %LOCALAPPDATA%\Relay, so it can run from Program Files without Administrator access. Existing data beside the EXE is imported on first run. Accounts and credentials are not included in the download. This executable is not code-signed, so Windows may show a SmartScreen warning. Verify the accompanying SHA-256 file before running it."
           $what = (python .github/release-notes.py desktop "$env:GITHUB_REF_NAME") -join "`n"
           $text = if ($what.Trim()) { "$what`n`n$fixed" } else { $fixed }
           Set-Content -LiteralPath release-text.md -Value $text -Encoding utf8
@@ -212,3 +213,88 @@ jobs:
             --title "Relay $env:GITHUB_REF_NAME" `
             --generate-notes `
             --notes-file release-text.md
+
+  linux:
+    # The oldest Ubuntu the package is for.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: mobile/core/go.sum
+
+      - name: Build the package
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/desktop-v*) export RELAY_VERSION="$GITHUB_REF_NAME" ;;
+            *) export RELAY_VERSION="0.0.0-dev.$GITHUB_RUN_NUMBER" ;;
+          esac
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 app/build_deb.py
+          cd dist
+          for f in relay-vpn_*_amd64.deb; do sha256sum "$f" > "$f.sha256"; done
+          cat ./*.sha256
+
+      # The way a person does it: apt brings what the package says it needs,
+      # so something missing from that list is found here.
+      - name: Install it
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/relay-vpn_*_amd64.deb xvfb dbus-x11
+          dpkg -V relay-vpn
+          test -x /usr/lib/relay/bin/relay-python
+
+      - name: Test
+        env:
+          PYTHONPATH: /usr/lib/relay/vendor
+          PYTHONIOENCODING: utf-8
+        run: |
+          # All of them but the ones about Windows' own registry, firewall,
+          # PowerShell and sealed passwords. The Windows job runs those.
+          windows=' build guard hold pin split sweep tun windscribe winproxy '
+          ran=0
+          for test in app/*-test.py core/*-test.py; do
+            name=$(basename "$test" -test.py)
+            case "$windows" in *" $name "*) continue ;; esac
+            echo "::group::$test"
+            /usr/bin/python3 "$test"
+            echo '::endgroup::'
+            ran=$((ran + 1))
+          done
+          test "$ran" -ge 20
+
+      - name: Open the installed app
+        run: |
+          relay --selftest
+          # And its window, drawn and measured: a package with a part of
+          # pywebview left out opens an empty one and says nothing.
+          sudo cp app/uiaudit.js /usr/lib/relay/app/
+          timeout 180 xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session \
+            relay --demo --ui-layout main-on-details | tee layout.txt
+          grep -q 'all 8 kinds of fault caught' layout.txt
+          grep -q 'LAYOUT: 0 fails' layout.txt
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-linux-amd64
+          path: dist/relay-vpn_*
+          if-no-files-found: error
+
+  linux-release:
+    # Onto the release the Windows job has made by then.
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: relay-linux-amd64
+      - name: Add the package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check relay-vpn_*.sha256
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" relay-vpn_*
