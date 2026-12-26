@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<set xmlns:android="http://schemas.android.com/apk/res/android" android:ordering="together">
-    <objectAnimator android:propertyName="trimPathStart" android:valueFrom="0.07" android:valueTo="0.2"
-        android:valueType="floatType" android:duration="750" android:repeatCount="infinite" android:repeatMode="reverse" android:interpolator="@android:interpolator/fast_out_slow_in" />
-    <objectAnimator android:propertyName="trimPathEnd" android:valueFrom="0.93" android:valueTo="0.8"
-        android:valueType="floatType" android:duration="750" android:repeatCount="infinite" android:repeatMode="reverse" android:interpolator="@android:interpolator/fast_out_slow_in" />
-</set>

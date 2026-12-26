@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Comes round and settles: wherever the turning ring was, this is how it stops. -->
-<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android"
-    android:propertyName="rotation" android:valueFrom="-150" android:valueTo="0" android:valueType="floatType"
-    android:duration="620" android:interpolator="@interpolator/widget_swing" />

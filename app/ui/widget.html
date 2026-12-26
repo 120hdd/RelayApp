@@ -69,12 +69,7 @@
   }
 
   svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  .orbit { transform-origin: 50px 50px; }
-  .line {
-    fill: none; stroke: var(--tint); stroke-width: 3.2; stroke-linecap: round;
-    transition: stroke 260ms ease;
-  }
-  .moon { fill: var(--tint); transform-origin: 80.406px 19.594px; transition: fill 260ms ease; }
+  .line { fill: var(--tint); transition: fill 260ms ease; }
 
   .words {
     position: absolute; left: 80px; right: 14px; top: 50%;
@@ -93,19 +88,14 @@
   <button class="disc" id="disc" type="button" aria-label="Connect">
     <span class="flag"><i></i><i></i></span>
     <svg viewBox="0 0 100 100" aria-hidden="true">
-      <g class="orbit" id="orbit">
-        <!-- Begins and ends in the middle of the gap, so opening and
-             shutting it is one number at each end. -->
-        <path class="line" id="line" pathLength="1"
-              d="M80.406,19.594 A43,43 0 1,1 19.594,80.406 A43,43 0 1,1 80.406,19.594"/>
-        <circle class="moon" id="moon" cx="80.406" cy="19.594" r="4.6"/>
-      </g>
+      <path class="line" id="line"/>
     </svg>
   </button>
   <div class="words" aria-live="polite">
     <div class="place" id="place"></div>
     <div class="state" id="state"></div>
   </div>
+<script src="mercury.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
   const root = document.documentElement;
@@ -113,47 +103,41 @@
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const now = { state: '', code: null, said: '', place: '' };
 
-  /* The ring open by `gap` at each end; shut at 0. */
-  const open = (gap) => ({ strokeDasharray: `${1 - 2 * gap} 1`, strokeDashoffset: `${-gap}` });
-  const REST = 0.07;
+  /* The ring is a drop of mercury (mercury.js): told what state it is in and
+     left to get there. Drawn only while it is moving. */
+  const drop = new Mercury('off');
+  const draw = () => $('line').setAttribute('d', drop.path());
+  let last = 0;
 
-  /* Where the ring has got to, in degrees and in gap, while it is moving. */
-  function caught() {
-    const m = new DOMMatrixReadOnly(getComputedStyle($('orbit')).transform);
-    const deg = (Math.atan2(m.b, m.a) * 180 / Math.PI + 360) % 360;
-    return { deg, gap: -parseFloat(getComputedStyle($('line')).strokeDashoffset) || 0 };
+  function flow(t) {
+    const dt = last ? Math.min(0.04, (t - last) / 1000) : 1 / 120;
+    last = t;
+    slosh(dt);
+    drop.step(dt);
+    draw();
+    if (drop.still && !from) last = 0; else requestAnimationFrame(flow);
   }
 
   function ring(state, still) {
-    const at = caught();
-    const moonAt = getComputedStyle($('moon')).transform;
-    for (const el of [$('orbit'), $('line'), $('moon')]) el.getAnimations().forEach((a) => {
-      if (!(a instanceof CSSTransition)) a.cancel();
-    });
-    const whole = state === 'on';
-    const gap = whole ? 0 : REST;
-    Object.assign($('line').style, open(gap));
-    $('moon').style.transform = whole ? 'scale(0.3)' : 'none';
-    if (calm.matches) return;
-    if (state === 'busy') {
-      $('orbit').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
-        { duration: 1500, iterations: Infinity, easing: 'cubic-bezier(0.6, 0.05, 0.4, 0.95)' });
-      $('line').animate([open(REST), open(0.2)],
-        { duration: 750, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out' });
-      return;
-    }
-    if (still) return;
-    // On round from wherever it was to where it rests, rather than back.
-    if (at.deg > 1) {
-      $('orbit').animate([{ transform: `rotate(${at.deg}deg)` }, { transform: 'rotate(360deg)' }],
-        { duration: 420 + (360 - at.deg), easing: SWING });
-    }
-    $('line').animate([open(at.gap), open(gap)], { duration: 520, easing: SWING });
-    $('moon').animate([{ transform: moonAt }, { transform: whole ? 'scale(0.3)' : 'none' }],
-      { duration: 400, easing: whole ? 'ease-in-out' : 'cubic-bezier(0.3, 1.7, 0.5, 1)' });
-    // The click of it shutting: thicker for a moment, then at rest.
-    if (whole) $('line').animate([{ strokeWidth: '3.2px' }, { strokeWidth: '5.4px', offset: 0.3 }, { strokeWidth: '3.2px' }],
-      { delay: 280, duration: 430, easing: 'ease-in-out' });
+    drop.set(state);
+    if (still && drop.want.hold || calm.matches) { drop.rest(); draw(); return; }
+    if (!last) requestAnimationFrame(flow);
+  }
+
+  /* Pulled about by the card: a weight on a spring goes after the pointer,
+     and what that weight is put through the mercury is put through. */
+  let from = null;                       // where the card was taken hold of
+  const hand = { x: 0, y: 0 };           // where the pointer is from there
+  const lag = { x: 0, y: 0, vx: 0, vy: 0 };
+  function slosh(dt) {
+    const w = 22, most = 1500;
+    const go = (x, v) => {
+      const a = w * w * (hand[x] - lag[x]) - 2 * w * lag[v];
+      lag[v] += a * dt; lag[x] += lag[v] * dt;
+      return Math.abs(a) < 20 ? 0 : Math.max(-most, Math.min(most, -a * 0.16));
+    };
+    drop.pushX = go('x', 'vx');
+    drop.pushY = go('y', 'vy');
   }
 
   function flag(code) {
@@ -213,9 +197,17 @@
 
   /* Moved or clicked: the window goes along with the pointer, so only where
      the pointer is on the screen tells the two apart. */
-  let from = null;
   $('ground').addEventListener('mousedown', (e) => {
-    if (e.button === 0) from = [e.screenX, e.screenY];
+    if (e.button !== 0) return;
+    from = [e.screenX, e.screenY];
+    Object.assign(hand, { x: 0, y: 0 });
+    Object.assign(lag, { x: 0, y: 0, vx: 0, vy: 0 });
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!from) return;
+    hand.x = e.screenX - from[0];
+    hand.y = e.screenY - from[1];
+    if (!last && !calm.matches) { drop.still = false; requestAnimationFrame(flow); }
   });
   window.addEventListener('mouseup', (e) => {
     if (!from) return;
@@ -226,6 +218,7 @@
   window.addEventListener('contextmenu', (e) => e.preventDefault());
 
   document.fonts.ready.then(() => fit($('place')));
+  draw();
   const hello = () => window.pywebview.api.ready().then(window.onFace);
   if (window.pywebview && window.pywebview.api) hello();
   else window.addEventListener('pywebviewready', hello);
