@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Connecting: the moon goes round, a lap at a time, and the gap opens and shuts as it goes. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/widget_ring_work">
+    <target android:name="orbit" android:animation="@animator/widget_orbit" />
+    <target android:name="line" android:animation="@animator/widget_breathe" />
+</animated-vector>

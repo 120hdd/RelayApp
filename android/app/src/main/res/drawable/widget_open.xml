@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Disconnected: the ring lets go and the moon comes back out. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/widget_ring_whole">
+    <target android:name="line" android:animation="@animator/widget_line_open" />
+    <target android:name="moon" android:animation="@animator/widget_moon_out" />
+</animated-vector>

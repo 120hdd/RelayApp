@@ -18,5 +18,11 @@ class RelayApp : Application() {
         Device.read(this)
         AppFiles.announce(this)
         core = RelayCore(this)
+        RelayWidget.follow(this, core)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        RelayWidget.refit(this, core)
     }
 }

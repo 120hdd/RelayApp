@@ -159,6 +159,20 @@
             </intent-filter>
         </service>
 
+        <!-- The home-screen widget. Not exported: Android reaches it anyway,
+             and its press connects, which is nobody else's to ask for. -->
+        <receiver
+            android:name=".RelayWidget"
+            android:exported="false"
+            android:label="Relay">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/relay_widget" />
+        </receiver>
+
         <!--
             BIND_VPN_SERVICE is enforced by the system: only Android itself
             can start this. A foreground service, so that closing the window

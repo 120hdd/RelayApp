@@ -37,7 +37,7 @@ private fun load(context: Context, path: String): ImageBitmap? = try {
     null
 }
 
-private fun clothBitmap(context: Context, code: String): ImageBitmap? {
+internal fun clothBitmap(context: Context, code: String): ImageBitmap? {
     val c = code.lowercase().take(2)
     if (c.length != 2) return null
     synchronized(cloths) {
@@ -52,7 +52,7 @@ private fun clothBitmap(context: Context, code: String): ImageBitmap? {
     }
 }
 
-private fun silkBitmap(context: Context): ImageBitmap? {
+internal fun silkBitmap(context: Context): ImageBitmap? {
     silk?.let { return it }
     return load(context, "flag-silk.png").also { silk = it }
 }
