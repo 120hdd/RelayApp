@@ -131,6 +131,8 @@ if os.name == 'nt':
                              wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
     _GetClassNameW = _proto(_user32, 'GetClassNameW', ctypes.c_int,
                             wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    _GetWindowRect = _proto(_user32, 'GetWindowRect', wintypes.BOOL,
+                            wintypes.HWND, ctypes.POINTER(wintypes.RECT))
     _IsWindow = _proto(_user32, 'IsWindow', wintypes.BOOL, wintypes.HWND)
     _GetWindowPlacement = _proto(_user32, 'GetWindowPlacement',
                                  wintypes.BOOL, wintypes.HWND,
@@ -509,6 +511,50 @@ def overlay(hwnd, width, height, alpha=236, gap=8):
     _SetWindowPos(hwnd, wintypes.HWND(HWND_TOPMOST), x, y, w, h,
                   SWP_NOACTIVATE | SWP_FRAMECHANGED)
     return True
+
+
+def card(hwnd, width, height, at=None, gap=16):
+    """The desktop widget: a small card that floats over the other windows.
+
+    Like the speed readout it has no frame and no taskbar button and takes
+    no focus, but it can be pressed. `width` and `height` are in the 100%
+    pixels pywebview is given; `at` is where seat() last found it, in real
+    ones. With none, the corner above the clock.
+    """
+    if not alive(hwnd):
+        return False
+    ex = _GetStyle(hwnd, GWL_EXSTYLE)
+    want = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW
+    if want != ex:
+        _SetStyle(hwnd, GWL_EXSTYLE, want)
+    style = _GetStyle(hwnd, GWL_STYLE)
+    bare = style & ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX
+                     | WS_MINIMIZEBOX | WS_SYSMENU)
+    if bare != style:
+        _SetStyle(hwnd, GWL_STYLE, bare)
+    round_ = wintypes.DWORD(DWMWCP_ROUND)
+    _DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                           ctypes.byref(round_), ctypes.sizeof(round_))
+    k = _units()
+    w, h, gap = (int(round(v * k)) for v in (width, height, gap))
+    try:
+        x, y = (int(v) for v in at)
+    except (TypeError, ValueError):
+        work = _primary_work()
+        x, y = ((work.right - w - gap, work.bottom - h - gap) if work
+                else (gap, gap))
+    rc = _onscreen(wintypes.RECT(x, y, x + w, y + h))
+    _SetWindowPos(hwnd, wintypes.HWND(HWND_TOPMOST), rc.left, rc.top, w, h,
+                  SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    return True
+
+
+def seat(hwnd):
+    """Where a window's top left corner is, in real pixels, or None."""
+    rc = wintypes.RECT()
+    if not alive(hwnd) or not _GetWindowRect(hwnd, ctypes.byref(rc)):
+        return None
+    return [rc.left, rc.top]
 
 
 def set_alpha(hwnd, alpha):

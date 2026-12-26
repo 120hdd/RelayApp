@@ -212,7 +212,8 @@ WINDOW_MIN = (380, 640)      # unless the screen itself is smaller
 # The window's own switches, in the tray menu and in Settings alike. What
 # the close button does is not among them: it has three answers rather than
 # two and lives in the settings file on its own (onClose).
-WINDOW_DEFAULTS = {'lockWindow': False, 'onTop': False, 'speedOverlay': True}
+WINDOW_DEFAULTS = {'lockWindow': False, 'onTop': False, 'speedOverlay': True,
+                   'widget': False}
 
 # The speed over the top of the screen while connected (ui/overlay.html): a
 # window of its own, click-through and never focused, so it can sit over
@@ -220,6 +221,11 @@ WINDOW_DEFAULTS = {'lockWindow': False, 'onTop': False, 'speedOverlay': True}
 OVERLAY_TITLE = APP_NAME + ' speed'
 OVERLAY_SIZE = (300, 30)
 OVERLAY_OPACITY = (40, 92, 100)     # least, default, most - in percent
+
+# The desktop widget (ui/widget.html): the country's flag with the connection
+# as a ring round it. A window of its own too, but one that is pressed.
+WIDGET_TITLE = APP_NAME + ' widget'
+WIDGET_SIZE = (224, 76)
 
 # When an exit that is still "connected" has stopped answering (see
 # Api._watch_exit). All three, because each alone is ordinary: a quiet line
@@ -714,6 +720,34 @@ def _relay_said(e):
     return _short(e)
 
 
+class WidgetApi:
+    """What the desktop widget's page may ask for: four things, rather than
+    everything the main window can."""
+
+    def __init__(self, api):
+        self._api = api
+
+    def ready(self):
+        return self._api._widget_face
+
+    def press(self):
+        """What the main window's own button would do now. With something to
+        settle first - no account, nowhere chosen - that window comes up."""
+        if not self._api._widget_face.get('able'):
+            return self.open()
+        self._api._emit('Tray', {'do': 'act'})
+
+    def open(self):
+        if self._api._show:
+            self._api._show()
+
+    def moved(self):
+        at = winwindow.seat(winwindow.find(WIDGET_TITLE))
+        if at:
+            self._api._settings['widgetAt'] = at
+            save_settings(self._api._settings)
+
+
 class Api:
     def __init__(self):
         # Underscored on purpose. pywebview walks this object to decide what
@@ -771,6 +805,10 @@ class Api:
         self._overlay_up = False
         self._overlay_hwnd = None
         self._overlay_sending = threading.Lock()
+        self._widget = None          # the desktop widget, see _widget_sync
+        self._widget_face = {}
+        self._widget_lock = threading.Lock()
+        self._show = None            # the main window, up and to the front
         self._hwnd_cache = None
         self._tray = None
         self._busy = False
@@ -1329,6 +1367,79 @@ class Api:
             except Exception:
                 pass
         return {'ok': True, 'window': self._window_options()}
+
+    # -- the desktop widget -------------------------------------------------
+
+    def widgetFace(self, face=None):
+        """The page saying what the widget should show. Its word rather than
+        the engine's: the two windows are then never of two minds."""
+        if isinstance(face, dict):
+            self._widget_face = face
+            self._widget_tell()
+        return {'ok': True}
+
+    def _widget_tell(self):
+        win = self._widget
+        if not win:
+            return
+        script = ('window.onFace && window.onFace('
+                  + json.dumps(self._widget_face, ensure_ascii=False) + ')')
+        try:
+            win.evaluate_js(script)
+        except Exception:
+            pass
+
+    def _widget_sync(self):
+        """The widget there or not, as the switch has it. Built the first
+        time it is wanted: a page nobody asked for is memory for nothing."""
+        with self._widget_lock:
+            want = self._window_option('widget') and not self._leaving
+            if not want:
+                if self._widget:
+                    winwindow.show_quietly(winwindow.find(WIDGET_TITLE), False)
+                return
+            if not self._widget:
+                win = webview.create_window(
+                    WIDGET_TITLE, os.path.join(paths.UI_DIR, 'widget.html'),
+                    js_api=WidgetApi(self),
+                    width=WIDGET_SIZE[0], height=WIDGET_SIZE[1],
+                    min_size=WIDGET_SIZE, frameless=True, easy_drag=False,
+                    on_top=True, focus=False, hidden=True, resizable=False,
+                    shadow=False, text_select=False, zoomable=False,
+                    background_color='#000000')
+
+                def closing():
+                    # Alt+F4 on it is the switch turned off, not the page
+                    # thrown away. Off this thread, which is the windows' own.
+                    if self._leaving:
+                        return True
+                    threading.Thread(target=self._set_window_option,
+                                     args=('widget', False), daemon=True).start()
+                    return False
+                win.events.closing += closing
+                win.events.loaded.wait(15)
+                self._widget = win
+                # Whatever changed while the page was loading.
+                self._widget_tell()
+            hwnd = winwindow.find(WIDGET_TITLE)
+            if winwindow.card(hwnd, *WIDGET_SIZE,
+                              at=self._settings.get('widgetAt')):
+                winwindow.show_quietly(hwnd, True)
+
+    def _widget_start(self):
+        try:
+            self._widget_sync()
+        except Exception:
+            traceback.print_exc()
+
+    def _widget_gone(self):
+        """With the main window: the last one open keeps the app running."""
+        win, self._widget = self._widget, None
+        if win:
+            try:
+                win.destroy()
+            except Exception:
+                pass
 
     # -- when the connection goes by itself ---------------------------------
 
@@ -5844,6 +5955,8 @@ class Api:
         save_settings(self._settings)
         if key == 'speedOverlay' and not on:
             self._overlay_feed(None)
+        if key == 'widget':
+            threading.Thread(target=self._widget_start, daemon=True).start()
         self._apply_window()
         self._retray()
         # The same switches are in Settings - tell the page, so a flip from
@@ -6110,6 +6223,7 @@ class Tray:
             switch('lockWindow', 'Lock position'),
             switch('onTop', 'Always on top'),
             switch('speedOverlay', 'Speed on screen'),
+            switch('widget', 'Desktop widget'),
             Menu.SEPARATOR,
             Item('Quit', self._quit))
         self.icon = pystray.Icon(APP_NAME, self._image('off'),
@@ -7499,6 +7613,7 @@ def main():
     api._overlay = overlay
 
     def quit_all():
+        api._widget_gone()
         if overlay is not None:
             try:
                 overlay.destroy()
@@ -7520,6 +7635,7 @@ def main():
         except Exception:
             pass
 
+    api._show = come_forward
     oneinstance.listen(come_forward, api._stop)
 
     def settle():
@@ -7574,7 +7690,10 @@ def main():
                      lambda: threading.Thread(target=api._watch_drop,
                                               daemon=True).start(),
                      lambda: threading.Thread(target=api._watch_exit,
-                                              daemon=True).start()):
+                                              daemon=True).start(),
+                     # Not over a check's shoulder: it is a window more.
+                     lambda: CHECKING or threading.Thread(
+                         target=api._widget_start, daemon=True).start()):
             try:
                 step()
             except Exception:
@@ -7661,6 +7780,8 @@ def main():
             return False
 
         undo()
+        api._leaving = True
+        threading.Thread(target=api._widget_gone, daemon=True).start()
         if overlay is not None:
             # The last window open keeps the app running: the speed one
             # goes with the main one.

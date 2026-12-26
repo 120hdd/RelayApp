@@ -389,6 +389,37 @@ function render() {
   }
   freshen($('wash'), shown);
   relayPaintChip();
+  tellWidget(visualState, shown);
+}
+
+/* The desktop widget (widget.html) shows what this window says it should,
+   in this window's colours. Said only when it is something new. */
+let widgetTold = '';
+function tellWidget(mode, code) {
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.widgetFace) return;
+  const css = getComputedStyle(document.documentElement);
+  const ink = {};
+  for (const [name, from] of [['card', state.theme === 'white' ? '--surface' : '--bg'],
+    ['text', '--text'], ['off', '--text-off'], ['ok', '--ok'], ['work', '--work'], ['fail', '--fail']]) {
+    ink[name] = css.getPropertyValue(from).trim();
+  }
+  const known = state.countries.find((x) => x.code === code);
+  const kept = state.blocked && mode === 'off';
+  const face = {
+    state: kept ? 'fail' : mode === 'ended' ? 'off' : mode,
+    code,
+    place: code ? (known ? known.name : countryName(code))
+      : state.picked ? 'Fastest' : 'Choose a place',
+    said: kept ? 'Internet blocked' : ({
+      busy: 'Connecting…', on: 'Connected', fail: 'Could not connect',
+    })[mode] || 'Not connected',
+    able: mode === 'on' || mode === 'busy' || state.blocked || (state.hasCredentials && !!state.picked),
+    ink,
+  };
+  const said = JSON.stringify(face);
+  if (said === widgetTold) return;
+  widgetTold = said;
+  window.pywebview.api.widgetFace(face);
 }
 
 /* --------------------------------------------------------------- picker */
@@ -9679,6 +9710,7 @@ function applyTheme(key) {
   else document.documentElement.dataset.theme = theme;
   // For the next start, so it opens in this theme rather than changing to it.
   try { localStorage.setItem('relay.theme', theme); } catch (e) { /* private window */ }
+  render();
   for (const b of document.querySelectorAll('.theme')) {
     b.setAttribute('aria-checked', String(b.dataset.theme === theme));
   }
