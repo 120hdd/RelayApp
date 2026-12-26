@@ -71,6 +71,19 @@ private val PLACES: Map<String, Pair<Float, Float>> = mapOf(
     "si" to (46.1f to 14.9f), "sk" to (48.7f to 19.7f), "sv" to (13.8f to -88.9f), "th" to (15.9f to 100.9f), "tn" to (34f to 9.5f),
     "tr" to (39f to 33f), "tw" to (23.7f to 121f), "ua" to (49f to 31f), "us" to (38f to -97f),
     "uy" to (-32.5f to -55.8f), "uz" to (41.4f to 64.6f), "ve" to (7f to -66f), "vn" to (16f to 107f), "za" to (-29f to 25f),
+    // NordVPN's and Proton's, which go further.
+    "ag" to (17.1f to -61.8f), "ao" to (-11.5f to 17.5f), "bb" to (13.2f to -59.5f), "bf" to (12.3f to -1.6f), "bj" to (9.3f to 2.3f),
+    "bm" to (32.3f to -64.8f), "bw" to (-22.3f to 24.7f), "cd" to (-3f to 23.5f), "ci" to (7.6f to -5.5f), "cm" to (5.7f to 12.7f),
+    "cu" to (21.8f to -79f), "cv" to (15.1f to -23.6f), "er" to (15.3f to 38.9f), "et" to (9.1f to 39.5f), "fj" to (-17.8f to 178f),
+    "ga" to (-0.6f to 11.8f), "gm" to (13.4f to -15.4f), "gn" to (10.4f to -10.9f), "gu" to (13.4f to 144.8f), "gy" to (4.9f to -58.9f),
+    "ht" to (18.9f to -72.7f), "je" to (49.2f to -2.1f), "km" to (-11.9f to 43.9f), "kw" to (29.3f to 47.6f), "ky" to (19.3f to -81.3f),
+    "lb" to (33.9f to 35.9f), "lc" to (13.9f to -61f), "lr" to (6.4f to -9.4f), "ly" to (29f to 17.5f), "mg" to (-19.4f to 46.7f),
+    "mr" to (19.5f to -11f), "mu" to (-20.2f to 57.5f), "mv" to (4.2f to 73.5f), "mw" to (-13.3f to 33.8f), "mz" to (-18.3f to 35.5f),
+    "ni" to (12.8f to -85.2f), "om" to (22.5f to 57.5f), "pg" to (-6.5f to 145f), "ps" to (31.9f to 35.2f), "rw" to (-1.9f to 29.9f),
+    "sc" to (-4.6f to 55.5f), "sd" to (15.6f to 31f), "sl" to (8.5f to -11.8f), "sn" to (14.5f to -14.5f), "so" to (4f to 46f),
+    "sr" to (4.1f to -55.9f), "ss" to (7.3f to 30.3f), "sy" to (35f to 38.5f), "td" to (15.4f to 18.7f), "tg" to (8.6f to 1f),
+    "tj" to (38.8f to 71f), "tm" to (39.1f to 59.4f), "tt" to (10.4f to -61.3f), "tz" to (-6.3f to 34.8f), "ug" to (1.3f to 32.4f),
+    "xk" to (42.6f to 20.9f), "ye" to (15.8f to 47.8f), "zm" to (-13.5f to 27.8f), "zw" to (-19f to 29.8f),
 )
 
 private fun unit(lat: Float, lon: Float): FloatArray {
