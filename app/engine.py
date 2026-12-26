@@ -31,6 +31,7 @@ import guard
 import nordvpn
 import firefox
 import paths
+import proton
 import surfshark
 import split
 import tun
@@ -71,7 +72,10 @@ px = load_proxy_module()
 #
 # `fx` is Firefox VPN, written the same way - "de-muc.fx.muc139.m1.fastly-
 # masque.net_23.235.42.8" (app/firefox.py).
-CONFIG = re.compile(r'^(?:(\d+\.\d+)s-)?([a-z]{2})-([a-z]{3})\.(?:prod|ws|nv|fx)\.',
+#
+# `pv` is Proton VPN, with the exit's port before its host - "nl-ams.pv.4445.
+# node-nl-01.protonvpn.net_62.112.9.164" (app/proton.py).
+CONFIG = re.compile(r'^(?:(\d+\.\d+)s-)?([a-z]{2})-([a-z]{3})\.(?:prod|ws|nv|fx|pv)\.',
                     re.I)
 
 # The port the proxy sits on. 8877 rather than 8899, which is what the command
@@ -222,7 +226,8 @@ def place_names():
     files = (('surfshark', surfshark.META_PATH),
              ('windscribe', windscribe.META_PATH),
              ('nordvpn', nordvpn.META_PATH),
-             ('firefox', firefox.META_PATH))
+             ('firefox', firefox.META_PATH),
+             ('proton', proton.META_PATH))
     stamp = []
     for _, path in files:
         try:
@@ -343,6 +348,8 @@ def provider_of(name):
         return accounts.NORDVPN
     if firefox.is_firefox(name):
         return accounts.FIREFOX
+    if proton.is_proton(name):
+        return accounts.PROTON
     return accounts.SURFSHARK
 
 
@@ -354,6 +361,8 @@ def auth_file_of(provider, default):
         return nordvpn.AUTH_FILE
     if provider == accounts.FIREFOX:
         return firefox.AUTH_FILE
+    if provider == accounts.PROTON:
+        return proton.AUTH_FILE
     return default
 
 
@@ -886,6 +895,12 @@ class Engine:
         firefox.IN_USE = lambda: str(
             (self.exit_info or {}).get('host') or ''
         ).endswith(paths.FIREFOX_PROXY_SUFFIX)
+        # And Proton's twenty. Asked of the workers themselves, so that the
+        # ones of More connections (multi.py) count, and one that was left
+        # up by the last window.
+        proton.IN_USE = lambda: any(
+            str(rec.get('name') or '').endswith(paths.PROTON_PROXY_SUFFIX)
+            for rec in px.read_states())
 
     @property
     def via(self):
@@ -1146,19 +1161,24 @@ class Engine:
         name = getattr(server, 'file', server)
         return auth_file_of(provider_of(name), self.auth_file)
 
+    @staticmethod
+    def renew(path):
+        """For the two whose credential lasts minutes (accounts.RENEWED):
+        there is one to buy before there is anything to read. Raises
+        no-<provider>-credentials when nobody has signed in."""
+        for who, name in ((firefox, 'firefox'), (proton, 'proton')):
+            if path == who.AUTH_FILE:
+                try:
+                    who.touch()
+                    who.ensure_pass()
+                except who.ApiError as e:
+                    raise RuntimeError(f'{name}-pass: {e}')
+
     def credentials_for(self, server):
         path = self.auth_file_for(server)
         if path == self.auth_file:
             return self.credentials()
-        if path == firefox.AUTH_FILE:
-            # A pass lasts ten minutes, so there is one to buy before there
-            # is anything to read. Raises no-firefox-credentials when nobody
-            # has signed in.
-            try:
-                firefox.touch()
-                firefox.ensure_pass()
-            except firefox.ApiError as e:
-                raise RuntimeError(f'firefox-pass: {e}')
+        self.renew(path)
         try:
             return self.read_auth(path)
         except RuntimeError:
@@ -1168,6 +1188,8 @@ class Engine:
                 raise RuntimeError('no-nordvpn-credentials')
             if path == firefox.AUTH_FILE:
                 raise RuntimeError('no-firefox-credentials')
+            if path == proton.AUTH_FILE:
+                raise RuntimeError('no-proton-credentials')
             raise RuntimeError('no-windscribe-credentials')
 
     def username(self):
@@ -1476,6 +1498,14 @@ class Engine:
         return pool, creds
 
     @staticmethod
+    def ping_port(server):
+        """Proton's proxy is not on 443, and a line that filters one of its
+        ports need not filter the other."""
+        if server.provider != accounts.PROTON:
+            return 443
+        return paths.exit_port(paths.PROTON_PROXY_SUFFIX, server.path)
+
+    @staticmethod
     def tcp_ping(ip, port=443, timeout=4, bind=None):
         """How long the address takes to answer, and nothing else.
 
@@ -1555,7 +1585,8 @@ class Engine:
         else:
             # On 443, except NordVPN's on 89 - paths.exit_port.
             took = px.can_connect(
-                px.Exit(ip, paths.exit_port(host), host, user, password),
+                px.Exit(ip, paths.exit_port(host, server.path), host, user,
+                        password),
                 timeout)
         return took, ip, host
 
@@ -1571,7 +1602,8 @@ class Engine:
             raise OSError('cancelled')
         user, password = creds[path]
         return px.carry_rate(
-            px.Exit(ip, paths.exit_port(host), host, user, password),
+            px.Exit(ip, paths.exit_port(host, server.path), host, user,
+                    password),
             timeout, CARRY)
 
     def _carry_pass(self, pool, found, creds, progress, held, width):
@@ -1647,7 +1679,7 @@ class Engine:
         if not host:
             raise OSError('not pinned')
         began = time.monotonic()
-        exit_ = px.Exit(ip, paths.exit_port(host), host, '', '')
+        exit_ = px.Exit(ip, paths.exit_port(host, server.path), host, '', '')
         tls = exit_.connect(timeout)
         took = time.monotonic() - began
         try:
@@ -1788,7 +1820,8 @@ class Engine:
             with held(s):
                 if self.cancelled.is_set():
                     raise OSError('cancelled')
-                return self.tcp_ping(ip, timeout=timeout), ip
+                return self.tcp_ping(ip, self.ping_port(s),
+                                     timeout=timeout), ip
 
         answered = []
         missed = []
@@ -1997,7 +2030,8 @@ class Engine:
             if time.time() > deadline or self.cancelled.is_set():
                 raise OSError('skipped')
             with held(s):
-                return self.tcp_ping(px.read_config(s.path)[0], timeout=wait)
+                return self.tcp_ping(px.read_config(s.path)[0],
+                                     self.ping_port(s), timeout=wait)
 
         ex = cf.ThreadPoolExecutor(max_workers=SECOND_LOOK_WIDTH)
         try:
@@ -2397,7 +2431,7 @@ class Engine:
         otherwise the loopback and nothing else."""
         return paths.LAN_HOST if self.lan_share else paths.LOOPBACK_HOST
 
-    def _spawn(self, ip, host, auth_file=None, tunnel=None):
+    def _spawn(self, ip, host, auth_file=None, tunnel=None, exit_at=None):
         """The proxy runs as its own process, exactly as `--detach` starts
         it. Keeping it out of this one means a wedged connection cannot take
         the window down with it, and the window closing does not have to be
@@ -2412,7 +2446,7 @@ class Engine:
         argv = paths.worker_argv(ip, host, self.port,
                                  auth_file or self.auth_file,
                                  listen=self.listen_host(), via=self.via,
-                                 tunnel=tunnel)
+                                 tunnel=tunnel, exit_at=exit_at)
         env = dict(os.environ)
         env.pop(px.LAN_PASSWORD_ENV, None)
         if self.lan_share:
@@ -2528,8 +2562,10 @@ class Engine:
             carrier, keep = relay or (None, [])
             self.relay_carrier = carrier
             self.relay_keep = list(keep or [])
+            exit_at = paths.exit_port(host, server.path)
             child, out_path = self._spawn(ip, host,
-                                          self.auth_file_for(server))
+                                          self.auth_file_for(server),
+                                          exit_at=exit_at)
             self._wait_listening(child, out_path)
             self.child = child
 
@@ -2538,7 +2574,7 @@ class Engine:
 
             self.exit_info = {'ip': ip, 'host': host, 'country': server.country,
                               'city': server.city, 'provider': server.provider,
-                              'file': server.file,
+                              'file': server.file, 'exit_at': exit_at,
                               'answered': round(took, 2),
                               'pid': child.pid, 'since': time.time()}
             if relay:
@@ -2843,7 +2879,8 @@ class Engine:
                 # chose it - not the default one, which opens only Surfshark.
                 child, out_path = self._spawn(
                     info['ip'], info['host'],
-                    auth_file_of(info.get('provider'), None))
+                    auth_file_of(info.get('provider'), None),
+                    exit_at=info.get('exit_at'))
             self._wait_listening(child, out_path)
             self.child = child
             if held and self.tun.engaged_for(old):
@@ -2903,7 +2940,8 @@ class Engine:
             if info.get('tunnel'):
                 child, out_path = self._spawn(None, None, tunnel=info['ip'])
             else:
-                child, out_path = self._spawn(info['ip'], info['host'], auth)
+                child, out_path = self._spawn(info['ip'], info['host'], auth,
+                                              exit_at=info.get('exit_at'))
             self._wait_listening(child, out_path)
             self.child = child
             self._engage(keep=(getattr(self, 'relay_keep', None) if info.get('tunnel')

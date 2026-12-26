@@ -88,6 +88,8 @@
   <symbol id="i-nv" viewBox="0 -4.23 39.461 39.461"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M3.755 31A19.315 19.315 0 0 1 0 19.534C0 8.745 8.834 0 19.73 0c10.898 0 19.731 8.745 19.731 19.534 0 4.284-1.393 8.246-3.755 11.466l-9.477-15.235-.915 1.53.929 4.254-6.512-11.03-4.029 6.732.938 4.298-3.413-5.775L3.755 31Z"/></symbol>
   <!-- Firefox VPN's mark: Firefox's, from simple-icons (firefoxbrowser). -->
   <symbol id="i-ff" viewBox="0 0 24 24"><path fill="currentColor" d="M8.824 7.287c.008 0 .004 0 0 0zm-2.8-1.4c.006 0 .003 0 0 0zm16.754 2.161c-.505-1.215-1.53-2.528-2.333-2.943.654 1.283 1.033 2.57 1.177 3.53l.002.02c-1.314-3.278-3.544-4.6-5.366-7.477-.091-.147-.184-.292-.273-.446a3.545 3.545 0 01-.13-.24 2.118 2.118 0 01-.172-.46.03.03 0 00-.027-.03.038.038 0 00-.021 0l-.006.001a.037.037 0 00-.01.005L15.624 0c-2.585 1.515-3.657 4.168-3.932 5.856a6.197 6.197 0 00-2.305.587.297.297 0 00-.147.37c.057.162.24.24.396.17a5.622 5.622 0 012.008-.523l.067-.005a5.847 5.847 0 011.957.222l.095.03a5.816 5.816 0 01.616.228c.08.036.16.073.238.112l.107.055a5.835 5.835 0 01.368.211 5.953 5.953 0 012.034 2.104c-.62-.437-1.733-.868-2.803-.681 4.183 2.09 3.06 9.292-2.737 9.02a5.164 5.164 0 01-1.513-.292 4.42 4.42 0 01-.538-.232c-1.42-.735-2.593-2.121-2.74-3.806 0 0 .537-2 3.845-2 .357 0 1.38-.998 1.398-1.287-.005-.095-2.029-.9-2.817-1.677-.422-.416-.622-.616-.8-.767a3.47 3.47 0 00-.301-.227 5.388 5.388 0 01-.032-2.842c-1.195.544-2.124 1.403-2.8 2.163h-.006c-.46-.584-.428-2.51-.402-2.913-.006-.025-.343.176-.389.206-.406.29-.787.616-1.136.974-.397.403-.76.839-1.085 1.303a9.816 9.816 0 00-1.562 3.52c-.003.013-.11.487-.19 1.073-.013.09-.026.181-.037.272a7.8 7.8 0 00-.069.667l-.002.034-.023.387-.001.06C.386 18.795 5.593 24 12.016 24c5.752 0 10.527-4.176 11.463-9.661.02-.149.035-.298.052-.448.232-1.994-.025-4.09-.753-5.844z"/></symbol>
+  <!-- Proton VPN's mark, from simple-icons (protonvpn). -->
+  <symbol id="i-pv" viewBox="0 0 24 24"><path fill="currentColor" d="m10.176 20.058.858-1.28 6.513-9.838c.57-.86.026-2.014-1.005-2.131L.378 4.95l8.373 15.055a.84.84 0 0 0 1.424.052h.001zM23.586 7.14l-9.662 14.61c-1.036 1.567-3.38 1.478-4.293-.162l-.093-.168c.3-.01.594-.086.855-.235a1.85 1.85 0 0 0 .612-.57l.86-1.28 6.516-9.844c.46-.694.525-1.56.173-2.314a2.375 2.375 0 0 0-1.899-1.364L.493 3.956l-.476-.054C-.163 2.392 1.101.95 2.784 1.143l18.991 2.16c1.856.21 2.835 2.289 1.812 3.838z"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" /></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" /></symbol>
   <!-- Filled by CSS rather than by a second symbol: a favourite is the same
@@ -1044,6 +1046,63 @@
                 <button class="prov__do" id="useFirefoxDo" type="button" hidden></button>
               </div>
             </div>
+            <div class="prov" data-provider="proton">
+              <div class="prov__head">
+                <span class="prov__badge"><svg class="prov__mark" aria-hidden="true"><use href="#i-pv"/></svg></span>
+                <span class="prov__copy">
+                  <span class="prov__name">Proton VPN</span>
+                  <span class="prov__n" id="useProtonN">—</span>
+                </span>
+                <span class="prov__state" aria-hidden="true"></span>
+                <!-- Whether exits are drawn from Proton VPN at all: on its row, and
+                     on its page. -->
+                <label class="prov__use" title="Use Proton VPN">
+                  <input class="prov__in" type="checkbox" id="useProton" value="proton" aria-label="Use Proton VPN">
+                  <span class="prov__switch" aria-hidden="true"></span>
+                  <svg class="prov__tick" aria-hidden="true"><use href="#i-check"/></svg>
+                </label>
+                <svg class="ico prov__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+              </div>
+              <ol class="prov__steps" id="useProtonSteps">
+                <li data-step="account">Account</li>
+                <li data-step="servers">Servers</li>
+                <li data-step="pinned">Pinned</li>
+              </ol>
+              <!-- The rest is the provider's own page: opened from its row, and
+                   everything about this one provider in one place. -->
+              <p class="prov__cap">ACCOUNTS</p>
+              <div class="prov__group">
+                <div class="prov__accts" data-for="proton"></div>
+                <button class="prov__act" type="button" data-step="signin">
+                  <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+                  <span class="prov__actcopy"><b class="prov__addword">Add an account</b></span>
+                </button>
+              </div>
+              <div class="prov__group prov__fail">
+                <div class="srow">
+                  <svg class="ico srow__ico" aria-hidden="true"><use href="#i-swap"/></svg>
+                  <span class="srow__copy"><b id="failProtonName">Try the next account</b><small>when this one is turned away</small></span>
+                  <button class="toggle" id="failProton" type="button" role="switch" aria-checked="true"
+                          aria-labelledby="failProtonName" data-provider="proton"><span></span></button>
+                </div>
+              </div>
+              <p class="prov__cap">SERVERS</p>
+              <div class="prov__group">
+                <button class="prov__act" type="button" data-step="fetch" id="useProtonGet">
+                  <svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>
+                  <span class="prov__actcopy"><b>Get servers</b><small id="useProtonGetSay"></small></span>
+                  <svg class="ico prov__actchev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+                </button>
+                <button class="prov__act" type="button" data-step="pin" id="useProtonPin">
+                  <svg class="ico" aria-hidden="true"><use href="#i-pin"/></svg>
+                  <span class="prov__actcopy"><b>Pin servers</b><small id="useProtonPinSay"></small></span>
+                  <svg class="ico prov__actchev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+                </button>
+              </div>
+              <div class="prov__foot">
+                <button class="prov__do" id="useProtonDo" type="button" hidden></button>
+              </div>
+            </div>
           </div>
           <button class="prov__add" id="provAdd" type="button">
             <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
@@ -1092,6 +1151,13 @@
         <svg class="prov__ghost" aria-hidden="true"><use href="#i-ff"/></svg>
         <span class="srow__copy"><b>Firefox VPN</b><small>your Firefox account, on Mozilla's own page</small></span>
         <span class="pill" id="addProvFirefox">none</span>
+        <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+      </button>
+      <button class="srow srow--go" type="button" data-pick="proton">
+        <span class="prov__badge prov__badge--pv"><svg class="prov__mark" aria-hidden="true"><use href="#i-pv"/></svg></span>
+        <svg class="prov__ghost" aria-hidden="true"><use href="#i-pv"/></svg>
+        <span class="srow__copy"><b>Proton VPN</b><small>your Proton username and password</small></span>
+        <span class="pill" id="addProvProton">none</span>
         <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
       </button>
     </section>
@@ -1907,6 +1973,7 @@
         <button type="button" data-who="windscribe" aria-pressed="false"><svg class="xp__logo xp__logo--windscribe" aria-hidden="true"><use href="#i-ws"/></svg>Windscribe <span class="xp__n mono"></span></button>
         <button type="button" data-who="nordvpn" aria-pressed="false"><svg class="xp__logo xp__logo--nordvpn" aria-hidden="true"><use href="#i-nv"/></svg>NordVPN <span class="xp__n mono"></span></button>
         <button type="button" data-who="firefox" aria-pressed="false"><svg class="xp__logo xp__logo--firefox" aria-hidden="true"><use href="#i-ff"/></svg>Firefox VPN <span class="xp__n mono"></span></button>
+        <button type="button" data-who="proton" aria-pressed="false"><svg class="xp__logo xp__logo--proton" aria-hidden="true"><use href="#i-pv"/></svg>Proton VPN <span class="xp__n mono"></span></button>
       </div>
       <div class="xp__list" id="xpList" role="group" aria-label="Servers"></div>
       <p class="note snote xp__empty" id="xpEmpty" hidden>Nothing matches.</p>
@@ -1988,6 +2055,7 @@
         <button type="button" data-who="windscribe" aria-pressed="false"><svg class="xp__logo xp__logo--windscribe" aria-hidden="true"><use href="#i-ws"/></svg>Windscribe <span class="xp__n mono"></span></button>
         <button type="button" data-who="nordvpn" aria-pressed="false"><svg class="xp__logo xp__logo--nordvpn" aria-hidden="true"><use href="#i-nv"/></svg>NordVPN <span class="xp__n mono"></span></button>
         <button type="button" data-who="firefox" aria-pressed="false"><svg class="xp__logo xp__logo--firefox" aria-hidden="true"><use href="#i-ff"/></svg>Firefox VPN <span class="xp__n mono"></span></button>
+        <button type="button" data-who="proton" aria-pressed="false"><svg class="xp__logo xp__logo--proton" aria-hidden="true"><use href="#i-pv"/></svg>Proton VPN <span class="xp__n mono"></span></button>
       </div>
       <div class="xp__list" id="mcList" role="list" aria-label="Servers"></div>
       <p class="note snote xp__empty" id="mcEmpty" hidden>Nothing matches.</p>
@@ -2170,6 +2238,7 @@
         <button class="btn first__go" type="button" data-provider="windscribe"><svg class="first__mark" aria-hidden="true"><use href="#i-ws"/></svg>Windscribe</button>
         <button class="btn first__go" type="button" data-provider="nordvpn"><svg class="first__mark" aria-hidden="true"><use href="#i-nv"/></svg>NordVPN</button>
         <button class="btn first__go" type="button" data-provider="firefox"><svg class="first__mark" aria-hidden="true"><use href="#i-ff"/></svg>Firefox VPN</button>
+        <button class="btn first__go" type="button" data-provider="proton"><svg class="first__mark" aria-hidden="true"><use href="#i-pv"/></svg>Proton VPN</button>
       </div>
     </div>
   </div>
@@ -2314,7 +2383,7 @@
     </span>
   </label>
   <label class="field" id="acctTwoWrap" hidden>
-    <span class="field__cap">Two-factor code <span class="field__hint">optional — asked for if it is on</span></span>
+    <span class="field__cap">Two-factor code <span class="field__hint" id="acctTwoHint">optional — asked for if it is on</span></span>
     <input class="field__in mono" id="acctTwo" type="text" placeholder="only if it is on"
            autocomplete="off" spellcheck="false" inputmode="numeric">
   </label>
@@ -2325,7 +2394,7 @@
   </label>
 
   <p class="addacct__safe help" data-help-at="acctPassCap">
-    <span>Kept on this computer, sealed with your Windows account's key. Sent only to <span id="acctSafeTo">Surfshark</span>.</span>
+    <span id="acctSafeKept">Kept on this computer, sealed with your Windows account's key. Sent only to <span id="acctSafeTo">Surfshark</span>.</span><span id="acctSafeProof" hidden>Not kept, and never sent: Proton gets a proof worked out from it.</span>
   </p>
 
   <button class="btn addacct__go" id="acctSave" type="button">Save account</button>
@@ -2333,6 +2402,21 @@
   <p class="note" id="acctNewSaid"></p>
   </div>
   </div>
+</dialog>
+
+<!-- Proton's captcha is a page of theirs that no other page may frame. The
+     space below is left empty and Python lays a second browser over it. -->
+<dialog class="sheet sheet--captcha" id="pvCapDlg">
+  <header class="sheet__top">
+    <span class="sheet__heading">
+      <span class="sheet__kicker">PROTON VPN</span>
+      <span class="sheet__title">Prove you are a person</span>
+    </span>
+    <button class="icon" id="pvCapClose" type="button" aria-label="Close">
+      <svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </header>
+  <div class="pv-cap" id="pvCapStage"><p class="note">One moment…</p></div>
 </dialog>
 
 <dialog class="sheet sheet--captcha" id="wsCapDlg">

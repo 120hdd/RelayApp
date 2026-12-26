@@ -67,6 +67,9 @@ class Engine:
     def auth_file_for(self, server):
         return 'auth-' + server.provider
 
+    def renew(self, path):
+        pass
+
     def read_auth(self, path):
         if not self.creds:
             raise RuntimeError('no-credentials')
@@ -94,7 +97,7 @@ def make(creds=True, fails=False, relay=None):
                     relay=relay)
     counter = [100]
 
-    def launch(self, ip, host, port, auth, via=None):
+    def launch(self, ip, host, port, auth, via=None, exit_at=None):
         counter[0] += 1
         child = Child(counter[0], dies=fails)
         if not fails:

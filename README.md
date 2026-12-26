@@ -4,7 +4,7 @@
 
 [English](README.md) · [فارسی](README.fa.md)
 
-Relay gets your Surfshark, Windscribe or NordVPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
+Relay gets your Surfshark, Windscribe, NordVPN or Proton VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
 
 ## Why your VPN doesn't work
 
@@ -38,6 +38,7 @@ Any one of these is enough.
 - **Surfshark:** do **not** use your email and password. On Surfshark's website, open Manual setup. You will find a long, random-looking username and password called Service credentials. Use those.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
+- **Proton VPN** (Windows app only): your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets the free servers.
 
 **Careful:** don't sign in over and over, and don't keep testing servers for no reason. Each one counts as a login, and a provider may lock an account that logs in too often.
 
@@ -46,7 +47,7 @@ Any one of these is enough.
 To set up the Windows or Android app, you need some other VPN or circumvention tool that already works for you:
 
 - You cannot download the server list without it, whichever provider you use.
-- With **NordVPN** and **Windscribe**, you cannot even sign in without it.
+- With **NordVPN**, **Windscribe** and **Proton VPN**, you cannot even sign in without it.
 
 So turn it on, sign in to Relay, and wait until your servers are ready. Then turn it off and connect with Relay. You won't need it again: whenever you want to refresh the server list, just be connected through Relay.
 

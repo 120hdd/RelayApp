@@ -370,8 +370,25 @@ FIREFOX_PROXY_SUFFIX = '.fastly-masque.net'
 FIREFOX_PROXY_PORT = 2499
 
 
-def exit_port(host):
+# Proton VPN's are on 4443 and the ports after it, one for each exit of the
+# same machine (app/proton.py) - so the name is not enough to tell the port,
+# and it is read from the exit's config.
+PROTON_PROXY_SUFFIX = '.protonvpn.net'
+PROTON_PROXY_PORT = 4443
+_REMOTE_PORT = re.compile(r'^remote\s+\S+\s+(\d{1,5})\s*$', re.MULTILINE)
+
+
+def exit_port(host, config=None):
+    """`config` is the exit's file, for the provider whose port is in it.
+    Nobody else's is looked at: a Surfshark config's port is OpenVPN's."""
     host = (host or '').lower()
+    if host.endswith(PROTON_PROXY_SUFFIX):
+        try:
+            with open(config or '', encoding='utf-8', errors='replace') as f:
+                found = _REMOTE_PORT.search(f.read(4096))
+        except OSError:
+            found = None
+        return int(found.group(1)) if found else PROTON_PROXY_PORT
     if host.endswith(NORD_PROXY_SUFFIX):
         return NORD_PROXY_PORT
     if host.endswith(FIREFOX_PROXY_SUFFIX):
@@ -380,7 +397,7 @@ def exit_port(host):
 
 
 def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
-                tunnel=None):
+                tunnel=None, exit_at=None):
     """What to run to get a proxy process, on either side of freezing.
 
     With `tunnel` set the worker carries traffic through the relay client
@@ -396,6 +413,9 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
 
     `via` is (host, port) of the person's own proxy when the exit is to be
     reached through it rather than straight from this line.
+
+    `exit_at` is the port the exit answers on, where the caller has its
+    config to read it from (exit_port).
     """
     head = [sys.executable] + ([WORKER_FLAG] if FROZEN else [PROXY_PY])
     # Split tunnelling's rules, which the window rewrites and the worker
@@ -406,8 +426,9 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
         return head + ['--tunnel', tunnel, '--port', str(port), '--quiet'] + rules
     if via:
         rules += ['--via', f'{via[0]}:{via[1]}']
-    if exit_port(host) != 443:
-        rules += ['--exit-port', str(exit_port(host))]
+    exit_at = exit_at or exit_port(host)
+    if exit_at != 443:
+        rules += ['--exit-port', str(exit_at)]
     return head + [ip, '--host', host,
                    '--port', str(port), '--auth', auth, '--quiet'] + rules
 

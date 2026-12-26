@@ -93,6 +93,8 @@ KEEP = (
     '.state/nordvpn-meta.json',
     '.state/firefox-meta.json',
     '.state/firefox-state.json',
+    '.state/proton-meta.json',
+    '.state/proton-state.json',
     '.state/reach.json',           # what the last timing run measured
     '.state/owners.tsv',           # fallback only, as with .ovpn-auth below
     '.state/tunnel',               # which CDN addresses answered, and when
@@ -100,6 +102,8 @@ KEEP = (
     '.nordvpn-auth',               # and NordVPN's
     '.firefox-auth',               # Firefox VPN's pass, and what renews it
     '.firefox-account',
+    '.proton-auth',                # Proton VPN's, and what renews it
+    '.proton-account',
     '.ovpn-auth',                  # fallback only - see restore_user_data
     '.state/dropped.json',         # where each set-aside exit came from
     'pinned',                      # what a pin run resolved - minutes of it
@@ -466,10 +470,11 @@ def audit_public_output(out):
     """Stop before packaging if user data somehow crossed into the build."""
     forbidden = (
         '.env', '.ovpn-auth', '.windscribe-auth', '.nordvpn-auth', '.state',
-        '.firefox-auth', '.firefox-account',
+        '.firefox-auth', '.firefox-account', '.proton-auth', '.proton-account',
         'accounts.json', 'settings.json', 'windscribe.json',
         'windscribe-meta.json', 'surfshark-meta.json', 'nordvpn-meta.json',
         'firefox-meta.json', 'firefox-state.json',
+        'proton-meta.json', 'proton-state.json',
         'owners.tsv', 'reach.json', 'dropped.json',
         'pinned', 'success', 'dropped', 'windscribe',
     )
@@ -501,7 +506,7 @@ DEMO_NAME = 'RelayDemo'
 # Never copied into the demo: anything that is somebody's data rather than
 # part of the program. The demo keeps its own under LocalAppData\RelayDemo.
 DEMO_SKIP = {'.ovpn-auth', '.windscribe-auth', '.nordvpn-auth', '.firefox-auth',
-             '.firefox-account', '.env', '.state', 'servers',
+             '.firefox-account', '.proton-auth', '.proton-account', '.env', '.state', 'servers',
              'pinned', 'configs', 'windscribe', 'dropped', 'accounts.json',
              'settings.json'}
 
@@ -622,6 +627,10 @@ def main():
         '--hidden-import', 'nordwindow',
         '--hidden-import', 'firefox',
         '--hidden-import', 'firefoxwindow',
+        '--hidden-import', 'proton',
+        '--hidden-import', 'protonwindow',
+        '--hidden-import', 'protonsrp',
+        '--hidden-import', 'bcrypt',
         '--hidden-import', 'engine',
         '--hidden-import', 'countries',
         '--hidden-import', 'paths',

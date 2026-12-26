@@ -498,6 +498,56 @@ FASTLY_ROOT = (
     'CAezNIm8BZ/3Hobui3A=\n'
     '-----END CERTIFICATE-----\n')
 
+# Proton VPN's proxies (app/proton.py), which hang up on a handshake with no
+# name in it. Their certificates are Let's Encrypt's, seen 2026-12-26 under
+# ISRG Root X2 cross-signed by X1. Both roots are carried for the same reason
+# as Fastly's: Windows adds a root to its store the first time one of its own
+# programs meets it, and Python only sees the ones already there.
+PROTON_SUFFIX = '.protonvpn.net'
+ISRG_ROOTS = (
+    # ISRG Root X1
+    '-----BEGIN CERTIFICATE-----\n'
+    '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\n'
+    'm+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n'
+    '-----END CERTIFICATE-----\n'
+    # ISRG Root X2
+    '-----BEGIN CERTIFICATE-----\n'
+    'MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJV\n'
+    'UzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElT\n'
+    'UkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVT\n'
+    'MSkwJwYDVQQKEyBJbnRlcm5ldCBTZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNS\n'
+    'RyBSb290IFgyMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0H\n'
+    'ttwW+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9ItgKbppb\n'
+    'd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV\n'
+    'HQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZIzj0EAwMDaAAwZQIwe3lORlCEwkSHRhtF\n'
+    'cP9Ymd70/aTSVaYgLXTWNLxBo1BfASdWtL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5\n'
+    'U6VR5CmD1/iQMVtCnwr1/q4AaOeMSQ+2b1tbFfLn\n'
+    '-----END CERTIFICATE-----\n'
+)
+
 # What Exit takes as its "user" to mean the password is a bearer pass.
 BEARER_USER = 'bearer'
 
@@ -505,21 +555,21 @@ BEARER_USER = 'bearer'
 class Exit:
     def __init__(self, ip, port, host, user, password, bind=None, warm=0):
         self.ip, self.port, self.host, self.bind = ip, port, host, bind
-        # Surfshark, Windscribe and NordVPN take a username and a password.
-        # Firefox VPN takes a pass that Mozilla re-issues every ten minutes,
-        # sent as `Bearer`, and read again from `follow` as it is replaced.
-        self.scheme = 'Basic'
+        # Everyone takes a username and a password, except Firefox VPN: a
+        # pass that Mozilla re-issues every ten minutes, sent as `Bearer`.
+        # Proton VPN's username and password are replaced as often. Both are
+        # read again from `follow` as they are.
         self.follow = None
         self._seen = None
         self._asked = 0.0
-        if user == BEARER_USER:
-            self.scheme, self.auth = 'Bearer', password
-        else:
-            self.auth = base64.b64encode(f'{user}:{password}'.encode()).decode()
+        self._sign_in_as(user, password)
         # The proxies behind Fastly pick the certificate by name and speak
-        # h2 unless told otherwise, so these two - and only these - send the
-        # name and ask for HTTP/1.1.
-        self.sni = (host or '').lower().endswith(FASTLY_SUFFIX)
+        # h2 unless told otherwise, so these send the name and ask for
+        # HTTP/1.1. Proton's want the name too, and nothing else.
+        fastly = (host or '').lower().endswith(FASTLY_SUFFIX)
+        proton = (host or '').lower().endswith(PROTON_SUFFIX)
+        self.sni = fastly or proton
+        self.renewed = user == BEARER_USER or proton
         # And they take CONNECT and nothing else: a plain request handed on
         # as it is ("GET http://example.com/") is answered 405 method not
         # allowed. Measured 2026-12-16 on muc139; CONNECT example.com:80 to
@@ -527,11 +577,13 @@ class Exit:
         # http:// page and Windows' own connectivity check arrive that way,
         # so the machine said "No internet" while Tunnel mode, which CONNECTs
         # everything, went on working. See serve_plain_via_connect.
-        self.connect_only = self.sni
+        self.connect_only = fastly
         self.ctx = ssl.create_default_context()
-        if self.sni:
+        if fastly:
             self.ctx.load_verify_locations(cadata=FASTLY_ROOT)
             self.ctx.set_alpn_protocols(['http/1.1'])
+        if proton:
+            self.ctx.load_verify_locations(cadata=ISRG_ROOTS)
         # The chain is still verified - only the name check is taken over
         # below, because doing it in OpenSSL would mean sending the name.
         self.ctx.check_hostname = False
@@ -545,10 +597,17 @@ class Exit:
         self._gate = threading.Semaphore(OUT_MAX)
         self.tally = collections.Counter()
 
+    def _sign_in_as(self, user, password):
+        if user == BEARER_USER:
+            self.scheme, self.auth = 'Bearer', password
+        else:
+            self.scheme = 'Basic'
+            self.auth = base64.b64encode(f'{user}:{password}'.encode()).decode()
+
     def authz(self):
         """The Proxy-Authorization value, or '' where there is none.
 
-        A bearer pass is replaced by the app every few minutes in the file it
+        A renewed one is replaced by the app every few minutes in the file it
         came from, so it is looked for again here - at most once a second,
         and only when the file's time has moved.
         """
@@ -560,7 +619,8 @@ class Exit:
                     with open(self.follow, encoding='utf-8') as f:
                         lines = [l.strip() for l in f if l.strip()]
                     if len(lines) >= 2:
-                        self.auth, self._seen = lines[1], stamp
+                        self._sign_in_as(lines[0], lines[1])
+                        self._seen = stamp
             except OSError:
                 pass
         return f'{self.scheme} {self.auth}' if self.auth else ''
@@ -569,7 +629,7 @@ class Exit:
         raw = dial(self.ip, self.port, timeout, self.bind)
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            # No server_hostname - no SNI - except where Fastly needs it.
+            # No server_hostname - no SNI - except where the exit needs it.
             tls = self.ctx.wrap_socket(
                 raw, server_hostname=self.host if self.sni else None)
         except (socket.timeout, TimeoutError):
@@ -4055,7 +4115,8 @@ def serve(listen_host, listen_port, exit_, quiet):
     else:
         field('exit', f'{exit_.ip}:{exit_.port}   {exit_.host}')
         field('certificate',
-              f'checked against {exit_.host}, and the name is not sent')
+              f'checked against {exit_.host}, and the name is '
+              + ('sent: it hangs up without' if exit_.sni else 'not sent'))
     if exit_.bind:
         field('leaving via', exit_.bind)
     # Said plainly, because the whole point of a second port is that the
@@ -5707,7 +5768,7 @@ def main():
 
     exit_ = Exit(ip, args.exit_port, host, user, password, args.bind,
                  warm=args.warm)
-    if user == BEARER_USER:
+    if exit_.renewed:
         exit_.follow = args.auth
 
     # Ask once before listening. Without this the proxy comes up looking

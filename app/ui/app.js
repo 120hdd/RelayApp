@@ -1047,6 +1047,11 @@ function refusedSaid(err) {
         + 'connect through another provider. If it lasts, sign in to NordVPN '
         + 'again in Settings → Accounts.';
     }
+    if ((err.refusedBy || []).join() === 'proton') {
+      return `${what}. It can mean the plan's devices are all in use, `
+        + 'or for a server the plan does not open. Disconnect Proton VPN '
+        + 'elsewhere, or press Update servers on its page in Settings → Accounts.';
+    }
     return `${what}. So this is the account rather than the servers. Check the service `
       + 'username and password on the provider\'s manual-setup page — they '
       + 'are not the email you log in with, and they change when you reset '
@@ -1158,6 +1163,11 @@ window.onFailed = (err) => {
     'no-firefox-credentials':
       'These are Firefox VPN servers, and nobody is signed in to Firefox VPN. '
       + 'Sign in in Settings.',
+    'no-proton-credentials':
+      'These are Proton VPN servers, and nobody is signed in to Proton VPN. '
+      + 'Sign in in Settings.',
+    'proton-pass': `Proton VPN gave no way in: ${(err.detail || '')
+      .replace(/^proton-pass:\s*/, '')}`,
     'cancelled': 'Cancelled.',
     'did-not-start': 'The connection opened but did not come up. Try once more.',
     // Not "try once more", because trying again is the one thing that cannot
@@ -2147,7 +2157,7 @@ const WAY_SAID = {
 
 
 /* Every provider the app knows, in the order they are shown. */
-const PROVIDER_KEYS = ['surfshark', 'windscribe', 'nordvpn', 'firefox'];
+const PROVIDER_KEYS = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton'];
 
 /* Which ways out can work right now: a provider needs an account and its
    servers. */
@@ -2819,8 +2829,9 @@ const splitPane = (() => {
 const multiPane = (() => {
   const api = () => window.pywebview.api;
   const NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-    firefox: 'Firefox VPN' };
-  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff' };
+    firefox: 'Firefox VPN', proton: 'Proton VPN' };
+  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
+  proton: '#i-pv' };
   let rows = [];                 // the servers, from multiList
   let byFile = new Map();
   let slots = [];                // from the backend, as they stand
@@ -3072,7 +3083,7 @@ const multiPane = (() => {
     const q = $('mcSearch').value.trim().toLowerCase();
     const inList = new Set(slots.map((s) => s.file));
     const full = slots.length >= max;
-    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0 };
+    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0, proton: 0 };
     let shown = 0;
     for (const r of rows) {
       if (!r.el) continue;
@@ -3089,7 +3100,7 @@ const multiPane = (() => {
     for (const b of document.querySelectorAll('#mcWho [data-who]')) {
       b.setAttribute('aria-pressed', String(b.dataset.who === provider));
       const n = b.querySelector('.xp__n');
-      if (n) n.textContent = b.dataset.who === 'all' ? per.surfshark + per.windscribe + per.nordvpn + per.firefox : per[b.dataset.who];
+      if (n) n.textContent = b.dataset.who === 'all' ? Object.values(per).reduce((a, n) => a + n, 0) : per[b.dataset.who];
     }
     $('mcEmpty').hidden = shown > 0;
   }
@@ -3239,8 +3250,9 @@ const exportPane = (() => {
   let via = 'straight';           // or 'relay'
   let viaChosen = false;          // once picked, a reload does not undo it
   const NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-    firefox: 'Firefox VPN' };
-  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff' };
+    firefox: 'Firefox VPN', proton: 'Proton VPN' };
+  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
+  proton: '#i-pv' };
 
   const countryName = (cc) => {
     const c = state.countries.find((x) => x.code === cc);
@@ -3321,7 +3333,7 @@ const exportPane = (() => {
     const q = $('xpSearch').value.trim().toLowerCase();
     const full = chosen.size >= max;
     let shown = 0;
-    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0 };
+    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0, proton: 0 };
     for (const r of rows) {
       if (!r.el) continue;
       per[r.who] += 1;
@@ -3337,7 +3349,7 @@ const exportPane = (() => {
     for (const b of document.querySelectorAll('#xpWho [data-who]')) {
       b.setAttribute('aria-pressed', String(b.dataset.who === provider));
       const n = b.querySelector('.xp__n');
-      if (n) n.textContent = b.dataset.who === 'all' ? per.surfshark + per.windscribe + per.nordvpn + per.firefox : per[b.dataset.who];
+      if (n) n.textContent = b.dataset.who === 'all' ? Object.values(per).reduce((a, n) => a + n, 0) : per[b.dataset.who];
     }
     $('xpEmpty').hidden = shown > 0 || !loaded;
     $('xpCount').textContent = `${chosen.size} / ${max}`;
@@ -6400,7 +6412,7 @@ const acct = {
 function acctBusy(on) {
   for (const id of ['acctSave', 'acctCancel', 'acctUser',
                     'acctPass', 'acctTwo', 'acctLabel', 'wsRefresh',
-                    'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo']) {
+                    'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo', 'useProtonDo']) {
     const el = $(id);
     if (el) el.disabled = on;
   }
@@ -6451,6 +6463,7 @@ function acctPaint() {
       row.provider === 'windscribe' && row.signedIn && !row.usage ? 'signed in' : null,
       row.provider === 'nordvpn' && row.signedIn ? 'signed in' : null,
       row.provider === 'firefox' && row.signedIn ? 'signed in' : null,
+      row.provider === 'proton' && row.signedIn ? 'signed in' : null,
       row.hasPassword ? 'password remembered' : null,
     ].filter(Boolean).join(' · ') || 'not set up';
     who.append(name, sub);
@@ -6623,6 +6636,7 @@ function acctShowForm(on) {
   const dlg = $('acctDlg');
   // Opened fresh or put away, a sign-in left waiting for its code is over.
   acctNo2fa();
+  pvDrop();
   if (!on) {
     shut(dlg);
     return;
@@ -6687,6 +6701,13 @@ const ACCT_HERO = {
     say: 'Sign in on Mozilla’s own page, in a window that opens next. Your password never passes through Relay. Free accounts get 50 GB a month, on web ports.',
     user: '', hint: '', go: 'Sign in with Firefox',
   },
+  // Their own username and password, as Windscribe's: Relay sends Proton a
+  // proof of the password, and shows Proton's captcha inside the window.
+  proton: {
+    mark: '#i-pv',
+    say: 'Your Proton username or email, and its password. Proton asks you to solve a captcha next. A free account gets the free servers.',
+    user: 'Username or email', hint: 'the one you sign in to Proton with', go: 'Sign in',
+  },
 };
 
 function acctSetProvider(which) {
@@ -6699,6 +6720,8 @@ function acctSetProvider(which) {
   $('acctHeroName').textContent = `Connect ${name}`;
   $('acctNewSay').textContent = spec.say;
   $('acctSafeTo').textContent = name;
+  $('acctSafeKept').hidden = which === 'proton';
+  $('acctSafeProof').hidden = which !== 'proton';
   $('acctSave').textContent = spec.go;
   // Surfshark's is a service credential off a web page; Windscribe's is the
   // account you log in with. Saying which is the difference between pasting
@@ -6711,7 +6734,7 @@ function acctSetProvider(which) {
   // when the window could not be opened and the browser was used instead.
   nv.paste = false;
   // Firefox's has no link to fall back to, so its fields never come back.
-  const onTheirPage = which === 'nordvpn' || which === 'firefox';
+  const onTheirPage = ['nordvpn', 'firefox'].includes(which);
   $('acctUserWrap').hidden = onTheirPage;
   $('acctPassWrap').hidden = onTheirPage;
   $('acctSafeTo').closest('.addacct__safe').hidden = onTheirPage;
@@ -6795,6 +6818,104 @@ async function ffDone(r) {
   prepareServers('firefox');
 }
 
+/* -- Proton VPN ---------------------------------------------------------- */
+
+/* The password goes over first. What Proton wants next comes back: a captcha,
+   a two-factor code, or nothing more. */
+const pv = { need2fa: false };
+
+async function pvSignIn() {
+  const api = window.pywebview.api;
+  const user = $('acctUser').value.trim();
+  const pass = $('acctPass').value;
+  const code = $('acctTwo').value.replace(/\s+/g, '');
+  if (pv.need2fa && !code) {
+    said($('acctNewSaid'), 'Type the code from your authenticator app.', 'bad');
+    $('acctTwo').focus();
+    return;
+  }
+  if (!pv.need2fa && !user) { said($('acctNewSaid'), 'Enter the username.', 'bad'); return; }
+  if (!pv.need2fa && !pass) { said($('acctNewSaid'), 'Enter the password.', 'bad'); return; }
+
+  busy($('acctSave'), true);
+  acctBusy(true);
+  said($('acctNewSaid'), 'Asking Proton…', 'work');
+  let r;
+  try {
+    r = pv.need2fa ? await api.protonCode(code)
+      : await api.accountAdd('proton', $('acctLabel').value.trim(), user, pass);
+    // A captcha that ran out while it was on screen is answered with another.
+    while (r && r.captcha) {
+      const at = await pvOpenCaptcha();
+      r = await api.protonCaptcha(at);
+    }
+  } catch (e) {
+    r = { ok: false, error: `${e?.message || e}` };
+  }
+  pvShutCaptcha();
+  acctBusy(false);
+  busy($('acctSave'), false);
+  pvAsk2fa(!!(r && r.need2fa));
+  if (!r || !r.ok) {
+    said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
+      r && (r.cancelled || (r.need2fa && !code)) ? '' : 'bad');
+    return;
+  }
+  $('acctPass').value = '';
+  acctShowForm(false);
+  said($('acctSaid'), r.spare ? `Added as a spare: ${r.label}.` : `Signed in and in use: ${r.label}.`, 'good');
+  await acctRefresh();
+  await refreshPrefs();
+  prepareServers('proton');
+}
+
+/* The password was right and a code is wanted: only the code is asked for. */
+function pvAsk2fa(on) {
+  pv.need2fa = on;
+  if (acct.provider !== 'proton') return;
+  $('acctUserWrap').hidden = on;
+  $('acctPassWrap').hidden = on;
+  $('acctTwoWrap').hidden = !on;
+  $('acctTwoHint').hidden = on;
+  $('acctTwo').placeholder = on ? 'from your authenticator app' : 'only if it is on';
+  $('acctTwo').value = '';
+  $('acctSave').textContent = on ? 'Continue with the code' : ACCT_HERO.proton.go;
+  if (on) { $('acctPass').value = ''; $('acctTwo').focus(); }
+}
+
+/* Put away or opened fresh: a sign-in waiting on something is over. */
+function pvDrop() {
+  if (!pv.need2fa) return;
+  pvAsk2fa(false);
+  window.pywebview.api.protonCancel();
+}
+
+/* The sheet with a space in it, and where that space is in the window's own
+   pixels: Proton's page is a browser of its own laid over it
+   (app/protonwindow.py). Measured once the sheet has stopped moving. */
+async function pvOpenCaptcha() {
+  const dlg = $('pvCapDlg');
+  if (!dlg.open) dlg.showModal();
+  await Promise.race([
+    Promise.allSettled(dlg.getAnimations().map((a) => a.finished)),
+    new Promise((done) => setTimeout(done, 700)),
+  ]);
+  const box = $('pvCapStage').getBoundingClientRect();
+  return [box.left, box.top, box.width, box.height].map((n) => n * window.devicePixelRatio);
+}
+
+function pvShutCaptcha() {
+  if ($('pvCapDlg').open) shut($('pvCapDlg'));
+}
+
+/* Closing the sheet stops the sign-in; Python takes the page down, and the
+   call waiting for it comes back as stopped. */
+$('pvCapClose').addEventListener('click', () => window.pywebview.api.protonCancel());
+$('pvCapDlg').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  window.pywebview.api.protonCancel();
+});
+
 async function nvDone(r) {
   if (!r || !r.ok) {
     said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
@@ -6819,6 +6940,10 @@ $('acctSave').addEventListener('click', async () => {
   }
   if (acct.provider === 'firefox') {
     await ffSignIn();
+    return;
+  }
+  if (acct.provider === 'proton') {
+    await pvSignIn();
     return;
   }
   // Waiting for a two-factor code: the password has already been sent and
@@ -7169,6 +7294,22 @@ async function fetchFirefox(btn) {
   await refreshPrefs();
 }
 
+async function fetchProton(btn) {
+  busy(btn, true);
+  acctBusy(true);
+  said($('provSaid'), 'Asking Proton…', 'work');
+  const r = await window.pywebview.api.protonServers();
+  acctBusy(false);
+  busy(btn, false);
+  if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
+  // Written pinned: the list carries each server's address.
+  said($('provSaid'), `${r.total} servers in ${r.countries} countries, ready to use`
+    + (r.removed ? `; ${r.removed} that are not in this list were taken away` : '')
+    + (r.unresolved ? `; ${r.unresolved} whose name did not resolve here were left out` : '')
+    + '.', 'good');
+  await refreshPrefs();
+}
+
 async function fetchWindscribe(btn) {
   busy(btn, true);
   acctBusy(true);
@@ -7239,7 +7380,8 @@ async function provDo(key, step, btn) {
   if (step === 'fetch' || step === 'update') {
     await (key === 'windscribe' ? fetchWindscribe(btn)
       : key === 'nordvpn' ? fetchNordvpn(btn)
-        : key === 'firefox' ? fetchFirefox(btn) : fetchSurfshark(btn));
+        : key === 'firefox' ? fetchFirefox(btn)
+          : key === 'proton' ? fetchProton(btn) : fetchSurfshark(btn));
     return;
   }
   // Pinned from here, with the way it looks names up taken from Settings ›
@@ -7444,7 +7586,7 @@ function showSettingsMenu() {
 /* One level up. A screen reached from inside another goes back to that one
    rather than to the menu: Other devices is opened from Connection. */
 const SCREEN_PARENT = { surfshark: 'accounts', windscribe: 'accounts', nordvpn: 'accounts',
-  firefox: 'accounts',
+  firefox: 'accounts', proton: 'accounts',
   addprov: 'accounts', apps: 'routing', sites: 'routing', iran: 'routing',
   report: 'about-this-copy' };
 function paintAddProv() {
@@ -7501,7 +7643,7 @@ for (const dlg of document.querySelectorAll('dialog.sheet')) {
    out of it - which throws away the session that took a captcha to get. */
 
 const PROVIDER_NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-  firefox: 'Firefox VPN' };
+  firefox: 'Firefox VPN', proton: 'Proton VPN' };
 
 /* The mark that stands for each provider wherever one has to be named in the
    space of a character. An initial was doing this job, and an initial is a
@@ -7509,7 +7651,8 @@ const PROVIDER_NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordv
    name read as a column of letters, not as two companies. The marks are the
    ones already in the sprite, monochrome, so they take the colour the tag is
    already given for how that provider is doing there. */
-const PROVIDER_MARK = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff' };
+const PROVIDER_MARK = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
+  proton: '#i-pv' };
 
 function providerMark(key, className) {
   const href = PROVIDER_MARK[key];
@@ -7589,7 +7732,7 @@ function paintUse(info) {
         ? state.pinDone.text
         // NordVPN's list carries each server's address, so its servers are
         // written already pinned: the row stays, with nothing left for it.
-        : (key === 'nordvpn' || key === 'firefox') ? (has.servers ? `all ${has.servers} came pinned`
+        : ['nordvpn', 'firefox', 'proton'].includes(key) ? (has.servers ? `all ${has.servers} came pinned`
           : 'they arrive pinned with Get servers')
         // Get servers pins Surfshark's and Windscribe's too now; this row
         // is the PowerShell resolver, for when that could not get out.
@@ -9307,17 +9450,18 @@ async function prepareServers(provider) {
     ? window.pywebview.api.windscribeServers()
     : provider === 'nordvpn' ? window.pywebview.api.nordvpnServers()
       : provider === 'firefox' ? window.pywebview.api.firefoxServers()
-        : window.pywebview.api.surfsharkServers());
+        : provider === 'proton' ? window.pywebview.api.protonServers()
+          : window.pywebview.api.surfsharkServers());
   if (!got || !got.ok) { setupFail(got && got.error); return false; }
   setupAt('servers', 'done');
 
-  // NordVPN's and Firefox's arrive pinned - the list carries the addresses -
-  // so the pinning step is already done.
-  if (provider === 'nordvpn' || provider === 'firefox') {
+  // These arrive pinned - the list carries the addresses - so the pinning
+  // step is already done.
+  if (['nordvpn', 'firefox', 'proton'].includes(provider)) {
     setupAt('pinning', 'done');
     await refreshPrefs();
     $('setupTitle').textContent = 'Ready';
-    $('setupDetail').textContent = provider === 'firefox'
+    $('setupDetail').textContent = provider !== 'nordvpn'
       ? `${got.total} servers in ${got.countries} countries`
       : `${got.total} servers in ${got.cities} cities`;
     $('setupBar').style.width = '100%';

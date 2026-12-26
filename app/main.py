@@ -141,6 +141,12 @@ if '--nord-window' in sys.argv:
     nordwindow.run(sys.argv[sys.argv.index(nordwindow.FLAG) + 1:])
     raise SystemExit(0)
 
+# Proton's captcha, laid over this app's window (app/protonwindow.py).
+if '--proton-window' in sys.argv:
+    import protonwindow
+    protonwindow.run(sys.argv[sys.argv.index(protonwindow.FLAG) + 1:])
+    raise SystemExit(0)
+
 # Firefox's, the same way (app/firefoxwindow.py).
 if '--firefox-window' in sys.argv:
     import firefoxwindow
@@ -650,6 +656,8 @@ import nordvpn                                               # noqa: E402
 import nordwindow                                            # noqa: E402
 import firefox                                               # noqa: E402
 import firefoxwindow                                         # noqa: E402
+import proton                                                # noqa: E402
+import protonwindow                                          # noqa: E402
 from engine import Engine                                    # noqa: E402
 
 
@@ -790,6 +798,8 @@ class Api:
         self._nv_pending = None
         self._nv_window = None
         self._fx_window = None
+        self._pv_window = None
+        self._pv_pending = None
         # One reachability test at a time. It is eight connections wide
         # already; two of them racing would measure each other.
         self._testing = False
@@ -890,6 +900,7 @@ class Api:
         # of them is ever waiting.
         out[accounts.NORDVPN] = 0
         out[accounts.FIREFOX] = 0
+        out[accounts.PROTON] = 0
         return out
 
     def _usable_providers(self):
@@ -996,6 +1007,8 @@ class Api:
             return nordvpn.forget()
         if provider == accounts.FIREFOX:
             return firefox.forget()
+        if provider == accounts.PROTON:
+            return proton.forget()
         gone = []
         try:
             os.remove(paths.AUTH_FILE)
@@ -2262,6 +2275,12 @@ class Api:
             return None
 
         user, password = secrets['proxy']
+        if account['provider'] == accounts.PROTON:
+            try:
+                proton.activate(password)
+            except (proton.ApiError, OSError) as e:
+                return str(e)
+            return None
         if account['provider'] == accounts.FIREFOX:
             if not password:
                 return ('That Firefox VPN account has no sign-in stored - '
@@ -2314,6 +2333,8 @@ class Api:
             return {'ok': False,
                     'error': 'Firefox VPN is signed in to on Mozilla\'s own '
                              'page - press Sign in with Firefox.'}
+        if provider == accounts.PROTON:
+            return self.protonSignIn(label, username, password)
         if not username:
             return {'ok': False, 'error': 'Enter the username.'}
         if not password:
@@ -2360,9 +2381,14 @@ class Api:
         return out
 
     def accountRemove(self, account_id):
+        # Read before it goes: a Proton session is ended at Proton as well,
+        # and by its id, so a spare's is not left behind.
+        held = accounts.secrets(account_id)
         gone = accounts.remove(account_id)
         if not gone:
             return {'ok': False, 'error': 'No such account.'}
+        if gone['provider'] == accounts.PROTON and held['proxy'][1]:
+            proton.sign_out(held['proxy'][1])
         # Whatever took over as active for that provider has to be written
         # out, or the file on disk still holds the account just removed.
         left = accounts.active(gone['provider'])
@@ -2903,6 +2929,129 @@ class Api:
         st = firefox.state()
         return {'ok': True, 'signedIn': firefox.have_credentials(),
                 'quota': st.get('quota') or {}, 'exp': st.get('exp') or 0}
+
+    # -- Proton VPN --------------------------------------------------------
+    #
+    # A username and password in Relay's form, as Windscribe's (app/proton.py,
+    # Login). The captcha Proton asks for is its own page and will not be
+    # framed by another, so it is a second browser laid over the space the
+    # sheet leaves for it (app/protonwindow.py). A person solves it: what
+    # comes back is the token their solving made.
+
+    def protonSignIn(self, label='', username='', password=''):
+        """Half one. {'ok': True} when that was all; {'captcha': True} asks
+        for protonCaptcha, {'need2fa': True} for protonCode."""
+        self.protonCancel()
+        username = (username or '').strip()
+        if not username:
+            return {'ok': False, 'error': 'Enter the username.'}
+        if not password:
+            return {'ok': False, 'error': 'Enter the password.'}
+        login = proton.Login(username, password)
+        self._pv_pending = (login, label)
+        return self._pv_next(login, login.submit)
+
+    def protonCaptcha(self, rect):
+        """Show the captcha over `rect` - left, top, width and height in the
+        window's own pixels - until it is solved, and go on with the answer."""
+        if self._pv_pending is None or self._pv_window is not None:
+            return {'ok': False, 'cancelled': True, 'error': 'Sign-in stopped.'}
+        login, _label = self._pv_pending
+        try:
+            win = protonwindow.Window(protonwindow.target(
+                login.captcha, self._hwnd(), rect), self._relay_port())
+        except OSError as e:
+            return {'ok': False, 'error': f'Could not show the captcha ({e}).'}
+        self._pv_window = win
+        try:
+            answer = win.wait()
+        finally:
+            self._pv_window = None
+        if self._pv_pending is None or self._pv_pending[0] is not login:
+            return {'ok': False, 'cancelled': True, 'error': 'Sign-in stopped.'}
+        if not answer.get('token'):
+            self.protonCancel()
+            why = answer.get('unavailable')
+            return {'ok': False, 'cancelled': not why,
+                    'error': f'Could not show the captcha ({why}).' if why
+                    else 'The captcha was not solved.'}
+        return self._pv_next(login, login.submit, answer['token'])
+
+    def protonCode(self, code):
+        """The two-factor code, when Proton asked for one."""
+        if self._pv_pending is None:
+            return {'ok': False, 'error': 'Start the sign-in again.'}
+        login, _label = self._pv_pending
+        code = re.sub(r'\s+', '', code or '')
+        if not code:
+            return {'ok': False, 'need2fa': True, 'error': 'Type the code.'}
+        try:
+            login.code(code)
+        except (proton.ApiError, OSError) as e:
+            again = getattr(e, 'code', 0) == proton.WRONG_LOGIN \
+                and getattr(e, 'status', 0) != 401
+            if not again:
+                self.protonCancel()
+            return {'ok': False, 'need2fa': again, 'error': str(e)}
+        return self._pv_next(login, lambda: 'done')
+
+    def _pv_next(self, login, step, *args):
+        try:
+            wants = step(*args)
+            if wants == 'captcha':
+                return {'ok': False, 'captcha': True}
+            if wants == 'code':
+                return {'ok': False, 'need2fa': True,
+                        'error': 'Type the code from your authenticator app.'}
+            label = self._pv_pending[1] if self._pv_pending else ''
+            got = login.finish()
+        except (proton.ApiError, OSError) as e:
+            self.protonCancel()
+            return {'ok': False, 'error': str(e)}
+        self._pv_pending = None
+        return self._pv_finish(got, label)
+
+    def _pv_finish(self, got, label):
+        username = got['email'] or 'Proton account'
+        # Signed in to again: the session it had before is replaced, and is
+        # ended rather than left in the account's list.
+        was = next((a for a in accounts.load()['accounts']
+                    if a['provider'] == accounts.PROTON and
+                    (a.get('username') or '').lower() == username.lower()), None)
+        old = (accounts.secrets(was['id'])['proxy'][1] if was else None)
+        account = accounts.put(accounts.PROTON, (label or '').strip() or username,
+                               username, proxy=('uid', got['uid']))
+        in_use = accounts.is_active(account)
+        problem = self._write_active(account) if in_use else None
+        if old and old != got['uid']:
+            proton.sign_out(old)
+        self._sync_providers()
+        if problem:
+            return {'ok': False, 'error': problem}
+        return {'ok': True, 'username': username, 'label': account['label'],
+                'spare': not in_use, 'plan': got['plan']}
+
+    def protonCancel(self):
+        pending, self._pv_pending = self._pv_pending, None
+        if pending is not None:
+            pending[0].drop()
+        win = self._pv_window
+        if win is not None:
+            threading.Thread(target=win.close, daemon=True).start()
+        return {'ok': True}
+
+    def protonServers(self):
+        """Fetch the exits this account's plan opens and write them, already
+        pinned, into the pinned folder."""
+        try:
+            out = proton.write_configs(dest=pin.out_dir())
+        except proton.ApiError as e:
+            return {'ok': False, 'error': str(e)}
+        except OSError as e:
+            return {'ok': False,
+                    'error': f'Could not write into {pin.out_dir()}: {e}'}
+        out['ok'] = True
+        return out
 
     # -- measuring the servers properly ------------------------------------
 
@@ -3556,6 +3705,10 @@ class Api:
             return {'ok': False,
                     'error': 'Firefox VPN servers arrive pinned - there is '
                              'nothing to pin.'}
+        if provider == accounts.PROTON:
+            return {'ok': False,
+                    'error': 'Proton VPN servers arrive pinned - there is '
+                             'nothing to pin.'}
         folder = (windscribe.CONFIG_DIR if provider == accounts.WINDSCRIBE
                   else pin.source_dir())
         if not sweep.configs_in(folder):
@@ -4191,12 +4344,13 @@ class Api:
             if s is None:
                 return {'ok': False, 'error': f'{f} is no longer in the list. '
                                               'Open the screen again.'}
-            if s.provider == accounts.FIREFOX:
-                # Its pass is a bearer token renewed every few minutes, and
-                # a phone's file (or the relay, for "through") can only hold
-                # a username and password sent as Basic: it would be refused
-                # from the start, or ten minutes later.
-                return {'ok': False, 'error': f"{f} is Firefox VPN, which "
+            if s.provider in accounts.RENEWED:
+                # Its pass is renewed every few minutes, and a phone's file
+                # (or the relay, for "through") can only hold one username
+                # and password sent as Basic: it would be refused from the
+                # start, or minutes later.
+                return {'ok': False, 'error': f"{f} is "
+                        f"{accounts.LABELS[s.provider]}, which "
                         "can't be put in a phone's file: its pass runs out in "
                         'minutes. Leave it out.'}
             try:
@@ -4546,7 +4700,8 @@ class Api:
         hide = report.secrets_in(self._settings) | report.secrets_in(roster)
         # A label is often just the provider's name, which is not a secret.
         hide = {s for s in hide if s.lower() not in (
-            'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn')}
+            'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn',
+            'proton', 'proton vpn', 'uid')}
         try:
             ver = sys.getwindowsversion()
             windows = f'Windows {ver.major}.{ver.minor}.{ver.build}'
@@ -4791,12 +4946,13 @@ class Api:
         The chain signs in to the exit itself, with a username and password
         sent as Basic - the way Surfshark, Windscribe and NordVPN want it.
         Firefox VPN's proxy takes a bearer pass replaced every few minutes,
-        which the chain cannot be given. It still goes through the relay,
-        another way: this PC's worker dials it through the relay port that
-        leaves at the server, and the pass never leaves this PC - the server
-        carries a TCP connection to a Fastly address and nothing else
+        and Proton VPN's a username and password replaced as often, which
+        the chain cannot be given. They still go through the relay, another
+        way: this PC's worker dials them through the relay port that leaves
+        at the server, and the pass never leaves this PC - the server
+        carries a TCP connection to the exit's address and nothing else
         (Api._relay_by_via)."""
-        return server.provider != accounts.FIREFOX
+        return server.provider not in accounts.RENEWED
 
     def relayInfo(self):
         """What the chip and the settings screen draw. The passwords never
@@ -4979,12 +5135,16 @@ class Api:
                 return self._relay_near(client, chained[0], progress)
             if not (by_via and str(e).startswith('relay-exit')):
                 raise
-            try:
-                return self._relay_by_via(client, country, progress,
-                                          provider=accounts.FIREFOX,
-                                          only=only, city=city)
-            except Exception:
-                raise e from None
+            for who in accounts.RENEWED:
+                if not any(s.provider == who for s in ordered):
+                    continue
+                try:
+                    return self._relay_by_via(client, country, progress,
+                                              provider=who,
+                                              only=only, city=city)
+                except Exception:
+                    pass
+            raise e from None
 
     def _relay_near(self, client, picked, progress):
         """The server picked by hand answers the relay and carries nothing
@@ -5064,8 +5224,8 @@ class Api:
             # through as it was, it reached the page as "Could not connect:
             # <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] ...>".
             if str(e) in ('no-servers',) or str(e).startswith(
-                    ('no-windscribe', 'no-nordvpn', 'no-firefox',
-                     'firefox-pass', 'relay-exit', 'relay-throttled')):
+                    ('no-windscribe', 'no-nordvpn', 'no-firefox', 'no-proton',
+                     'firefox-pass', 'proton-pass', 'relay-exit', 'relay-throttled')):
                 raise
             raise RuntimeError(f'relay-api: {_relay_said(e)}') from e
         return self._engine.connect_tunnel(

@@ -194,12 +194,13 @@ class Multi:
     def _traffic(self, port):
         return self.px.read_traffic(port)
 
-    def _launch(self, ip, host, port, auth, via=None):
+    def _launch(self, ip, host, port, auth, via=None, exit_at=None):
         out_path = os.path.join(paths.STATE_DIR, f'proxy-{port}.out')
         os.makedirs(paths.STATE_DIR, exist_ok=True)
         argv = paths.worker_argv(ip, host, port, auth,
                                  listen=paths.LOOPBACK_HOST,
-                                 via=via or getattr(self.engine, 'via', None))
+                                 via=via or getattr(self.engine, 'via', None),
+                                 exit_at=exit_at)
         env = dict(os.environ)
         # Never shared, so never handed the Wi-Fi password either.
         env.pop(self.px.LAN_PASSWORD_ENV, None)
@@ -254,7 +255,7 @@ class Multi:
     def start(self, port):
         port = int(port)
         try:
-            ip, host, auth = self._prepare(port)
+            ip, host, auth, exit_at = self._prepare(port)
         except Refused as e:
             # Kept for the row, so it says why rather than only flashing it.
             self.errors[port] = str(e)
@@ -269,12 +270,19 @@ class Multi:
                     raise Refused('There is no relay to go through.')
                 # Outside the lock: bringing the relay up can take seconds.
                 via = self._relay()
+            # Outside it for the same reason: this one may have to ask the
+            # provider for a credential that has not run out.
+            try:
+                self.engine.renew(auth)
+            except RuntimeError as e:
+                raise Refused(str(e).split(': ', 1)[-1])
         except Refused as e:
             self.errors[port] = str(e)
             self.starting.discard(port)
             raise
         try:
-            child, out_path = self._launch(ip, host, port, auth, via=via)
+            child, out_path = self._launch(ip, host, port, auth, via=via,
+                                           exit_at=exit_at)
             self.children[port] = child
             self._wait(child, out_path, port)
         except Refused as e:
@@ -289,15 +297,15 @@ class Multi:
             self.starting.discard(port)
 
     def _prepare(self, port):
-        """Everything start() checks before a worker exists. (ip, host, auth),
-        or (None, None, None) when there is nothing to do; the port is in
+        """Everything start() checks before a worker exists. (ip, host, auth,
+        the exit's port), or four Nones when there is nothing to do; the port is in
         `starting` on the way out unless it is the latter."""
         with self.lock:
             slot = self._slot(port)
             if not slot:
                 raise Refused('That row is not in the list any more.')
             if self.running(port, slot) or port in self.starting:
-                return None, None, None
+                return None, None, None, None
             server = self._find(slot['file'])
             if server is None:
                 raise Refused(f'{slot["file"]} is no longer in the list.')
@@ -319,7 +327,7 @@ class Multi:
                 raise Refused(f'Sign in to {who} first, in Accounts.')
             self.starting.add(port)
             self.errors.pop(port, None)
-            return ip, host, auth
+            return ip, host, auth, paths.exit_port(host, server.path)
 
     def stop(self, port):
         port = int(port)

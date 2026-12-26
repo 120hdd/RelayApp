@@ -693,8 +693,23 @@ def _accounts_firefox(p):
     })()""", 0.8)
 
 
+def _accounts_proton(p):
+    """Proton VPN's own page with an account on it, stubbed as Firefox's."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      acct.rows = [
+        {id: 'p1', provider: 'proton', providerName: 'Proton VPN',
+         label: 'someone@example.com', username: 'someone@example.com',
+         active: true, hasPassword: false, signedIn: true, health: null},
+      ];
+      acctPaint();
+      showScreen('proton');
+    })()""", 0.8)
+
+
 def _add_picker(p):
-    """Add account: one row per provider, four of them now."""
+    """Add account: one row per provider, five of them now."""
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
     p.do("showScreen('addprov')", 0.6)
@@ -716,6 +731,30 @@ def _add_firefox(p):
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
     p.do("acctSetProvider('firefox'); acctShowForm(true)", 0.8)
+
+
+def _add_proton(p):
+    """The add sheet for Proton VPN: a username and a password."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("acctSetProvider('proton'); acctShowForm(true)", 0.8)
+
+
+def _proton_captcha(p):
+    """The sheet Proton's captcha is laid over, before it is there."""
+    _add_proton(p)
+    p.do("document.getElementById('pvCapDlg').showModal()", 0.8)
+
+
+def _proton_code(p):
+    """The same sheet asking only for the two-factor code."""
+    _add_proton(p)
+    p.do("pvAsk2fa(true)", 0.5)
+
+
+def _shut_proton_captcha(p):
+    p.do("document.getElementById('pvCapDlg').close(); pvAsk2fa(false)", 0.3)
+    _shut_add_nordvpn(p)
 
 
 def _shut_add_nordvpn(p):
@@ -853,6 +892,10 @@ SCENES = [
     ('add-nordvpn', _add_nordvpn, _shut_add_nordvpn),
     ('accounts-firefox', _accounts_firefox, _shut_accounts_plan),
     ('add-firefox', _add_firefox, _shut_add_nordvpn),
+    ('accounts-proton', _accounts_proton, _shut_accounts_plan),
+    ('add-proton', _add_proton, _shut_add_nordvpn),
+    ('captcha-proton', _proton_captcha, _shut_proton_captcha),
+    ('code-proton', _proton_code, _shut_proton_captcha),
     # The last thing in Settings, so below the fold: scrolled to, then
     # shown asking, as it does when a connection is up.
     ('prefs-reset', lambda p: (_prefs(p), p.do(

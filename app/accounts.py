@@ -54,10 +54,20 @@ NORDVPN = 'nordvpn'
 # ('refresh', token). Never the password, and not the session token, which is
 # spent as soon as the refresh token exists.
 FIREFOX = 'firefox'
-PROVIDERS = (SURFSHARK, WINDSCRIBE, NORDVPN, FIREFOX)
+# Signed in to through Proton's own page (app/proton.py). What is kept here is
+# the session's id, as ('uid', id); the session itself is in proton.py's file,
+# because its refresh token is replaced every time it is used.
+PROTON = 'proton'
+PROVIDERS = (SURFSHARK, WINDSCRIBE, NORDVPN, FIREFOX, PROTON)
+
+# Opened with something that runs out in minutes and is bought again while it
+# is in use. It can be given to a worker on this PC, which reads the file
+# again, and to nothing that would hold one copy: a phone's file, or the exit
+# chain on the relay's server.
+RENEWED = (FIREFOX, PROTON)
 
 LABELS = {SURFSHARK: 'Surfshark', WINDSCRIBE: 'Windscribe',
-          NORDVPN: 'NordVPN', FIREFOX: 'Firefox VPN'}
+          NORDVPN: 'NordVPN', FIREFOX: 'Firefox VPN', PROTON: 'Proton VPN'}
 
 
 def _seal(value):
@@ -174,7 +184,7 @@ def _usable(account, is_active):
     """
     if account['provider'] == WINDSCRIBE:
         return bool(account.get('session'))
-    if account['provider'] in (NORDVPN, FIREFOX):
+    if account['provider'] in (NORDVPN, FIREFOX, PROTON):
         proxy = account.get('proxy') or [None, None]
         return bool(proxy[0] and proxy[1])
     if account.get('password'):
@@ -320,7 +330,7 @@ def spares(provider, skip=()):
     for a in state['accounts']:
         if a['provider'] != provider or a['id'] == current or a['id'] in skip:
             continue
-        if provider in (WINDSCRIBE, NORDVPN, FIREFOX):
+        if provider in (WINDSCRIBE, NORDVPN, FIREFOX, PROTON):
             proxy = a.get('proxy') or [None, None]
             if not (proxy[0] and proxy[1]):
                 continue
