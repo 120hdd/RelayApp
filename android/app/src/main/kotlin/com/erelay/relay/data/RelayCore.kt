@@ -1803,9 +1803,10 @@ class RelayCore(private val app: Application) {
      * Points the sign-in page at the connection that is up, so someone who
      * cannot reach NordVPN can sign in through the Relay they already have
      * running. False when nothing is connected (or this WebView cannot be
-     * redirected): the page then loads on the line, as it always did.
+     * redirected): the page then loads on the line, as it always did - or,
+     * with [ownLine], on the line with Mozilla's addresses found by the core.
      */
-    suspend fun lendPageProxy(): Boolean = PageProxy.lend()
+    suspend fun lendPageProxy(ownLine: Boolean = false): Boolean = PageProxy.lend(ownLine)
 
     /**
      * Ends [lendPageProxy]. Run on the core's own scope: it is called as the

@@ -622,6 +622,7 @@ def main():
         '--hidden-import', 'nordwindow',
         '--hidden-import', 'firefox',
         '--hidden-import', 'firefoxwindow',
+        '--hidden-import', 'linepage',
         '--hidden-import', 'engine',
         '--hidden-import', 'countries',
         '--hidden-import', 'paths',

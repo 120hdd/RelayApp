@@ -378,7 +378,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
 
         FirefoxLoginWindow(
             open = firefoxSheet,
-            lend = { core.lendPageProxy() },
+            lend = { core.lendPageProxy(ownLine = true) },
             giveBack = { core.returnPageProxy() },
             session = { core.firefoxSession(it) },
             finish = { session, email -> core.finishFirefox(session, email) },
