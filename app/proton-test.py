@@ -25,7 +25,9 @@ import hashlib
 import json
 import os
 import sys
+import socket
 import tempfile
+import threading
 import time
 import types
 
@@ -40,6 +42,7 @@ import paths                                                 # noqa: E402
 import proton as pv                                          # noqa: E402
 import protonsrp as srp                                      # noqa: E402
 import protonwindow                                          # noqa: E402
+import upstream                                              # noqa: E402
 
 px = engine.px
 PASS, FAIL = [], []
@@ -192,6 +195,40 @@ def main():
           == 'https://verify.proton.me/?methods=captcha&token=a%26b&embed=true'
           and pv._captcha_page({}) == '')
 
+    print('the way out')
+    listener = socket.create_server(('127.0.0.1', 0))
+    port, heard = listener.getsockname()[1], []
+
+    def relay():
+        conn, _ = listener.accept()
+        with conn:
+            heard.append(conn.recv(4096).split(b'\r\n')[0])
+            conn.sendall(b'HTTP/1.1 502 No\r\nContent-Length: 0\r\n\r\n')
+    threading.Thread(target=relay, daemon=True).start()
+    every, port_was = upstream.openers, upstream._relay['port_of']
+    upstream.relay_through(lambda: port)
+    # The first way only: the test is not to go on to the line itself.
+    upstream.openers = lambda: every()[:1]
+    try:
+        e = raises(pv.Login(NAME, SECRET).submit)
+    finally:
+        upstream.openers = every
+        upstream.relay_through(port_was)
+        listener.close()
+    check('connected, the sign-in goes through Relay',
+          heard == [b'CONNECT account.proton.me:443 HTTP/1.0']
+          or heard == [b'CONNECT account.proton.me:443 HTTP/1.1'], (heard, e))
+    app = window.Api.__new__(window.Api)
+    app._engine = types.SimpleNamespace(port=port, running=lambda: True)
+    app._hwnd, app._pv_window = lambda: 0, None
+    app._pv_pending = (pv.Login(NAME, SECRET), '')
+    opened, was = [], protonwindow.Window
+    protonwindow.Window = lambda told, through: opened.append(through) or \
+        types.SimpleNamespace(wait=dict)
+    app.protonCaptcha([0, 0, 1, 1])
+    protonwindow.Window = was
+    check('and so does the captcha\'s page', opened == [port], opened)
+
     print('the proof')
     check('a modulus Proton signed opens', len(srp.open_modulus(MODULUS)) == 256)
     at = MODULUS.index('\n\n') + 40
@@ -263,6 +300,33 @@ def main():
               and e.code == pv.WRONG_LOGIN, e)
         check('and the right one goes on', login.code('123456') == 'done')
         login.drop()
+
+        app = window.Api.__new__(window.Api)
+        app._pv_window, app._pv_pending = None, None
+        app._pv_finish = lambda got, label: {'ok': True, 'plan': got['plan'], 'label': label}
+        got = app.protonSignIn('mine', NAME, SECRET)
+        check('the app: the password, then a code', got.get('need2fa') and not got['ok'], got)
+        got = app.protonCode('000 000')
+        check('a wrong one is asked for again', got.get('need2fa') and app._pv_pending, got)
+        real, proton_ask = pv._request, []
+
+        def dropped(*a, **k):
+            proton_ask.append(a)
+            raise pv.ApiError('Could not reach Proton')
+        pv._request = dropped
+        got = app.protonCode('123456')
+        pv._request = real
+        check('a dropped line does not end the sign-in',
+              proton_ask and got.get('need2fa') and app._pv_pending, got)
+        got = app.protonCode('123 456')
+        check('and the right one signs in', got == {'ok': True, 'plan': 'VPN Plus',
+                                                    'label': 'mine'}, got)
+        app.protonSignIn('', NAME, SECRET)
+        api.answer['auth/2fa'] = (401, {'Code': 401, 'Error': 'Invalid access token'}, {})
+        got = app.protonCode('123456')
+        check('a sign-in Proton has ended starts over',
+              not got['need2fa'] and app._pv_pending is None, got)
+
         api.two = 2
         e = raises(pv.Login(NAME, SECRET).submit)
         check('only a security key: said, with the way out',

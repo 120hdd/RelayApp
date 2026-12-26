@@ -460,3 +460,46 @@ func TestProtonExitVerifiesLive(t *testing.T) {
 	}
 	t.Logf("answered in %s", took)
 }
+
+// onlyWay is a connection that is up: it says what it was asked for, and stops
+// the question there, so the test never goes on to the line itself.
+type onlyWay struct {
+	asked []string
+	stop  context.CancelFunc
+}
+
+func (w *onlyWay) Open(target string, _ time.Duration) (net.Conn, []byte, error) {
+	w.asked = append(w.asked, target)
+	w.stop()
+	return nil, nil, errors.New("stopped here")
+}
+
+// Proton's sign-in is blocked on the lines Relay is for: connected, it is
+// asked through the connection first.
+func TestProtonSignInGoesThroughTheTunnel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	way := &onlyWay{stop: cancel}
+	withLive(t, way)
+	_, err := NewProtonLogin("a@proton.me", "x").Submit(ctx, "", time.Second)
+	if len(way.asked) == 0 || way.asked[0] != "account.proton.me:443" {
+		t.Fatalf("asked the tunnel for %v", way.asked)
+	}
+	if err == nil || !strings.Contains(err.Error(), "through the connection that is up") ||
+		strings.Contains(err.Error(), "Connect Relay first") {
+		t.Fatalf("said %v", err)
+	}
+}
+
+func TestProtonBlockedSaysToConnectFirst(t *testing.T) {
+	old := protonFetch
+	t.Cleanup(func() { protonFetch = old })
+	protonFetch = func(context.Context, string, string, string, map[string]string, []byte,
+		time.Duration) (int, http.Header, []byte, error) {
+		return 0, nil, nil, errors.New("reset")
+	}
+	_, err := NewProtonLogin("a@proton.me", "x").Submit(context.Background(), "", time.Second)
+	if err == nil || !strings.Contains(err.Error(), "Connect Relay first") {
+		t.Fatalf("said %v", err)
+	}
+}

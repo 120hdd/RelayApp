@@ -3278,8 +3278,11 @@ class Api:
         try:
             login.code(code)
         except (proton.ApiError, OSError) as e:
-            again = getattr(e, 'code', 0) == proton.WRONG_LOGIN \
-                and getattr(e, 'status', 0) != 401
+            # A wrong code, or no answer at all, leaves the sign-in standing:
+            # a dropped line is no reason to solve the captcha again.
+            status = getattr(e, 'status', 0)
+            again = not status or (getattr(e, 'code', 0) == proton.WRONG_LOGIN
+                                   and status != 401)
             if not again:
                 self.protonCancel()
             return {'ok': False, 'need2fa': again, 'error': str(e)}
@@ -6728,6 +6731,60 @@ def ui_check(window):
         said['acctFormClosed'] = window.evaluate_js(
             "!document.getElementById('acctDlg').open")
         said['accounts'] = shot('settings-accounts')
+
+        # -- Proton's two-factor code ---------------------------------
+        #
+        # Typed on the form with the password, it goes out once the captcha
+        # is through; refused, the form asks for the one showing now. The
+        # bridge is stood in for: nothing here reaches Proton.
+        window.evaluate_js("""
+            (function () {
+              const api = window.pywebview.api;
+              const real = [api.accountAdd, api.protonCaptcha, api.protonCode];
+              window.__pvAsked = [];
+              const heard = (name, answer) => (...a) => {
+                window.__pvAsked.push(name === 'code' ? `code ${a[0]}` : name);
+                return Promise.resolve(answer);
+              };
+              window.__pvBack = () => {
+                [api.accountAdd, api.protonCaptcha, api.protonCode] = real;
+              };
+              api.accountAdd = heard('password', {ok: false, captcha: true});
+              api.protonCaptcha = heard('captcha', {ok: false, need2fa: true, error: 'Type the code.'});
+              api.protonCode = heard('code', {ok: false, need2fa: true, error: 'not accepted'});
+              acctSetProvider('proton');
+              acctShowForm(true);
+            })()""")
+        time.sleep(0.5)
+        said['pvCodeOnForm'] = window.evaluate_js(
+            "!!document.getElementById('acctTwo').offsetParent")
+        window.evaluate_js("""
+            document.getElementById('acctUser').value = 'test-user';
+            document.getElementById('acctPass').value = 'test-password';
+            document.getElementById('acctTwo').value = '123 456';
+            document.getElementById('acctSave').click();
+        """)
+        time.sleep(2)
+        said['pvAskedAgain'] = window.evaluate_js(
+            "pv.need2fa && !document.getElementById('acctUser').offsetParent"
+            " && document.getElementById('acctTwo').value === ''"
+            " && document.getElementById('acctNewSaid').textContent === 'not accepted'")
+        window.evaluate_js("""
+            document.getElementById('acctTwo').value = '654321';
+            window.pywebview.api.protonCode = (c) => {
+              window.__pvAsked.push(`code ${c}`);
+              return Promise.resolve({ok: false, error: 'the sign-in is over'});
+            };
+            document.getElementById('acctSave').click();
+        """)
+        time.sleep(0.8)
+        said['pvAsked'] = window.evaluate_js("window.__pvAsked.join(', ')")
+        said['pvStartsOver'] = window.evaluate_js(
+            "!pv.need2fa && !!document.getElementById('acctUser').offsetParent"
+            " && !!document.getElementById('acctTwo').offsetParent"
+            " && !document.getElementById('acctSave').disabled")
+        window.evaluate_js("window.__pvBack(); acctShowForm(false)")
+        time.sleep(0.4)
 
         # -- the Windscribe puzzle ------------------------------------
         #

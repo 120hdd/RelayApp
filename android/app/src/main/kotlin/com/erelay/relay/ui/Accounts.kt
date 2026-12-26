@@ -203,12 +203,23 @@ fun AddAccount(
     }
 
     /** What Proton answered, and on to what it wants next. */
-    fun stepped(r: ProtonStep) {
+    suspend fun stepped(r: ProtonStep) {
         protonPage = if (r.said.ok) r.captcha else ""
         // Kept busy under the captcha: the form is not to be sent twice.
         busy = protonPage.isNotEmpty()
         when {
-            !r.said.ok -> said = r.said     // a wrong code can be typed again
+            !r.said.ok -> {
+                need2fa = r.next == "code"      // a wrong one can be typed again
+                twoFa = ""
+                said = r.said
+            }
+            // One typed on the form is sent now that it is wanted. If it
+            // rolled over under the captcha, the one showing now is asked for.
+            r.next == "code" && !need2fa && twoFa.isNotBlank() -> {
+                busy = true
+                need2fa = true
+                stepped(proton.code(twoFa))
+            }
             r.next == "code" -> {
                 need2fa = true
                 twoFa = ""
@@ -303,8 +314,7 @@ fun AddAccount(
         Spacer(Modifier.height(12.dp))
         Eyebrow("Password")
         Field(password, { password = it; drop2fa() }, "Password", secret = true)
-        // Proton says whether it wants one, once the password is through.
-        if (who == Who.WINDSCRIBE || (who == Who.PROTON && need2fa)) {
+        if (who == Who.WINDSCRIBE || who == Who.PROTON) {
             Spacer(Modifier.height(12.dp))
             Eyebrow("Two-factor code", hint = if (need2fa) "needed for this account" else "optional")
             Field(twoFa, { twoFa = it }, if (need2fa) "From your authenticator app" else "Only if it is on",
@@ -501,7 +511,8 @@ private fun ProviderHero(w: Who) {
         Who.WINDSCRIBE -> "Your Windscribe login. A short puzzle comes next, asked once."
         Who.NORDVPN -> "Sign in on NordVPN's own page, which opens next."
         Who.FIREFOX -> "Sign in to your Firefox account on Mozilla's own page, which opens next."
-        Who.PROTON -> "Your Proton login. Proton's captcha comes next, inside Relay."
+        Who.PROTON -> "Your Proton login, then Proton's captcha. If your line blocks Proton, connect Relay " +
+            "first: both go through it."
     }
     val tip = when (w) {
         Who.SURFSHARK -> "Surfshark's login has a check that only works on its own page, so you " +

@@ -190,7 +190,11 @@ func protonCall(ctx context.Context, method, path string, body any,
 	}
 	status, answered, raw, err := protonFetch(ctx, protonHost, protonAPI+path, method, head, payload, timeout)
 	if err != nil {
-		return &ProtonError{Message: "Could not reach Proton - " + err.Error()}
+		said := "Could not reach Proton - " + err.Error()
+		if LiveWay() == nil {
+			said += ". Connect Relay first (through any provider), then try again - the request will go through it."
+		}
+		return &ProtonError{Message: said}
 	}
 	if status < 400 {
 		if got == nil {

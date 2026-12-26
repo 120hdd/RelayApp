@@ -2081,13 +2081,17 @@ class RelayCore(private val app: Application) {
     private var protonLabel = ""
 
     /** What came of one step, and what Proton wants next. */
-    private suspend fun protonStep(ask: (relay.ProtonLogin) -> String): ProtonStep = withContext(io) {
+    private suspend fun protonStep(
+        coded: Boolean = false, ask: (relay.ProtonLogin) -> String,
+    ): ProtonStep = withContext(io) {
         val login = proton ?: return@withContext ProtonStep(Said.no("Start the sign-in again."))
         val got = JSONObject(ask(login))
         if (proton !== login) return@withContext ProtonStep(Said.no("")) // stopped meanwhile
         if (!got.optBoolean("ok")) {
+            val again = coded && protonCodeAgain(got.optInt("status"), got.optInt("code"))
+            if (!again) cancelProton()
             return@withContext ProtonStep(Said(false, got.optString("error").ifEmpty { "Proton said no." },
-                got.optInt("code")))
+                got.optInt("code")), if (again) "code" else "")
         }
         when (val next = got.optString("next")) {
             "captcha" -> ProtonStep(Said.OK, next, got.optString("captcha"))
@@ -2123,7 +2127,7 @@ class RelayCore(private val app: Application) {
 
     /** The two-factor code; one that is not taken can be typed again. */
     suspend fun codeProton(code: String): ProtonStep =
-        protonStep { it.codeJSON(code.filterNot { c -> c.isWhitespace() }, 45000L) }
+        protonStep(coded = true) { it.codeJSON(code.filterNot { c -> c.isWhitespace() }, 45000L) }
 
     /** Lets a sign-in that is not finished go. */
     fun cancelProton() {

@@ -717,5 +717,16 @@ fun parsePinPlan(o: JSONObject): PinPlan = PinPlan(
 /**
  * One step of a Proton VPN sign-in: how it went, and what Proton wants [next] -
  * "captcha" (the page at [captcha]), "code" for a two-factor code, or "done".
+ * A refusal with "code" is of the code alone, and another can be typed.
  */
 data class ProtonStep(val said: Said, val next: String = "", val captcha: String = "")
+
+/** Proton's "that is not right", for a password and for a code alike. */
+const val PV_WRONG = 8002
+
+/**
+ * Whether a code that was turned away can be typed again. A wrong one can, and
+ * so can one that got no answer ([status] 0); anything else ended the sign-in.
+ */
+fun protonCodeAgain(status: Int, code: Int): Boolean =
+    status == 0 || (code == PV_WRONG && status != 401)

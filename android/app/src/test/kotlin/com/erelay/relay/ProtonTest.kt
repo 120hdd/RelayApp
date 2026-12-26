@@ -3,6 +3,7 @@ package com.erelay.relay
 import com.erelay.relay.data.LISTED_PINNED
 import com.erelay.relay.data.PROVIDERS
 import com.erelay.relay.data.exitPort
+import com.erelay.relay.data.protonCodeAgain
 import com.erelay.relay.data.providerOfFile
 import com.erelay.relay.ui.failureSaid
 import com.erelay.relay.ui.heardIn
@@ -32,6 +33,13 @@ class ProtonTest {
         for (no in listOf("http://verify.proton.me/", "https://verify.proton.me.evil.test/", "https://evilproton.me/",
             "https://a@evil.test/.proton.me", "", "intent://proton.me"))
             assertFalse(no, protonsOwn(no))
+    }
+
+    @Test fun onlyAWrongCodeOrNoAnswerIsTypedAgain() {
+        assertTrue(protonCodeAgain(422, 8002))
+        assertTrue("no answer", protonCodeAgain(0, 0))
+        assertFalse("the sign-in is over", protonCodeAgain(401, 8002))
+        assertFalse("too many tries", protonCodeAgain(429, 2028))
     }
 
     @Test fun whatThePageWasHeardToSay() {

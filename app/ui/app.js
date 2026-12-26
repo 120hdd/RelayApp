@@ -6753,7 +6753,7 @@ const ACCT_HERO = {
   // proof of the password, and shows Proton's captcha inside the window.
   proton: {
     mark: '#i-pv',
-    say: 'Your Proton username or email, and its password. Proton asks you to solve a captcha next. A free account gets the free servers.',
+    say: 'Your Proton username or email, and its password. A captcha comes next. If your line blocks Proton, connect Relay first: the sign-in and the captcha go through it. A free account gets the free servers.',
     user: 'Username or email', hint: 'the one you sign in to Proton with', go: 'Sign in',
   },
 };
@@ -6776,8 +6776,8 @@ function acctSetProvider(which) {
   // the right thing and being refused with no idea why.
   $('acctUserCap').textContent = spec.user;
   $('acctUser').placeholder = spec.hint;
-  // Two-factor is a login thing, and only one of these is a login.
-  $('acctTwoWrap').hidden = which !== 'windscribe';
+  // Two-factor is a login thing, and only these two are logins.
+  $('acctTwoWrap').hidden = !['windscribe', 'proton'].includes(which);
   // NordVPN takes its login on its own page. The link field comes back only
   // when the window could not be opened and the browser was used instead.
   nv.paste = false;
@@ -6968,6 +6968,12 @@ async function pvSignIn() {
       const at = await pvOpenCaptcha();
       r = await api.protonCaptcha(at);
     }
+    // One typed on the form is sent once it is wanted. If it rolled over
+    // while the captcha was being solved, the one showing now is asked for.
+    if (r && r.need2fa && code && !pv.need2fa) {
+      pvShutCaptcha();
+      r = await api.protonCode(code);
+    }
   } catch (e) {
     r = { ok: false, error: `${e?.message || e}` };
   }
@@ -6994,7 +7000,7 @@ function pvAsk2fa(on) {
   if (acct.provider !== 'proton') return;
   $('acctUserWrap').hidden = on;
   $('acctPassWrap').hidden = on;
-  $('acctTwoWrap').hidden = !on;
+  $('acctTwoWrap').hidden = false;
   $('acctTwoHint').hidden = on;
   $('acctTwo').placeholder = on ? 'from your authenticator app' : 'only if it is on';
   $('acctTwo').value = '';
