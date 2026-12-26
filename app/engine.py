@@ -690,6 +690,11 @@ SECOND_LOOK_BUDGET = 25.0
 # must look again before it signs in.
 ALIVE_FOR = 6 * 3600
 
+
+class Stopped(OSError):
+    """An exit a stopped run never got to: nothing was learned about it."""
+
+
 # Whether an exit carries, not only answers: CARRY bytes up through it, CARRY_WAIT
 # seconds to get them there, and less than CARRY_MIN a second is throttled. Asked
 # in relay mode, where it decides: from the server in Iran some exits answer a
@@ -1815,11 +1820,11 @@ class Engine:
         """
         def ping_one(s):
             if self.cancelled.is_set():
-                raise OSError('cancelled')
+                raise Stopped('cancelled')
             ip, _host = px.read_config(s.path)
             with held(s):
                 if self.cancelled.is_set():
-                    raise OSError('cancelled')
+                    raise Stopped('cancelled')
                 return self.tcp_ping(ip, self.ping_port(s),
                                      timeout=timeout), ip
 
@@ -1836,6 +1841,8 @@ class Engine:
                     rec = {'ok': None, 'ms': int(ms * 1000), 'ip': ip,
                            'at': int(time.time())}
                     answered.append(s)
+                except Stopped:
+                    break             # never asked, so nothing to write down
                 except Exception as e:
                     # No answer at the address at all: there is nothing to
                     # ask a second question of, so it does not go through the
@@ -1844,8 +1851,7 @@ class Engine:
                     rec = {'ok': False, 'ms': None,
                            'why': self.said(e),
                            'at': int(time.time())}
-                    if not self.cancelled.is_set():
-                        missed.append(s)
+                    missed.append(s)
                 found[s.file] = rec
                 # The country as well as the file, so the list can lift the
                 # row it belongs to as the time lands (window.onReach).
@@ -1860,8 +1866,13 @@ class Engine:
             ex.shutdown(wait=False, cancel_futures=True)
             self._save_reach(found)
 
-        answered += self._second_look(missed, found, timeout, progress, total,
-                                      held)
+        pinged = answered + missed
+        back = self._second_look(missed, found, timeout, progress, total,
+                                 held)
+        answered += back
+        # Missed once, and a stop came before the second look was through.
+        doubt = ({s.file for s in missed} - {s.file for s in back}
+                 if self.cancelled.is_set() else set())
 
         # -- and then whether they take the credentials -------------------
 
@@ -1876,10 +1887,10 @@ class Engine:
 
         def verify_one(s):
             if self.cancelled.is_set():
-                raise OSError('cancelled')
+                raise Stopped('cancelled')
             with held(s):
                 if self.cancelled.is_set():
-                    raise OSError('cancelled')
+                    raise Stopped('cancelled')
                 if login:
                     return self.ask_exit(s, creds, timeout)
                 return self.tls_check(s, timeout)
@@ -1901,6 +1912,8 @@ class Engine:
                     rec['ok'] = True
                     rec['opened'] = round(took, 3)
                     rec['check'] = 'login' if login else 'tls'
+                except Stopped:
+                    break
                 except Exception as e:
                     rec['ok'] = False
                     rec['why'] = self.said(e)
@@ -1920,6 +1933,12 @@ class Engine:
         if carry and login and not self.cancelled.is_set():
             self._carry_pass(pool, found, creds, progress, held, width)
 
+        stopped = self.cancelled.is_set()
+        if stopped:
+            done = len(pinged)
+            self._settle_stopped(pinged, doubt, before, found)
+            # The count is of what answered this run.
+            pool = [s for s in pinged if s.file not in doubt]
         ok = sum(1 for s in pool if found.get(s.file, {}).get('ok'))
         # Counted rather than left in the per-exit rows. "0 of 37 answered"
         # is true of a line that is filtering every address and of an account
@@ -1928,7 +1947,44 @@ class Engine:
         refused = sum(1 for s in pool
                       if REFUSED in (found.get(s.file, {}).get('why') or ''))
         return {'tested': done, 'total': total, 'ok': ok, 'refused': refused,
-                'cancelled': self.cancelled.is_set()}
+                'cancelled': stopped}
+
+    def _settle_stopped(self, pinged, doubt, before, found):
+        """What a run stopped part way leaves behind: every time it got.
+
+        The pings come first and the handshakes after, so a run stopped at
+        half has hundreds of times and hardly a verdict - and an exit with a
+        time and no verdict is drawn as untested, and its country as blocked.
+        Somebody who stops has seen the server they want, so what answered a
+        ping counts as answering, marked check 'ping' for what it is.
+
+        An older verdict is better than none: an exit that shook hands
+        before keeps that, with the new time, and one that lately answered a
+        ping and then failed stays failed. And an exit that missed one ping
+        without the second look (see _second_look) is not called dead for
+        it; it goes back to what was known before.
+        """
+        now = time.time()
+        for s in pinged:
+            was = before.get(s.file) or {}
+            rec = found.get(s.file) or {}
+            if s.file in doubt:
+                if was:
+                    found[s.file] = was
+                else:
+                    found.pop(s.file, None)
+            elif rec.get('ok') is None:
+                fresh = {'ms': rec.get('ms'), 'ip': rec.get('ip')}
+                stands = was.get('ok') is True and was.get('check') != 'ping'
+                failed = (was.get('ok') is False and was.get('ms') is not None
+                          and REFUSED not in (was.get('why') or '')
+                          and now - float(was.get('at') or 0) < ALIVE_FOR)
+                if stands or failed:
+                    found[s.file] = {**was, **fresh}
+                else:
+                    found[s.file] = {**rec, 'ok': True,
+                                     'check': rec.get('check') or 'ping'}
+        self._save_reach(found)
 
     def _alive_first(self, answered, before, found, timeout, width, held,
                      progress):
@@ -1943,7 +1999,9 @@ class Engine:
 
         def lately(s):
             r = before.get(s.file) or {}
-            return r.get('ok') is True and now - float(r.get('at') or 0) < ALIVE_FOR
+            # A ping kept by a stopped run is not a handshake.
+            return (r.get('ok') is True and r.get('check') != 'ping'
+                    and now - float(r.get('at') or 0) < ALIVE_FOR)
 
         alive = [s for s in answered if lately(s)]
         need = [s for s in answered if not lately(s)]
@@ -1952,7 +2010,7 @@ class Engine:
 
         def check_one(s):
             if self.cancelled.is_set():
-                raise OSError('cancelled')
+                raise Stopped('cancelled')
             with held(s):
                 return self.tls_check(s, timeout)
 
@@ -1969,6 +2027,8 @@ class Engine:
                     rec['opened'] = round(took, 3)
                     rec['check'] = 'tls'
                     alive.append(s)
+                except Stopped:
+                    break
                 except Exception as e:
                     rec['ok'] = False
                     rec['why'] = self.said(e)

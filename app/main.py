@@ -4281,7 +4281,15 @@ class Api:
         only = {s.file for s in pool}
         quick = code == 'quick'
         self._testing = True
+        self._stop_test = False
         before = self._engine.via
+
+        def tell(p):
+            # Stop pressed while the relay was still coming up: the run
+            # clears the flag as it begins, so it is raised again here.
+            if self._stop_test:
+                self._engine.cancelled.set()
+            self._emit('Reach', p)
 
         def work():
             try:
@@ -4319,7 +4327,7 @@ class Api:
                     # reason connect() asks it.
                     self._engine.via = self._upstream_via()
                 out = self._engine.test_reach(
-                    lambda p: self._emit('Reach', p), only=only,
+                    tell, only=only,
                     per_provider=engine.clean_per_provider(
                         self._settings.get('reachPerProvider',
                                            engine.REACH_PER_PROVIDER)),
@@ -4353,6 +4361,7 @@ class Api:
         return {'ok': True, 'total': len(only), 'relay': relayed}
 
     def cancelReach(self):
+        self._stop_test = True
         self._engine.cancelled.set()
         return {'ok': True}
 

@@ -1601,6 +1601,8 @@ class RelayCore(private val app: Application) {
                 JSONObject(c.testReach(code, wait, width, check, object : ReachProgress {
                     override fun onReach(payload: String) {
                         val p = try { JSONObject(payload) } catch (e: Exception) { return }
+                        // Stop pressed before the core had a run to stop.
+                        if (_reach.value.stopping) c.cancelReach()
                         val phase = p.optString("phase")
                         val again = p.optInt("again", 0)
                         if (again > againFrom) againFrom = again
@@ -1637,7 +1639,7 @@ class RelayCore(private val app: Application) {
                     if (it.startsWith("no credentials for ")) "No ${Accounts.title(it.removePrefix("no credentials for "))} account to test with - add one under " +
                         "Settings → Accounts." else it
                 }
-                answer.optBoolean("cancelled") -> "Stopped."
+                answer.optBoolean("cancelled") -> stoppedSaid(answer.optInt("tested"), answer.optInt("answered"))
                 code == QUICK -> "${answer.optInt("answered")} of ${answer.optInt("total")} servers alive" +
                     (if (answer.optBoolean("relay")) " from your relay." else ".")
                 // Of every server in the test, not only the ones that answered a
@@ -1660,9 +1662,12 @@ class RelayCore(private val app: Application) {
             // the times were in it took the old ones - the order only came
             // right after leaving the app and coming back.
             refreshList()
-            // A whole run ends in the order it was for. Set before the run
-            // is marked over, so the list moves once, into fastest first.
-            if (finished && _sort.value != Sort.PING) setSort(Sort.PING)
+            // A whole run ends in the order it was for, and so does one that
+            // was stopped with some times in: whoever stops it wants them at
+            // the top. Set before the run is marked over, so the list moves
+            // once, into fastest first.
+            val timed = code == QUICK && answer.optBoolean("ok") && answer.optInt("answered") > 0
+            if (timed && _sort.value != Sort.PING) setSort(Sort.PING)
             _reach.value = ReachRun(code = code, running = false, said = said,
                 progress = if (finished) 1f else 0f,
                 doneAt = if (finished) System.currentTimeMillis() else 0L,
@@ -1706,6 +1711,7 @@ class RelayCore(private val app: Application) {
     }
 
     fun cancelReach() {
+        _reach.update { if (it.running) it.copy(stopping = true) else it }
         scope.launch { try { catalogue().cancelReach() } catch (e: Exception) { } }
     }
 
@@ -3474,6 +3480,10 @@ class RelayCore(private val app: Application) {
     @Suppress("unused")
     private fun JSONArray.toList(): List<String> = (0 until length()).map { optString(it) }
 }
+
+/** What a run stopped part way says: how far it got, and that the list is in that order. */
+internal fun stoppedSaid(tested: Int, answered: Int): String =
+    if (answered == 0) "Stopped." else "Stopped after $tested. $answered answered, fastest first."
 
 /** The pool code for one exit per country. */
 const val QUICK = "quick"

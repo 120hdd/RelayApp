@@ -7,12 +7,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +35,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.erelay.relay.data.QUICK
@@ -45,6 +49,10 @@ import kotlin.math.sin
 
 private val FILL = Brush.horizontalGradient(listOf(Color(0xFF1FCF8F), Color(0xFF22BFAE)))
 private val INK = Color(0xFF04201A)
+private val ASK = Color(0xFFFF8F9B)
+
+/** How long the pill asks STOP? before it goes back to counting. */
+private const val STOP_ASK_MS = 2000L
 
 /**
  * Testing servers, as the desktop's pill in the country list: which servers
@@ -55,6 +63,10 @@ private val INK = Color(0xFF04201A)
  * its gauge, and only the needle, turns by how far the run has got. When it
  * ends it ticks, says how many are alive, and goes back to being a chip.
  * Holding it says what it is for.
+ *
+ * Stopping takes two presses: the first turns it into STOP? for two seconds,
+ * the second, while it says so, stops the run. A run is a minute long, and
+ * the pill is under the thumb that started it.
  */
 @Composable
 fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: () -> Unit,
@@ -70,6 +82,12 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
         }
     }
     val lit = running || ticked
+    var asking by remember { mutableStateOf(false) }
+    LaunchedEffect(asking) { if (asking) { delay(STOP_ASK_MS); asking = false } }
+    val ask by animateFloatAsState(if (asking && running) 1f else 0f, tween(180), label = "ask")
+    // No narrower while it asks: it is held by its right edge, and a shorter
+    // word would pull its left end out from under the thumb.
+    var wide by remember { mutableStateOf(0) }
 
     // Forwards in one smooth move per step; back to nothing in one snap.
     val target = if (running) reach.progress else if (ticked) 1f else 0f
@@ -84,6 +102,8 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
     val label = when {
         ticked -> "${reach.answered} alive"
         running -> when {
+            reach.stopping -> "Stopping…"
+            asking -> "STOP?"
             reach.again > 0 -> "Testing ${reach.again} left"
             else -> "Testing ${reach.done}/${reach.total}"
         }
@@ -94,6 +114,8 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
     Row(
         Modifier
             .height(36.dp)
+            .onSizeChanged { if (!asking) wide = it.width }
+            .widthIn(min = if (asking && running) with(LocalDensity.current) { wide.toDp() } else 0.dp)
             .alpha(if (other) 0.45f else 1f)
             .clip(shape)
             .background(Tone.card)
@@ -101,8 +123,19 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
                 lerp(Tone.wash.copy(alpha = 0.1f), Tone.teal.copy(alpha = 0.85f), relayLine)
                     .let { it.copy(alpha = it.alpha * (1f - fill)) }, shape)
             .background(FILL, alpha = fill)
-            .press(shape = shape, feel = null, onHold = onHold) { if (running) onStop() else if (!other) onRun() }
+            .background(ASK.copy(alpha = ask))
+            .press(shape = shape, feel = null, onHold = onHold) {
+                when {
+                    // Pressed for the run that has just ended by itself: not to start another.
+                    !running && asking -> {}
+                    !running -> if (!other) onRun()
+                    reach.stopping -> {}
+                    asking -> { asking = false; onStop() }
+                    else -> asking = true
+                }
+            }
             .padding(start = 11.dp, end = 14.dp),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Gauge(p, tick, tint = if (lit) INK else Tone.teal)

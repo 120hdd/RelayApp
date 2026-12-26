@@ -377,6 +377,7 @@ private fun Heading(text: String, n: Int) {
 
 /** What a run is doing now, said by stage: a count that goes back to the start reads as stuck. */
 internal fun stageNote(r: ReachRun): String = when {
+    r.stopping -> "Stopping…"
     r.again > 0 -> "Asking ${r.again} that did not answer once more…"
     r.phase == "pinging" -> "Pinging ${r.done} of ${r.total}…"
     r.phase == "checking" -> "Checking ${r.done} of ${r.total}…"

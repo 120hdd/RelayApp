@@ -27,7 +27,8 @@ type ReachRec struct {
 	Why    string   `json:"why,omitempty"`
 	At     int64    `json:"at"`
 	Opened *float64 `json:"opened,omitempty"`
-	// "tls" for a handshake alone, "login" when the credentials were sent.
+	// "tls" for a handshake alone, "login" when the credentials were sent,
+	// "ping" when a run was stopped before either.
 	Check string `json:"check,omitempty"`
 	// What it carried up through the server, in KB/s, when a run asked
 	// (CarrySize); Throttled when it answered and that was under CarryMin.

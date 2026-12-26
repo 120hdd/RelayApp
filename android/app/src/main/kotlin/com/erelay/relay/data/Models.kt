@@ -526,6 +526,8 @@ data class ReachRun(
     val done: Int = 0,
     val total: Int = 0,
     val running: Boolean = false,
+    /** Stop was pressed: what is in the air finishes, and nothing after it starts. */
+    val stopping: Boolean = false,
     val said: String = "",
     /** Which stage a run is in: "pinging", "checking" (a handshake before a
      *  sign-in) or "testing" (the handshake or sign-in the run is about). */

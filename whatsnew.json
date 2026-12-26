@@ -10,6 +10,7 @@
       "On the TV you choose the server yourself. Test all of them or one country, and take the one you want off its own time.",
       "The TV can connect by itself when it starts. That is off until you turn it on under Settings, This TV.",
       "Relay has a home screen widget. Press the flag to connect or disconnect: the ring around it turns while it connects and closes once it is up. It goes from one cell to a large card, and follows the app's theme.",
+      "Testing servers can be stopped part way: press it, and once more while it says STOP?. The servers that have answered by then are kept and listed fastest first.",
       "When nothing connects, Relay says what stopped it: no internet, something on the phone blocking it, a line that hangs up, or servers that refuse.",
       "A provider that turned your account away is left alone for a few minutes, with a countdown to the next try, since trying sooner only makes it longer.",
       "Iranian sites opens its own list: search it, take a line out, or add your own sites and addresses.",

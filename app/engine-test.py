@@ -757,6 +757,82 @@ def test_the_bolt_only_signs_in_to_what_is_alive():
             engine.REACH_PATH = old
 
 
+def test_a_stopped_run_keeps_the_times_it_got():
+    section('stopped part way: what was pinged is kept, and in order')
+    names = [f'{cc}-aaa.nv.{cc}{i}.proxy.nordvpn.com_1.2.3.{i}.ovpn'
+             for i, cc in enumerate(('de', 'fr', 'nl', 'se', 'at', 'it'))]
+    now = int(time.time())
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, name in enumerate(names):
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write(f'# pinned\n#   x{i}.proxy.nordvpn.com -> 1.2.3.{i}\n'
+                        f'client\nremote 1.2.3.{i} 89\n')
+        old = engine.REACH_PATH
+        engine.REACH_PATH = os.path.join(tmp, 'reach.json')
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            e._save_reach({
+                # 1 shook hands before; 2 answered a ping and then failed;
+                # 3 was alive and misses this one ping.
+                names[1]: {'ok': True, 'ms': 300, 'at': now - 90, 'check': 'tls'},
+                names[2]: {'ok': False, 'ms': 20, 'at': now - 90, 'why': 'timed out'},
+                names[3]: {'ok': True, 'ms': 70, 'at': now - 90, 'check': 'tls'}})
+            times = {0: 0.12, 1: 0.05, 2: 0.01, 4: 0.03, 5: 0.02}
+
+            def tcp_ping(ip, port=443, timeout=4, bind=None):
+                i = int(ip.rsplit('.', 1)[1])
+                if i not in times:
+                    raise OSError('timed out')
+                return times[i]
+            e.tcp_ping = tcp_ping
+            handshaken = []
+            e.tls_check = lambda s, timeout=6: handshaken.append(s.file)
+
+            def stop_after_the_pings(p):
+                if p.get('phase') == 'pinging' and p['done'] == 6:
+                    e.cancelled.set()
+            out = e.test_reach(stop_after_the_pings, check='tls')
+            rec = e.reach()
+            check('it says it was stopped, and counts what it asked',
+                  out['cancelled'] and out['tested'] == 6 and out['ok'] == 4, str(out))
+            check('nothing was handshaken after the stop', not handshaken)
+            check('one that only answered a ping counts, marked as a ping',
+                  rec[names[0]]['ok'] is True and rec[names[0]]['check'] == 'ping'
+                  and rec[names[0]]['ms'] == 120, str(rec[names[0]]))
+            check('an earlier handshake stands, with the new time',
+                  rec[names[1]]['check'] == 'tls' and rec[names[1]]['ms'] == 50
+                  and rec[names[1]]['at'] == now - 90, str(rec[names[1]]))
+            check('one that lately failed after a ping is still failed',
+                  rec[names[2]]['ok'] is False, str(rec[names[2]]))
+            check('one missed ping does not kill an exit',
+                  rec[names[3]]['ok'] is True and rec[names[3]]['ms'] == 70, str(rec[names[3]]))
+            rows = {c['code']: c for c in e.catalogue()}
+            check('and the countries have the times to be sorted by',
+                  [rows[c]['ping'] for c in ('it', 'at', 'fr', 'se', 'de')]
+                  == [20, 30, 50, 70, 120],
+                  str({c: rows[c]['ping'] for c in rows}))
+
+            # A bolt after it still shakes hands before it signs in.
+            signed_in = []
+            e.with_credentials = lambda pool: (pool, {})
+            e.tls_check = lambda s, timeout=6: (
+                handshaken.append(s.file), (0.2, '1.2.3.0', 'h'))[1]
+            e.ask_exit = lambda s, creds, timeout=6: (
+                signed_in.append(s.file), (0.3, '1.2.3.0', 'h'))[1]
+            e.test_reach(lambda p: None, only={names[0]})
+            check('a kept ping is not taken for a handshake',
+                  handshaken == [names[0]] and signed_in == [names[0]],
+                  f'{handshaken} {signed_in}')
+
+            # Stopped before anything was asked: nothing is written down.
+            was = e.reach()
+            out = e.test_reach(lambda p: e.cancelled.set(), check='tls')
+            check('stopped at once: nothing asked, nothing lost',
+                  out['tested'] == 0 and out['ok'] == 0 and e.reach() == was, str(out))
+        finally:
+            engine.REACH_PATH = old
+
+
 def test_from_the_relay_an_exit_that_answers_must_also_carry():
     section('carry: answers is not the same as carries')
     names = [f'de-fra.prod.surfshark.com_tcp_1.2.3.{i}.ovpn' for i in range(3)]
@@ -826,6 +902,7 @@ def main():
     test_signin_budget()
     test_timing_signs_in_to_nothing()
     test_the_bolt_only_signs_in_to_what_is_alive()
+    test_a_stopped_run_keeps_the_times_it_got()
     test_from_the_relay_an_exit_that_answers_must_also_carry()
     print(f'\n{len(PASS)} passed, {len(FAIL)} failed')
     for name in FAIL:

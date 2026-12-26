@@ -6,6 +6,7 @@ import com.erelay.relay.data.parseExits
 import com.erelay.relay.data.parseHosts
 import com.erelay.relay.data.parsePinPlan
 import com.erelay.relay.data.parsePlace
+import com.erelay.relay.data.stoppedSaid
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +20,13 @@ import org.junit.Test
  * renamed tag there fails here rather than as an empty screen on a phone.
  */
 class ModelsTest {
+
+    /** A stopped test says what it got to, and nothing about an order when there is none. */
+    @Test
+    fun aStoppedTestSaysWhatItGot() {
+        assertEquals("Stopped after 1300. 412 answered, fastest first.", stoppedSaid(1300, 412))
+        assertEquals("Stopped.", stoppedSaid(0, 0))
+    }
 
     @Test
     fun countries() {

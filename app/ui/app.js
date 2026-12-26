@@ -426,7 +426,6 @@ function tellWidget(mode, code) {
 
 function openPicker() {
   const began = performance.now();
-  state.freeze = null;
   $('list').dataset.key = '';
   $('search').value = '';
   $('searchMain').classList.remove('is-typed');
@@ -519,14 +518,6 @@ function drawList(query) {
 
   let found = sortCountries(
     q ? state.fuse.search(q).map((r) => r.item) : state.countries);
-  // The order a quick run found the list in, held while its results land:
-  // rows that move out from under the pointer are worse than numbers that
-  // are briefly out of order. Fastest first puts them in place.
-  if (!q && state.freeze) {
-    const at = new Map(state.freeze.order.map((code, i) => [code, i]));
-    const pos = (c) => (at.has(c.code) ? at.get(c.code) : 1e9);
-    found = found.slice().sort((a, b) => pos(a) - pos(b));
-  }
   // A Testing servers run in progress: whatever has answered so far on top,
   // the latest first (see liftCountry), the rest in the order they were in.
   if (!q && state.landed && state.landed.length) {
@@ -8044,10 +8035,14 @@ function paintQuick() {
   const on = state.testing === 'quick';
   run.dataset.busy = on ? '1' : '0';
   run.disabled = !!state.testing && !on;
-  $('quickRunName').textContent = on ? `Testing ${state.quickShort || '…'}`
+  const asking = on && !!state.quickAsk;
+  if (asking) run.dataset.ask = '1'; else delete run.dataset.ask;
+  $('quickRunName').textContent = asking ? 'STOP?'
+    : on && state.quickStopping ? 'Stopping…'
+    : on ? `Testing ${state.quickShort || '…'}`
     : state.quickResult || 'Testing servers';
   run.style.setProperty('--p', String(on || state.quickResult ? state.quickP || 0 : 0));
-  run.title = on ? 'Press to stop'
+  run.title = asking ? 'Press again to stop' : on ? 'Press twice to stop'
     : state.quickAt ? `Last run ${quickAgo(state.quickAt)}. The list is ordered by it.`
       : 'Never run. Run it once before using the bolt.';
 }
@@ -8074,18 +8069,53 @@ function finishQuick(done, text) {
   }, 2400);
 }
 
+/* Stopping a run takes two presses: the first turns the pill into STOP? for
+   two seconds, the second, while it says so, stops it. One press alone does
+   nothing - a run is a minute long, and the pill is where the pointer was
+   left when it was started. */
+const STOP_ASK_MS = 2000;
+
+function askStop() {
+  const run = $('quickRun');
+  // As wide as it was: the pill is held by its right edge, and a shorter
+  // word would pull its left end out from under the pointer.
+  run.style.minWidth = `${run.offsetWidth}px`;
+  state.quickAskUntil = Date.now() + STOP_ASK_MS;
+  state.quickAsk = setTimeout(() => { unaskStop(); paintQuick(); }, STOP_ASK_MS);
+  paintQuick();
+}
+
+function unaskStop() {
+  clearTimeout(state.quickAsk);
+  state.quickAsk = 0;
+  $('quickRun').style.minWidth = '';
+}
+
+$('quickRun').addEventListener('pointerleave', () => { delete $('quickRun').dataset.used; });
 $('quickRun').addEventListener('click', async () => {
+  // Its note opens over the line that says how the run is going: not again
+  // until the pointer has left and come back.
+  $('quickRun').dataset.used = '1';
   if (state.testing === 'quick') {
+    if (state.quickStopping) return;
+    if (!state.quickAsk) { askStop(); return; }
+    unaskStop();
+    state.quickAskUntil = 0;
+    state.quickStopping = true;
+    paintQuick();
     await window.pywebview.api.cancelReach();
     return;
   }
   if (state.testing) return;
+  // The run ended by itself while the pill was asking: this press was for
+  // stopping that one, not for starting another.
+  if (Date.now() < (state.quickAskUntil || 0)) return;
   said($('reachSaid'), '');
   const r = await window.pywebview.api.quickTest();
   if (!r || !r.ok) { said($('reachSaid'), (r && r.error) || 'Could not start.', 'bad'); return; }
   state.testing = 'quick';
   state.landed = [];
-  state.freeze = null;
+  state.quickStopping = false;
   state.quickShort = '…';
   state.quickP = 0;
   state.quickAgain = 0;
@@ -8418,18 +8448,14 @@ window.onReach = (p) => {
 
 window.onReachDone = (r) => {
   const quick = r.code === 'quick';
-  // A run that finished sorts the list by what it found, with the rows
-  // moving into place. One that was stopped keeps the list as it stands -
-  // the order and which rows count as timed are taken now, before the new
-  // answers - since half a run's times are not an order.
-  const sorted = quick && r.ok && !r.cancelled;
-  if (quick) finishLanding(sorted);
-  if (quick && r.ok && !sorted && $('picker').open && !$('search').value.trim()) {
-    state.freeze = {
-      order: rows().map((x) => x.dataset.code)
-        .filter((code) => code && code !== 'auto' && !/[/:]/.test(code)),
-      tested: new Set((state.countries || []).filter((c) => c.tested).map((c) => c.code)),
-    };
+  // A run sorts the list by what it found, with the rows moving into place.
+  // One that was stopped does too, by the times it had got to: whoever stops
+  // it has what they were waiting for, and wants it at the top.
+  const sorted = quick && r.ok && (!r.cancelled || Number(r.answered || 0) > 0);
+  if (quick) {
+    unaskStop();
+    state.quickStopping = false;
+    finishLanding(sorted);
   }
   if (quick && r.quickAt) state.quickAt = r.quickAt;
   // A tick over nothing alive would say the opposite of what it found.
@@ -8469,7 +8495,8 @@ window.onReachDone = (r) => {
     + 'are not the email you log in with.';
   said($('reachSaid'),
     r.cancelled
-      ? `Stopped after ${r.tested}${where}. ${answered} answered.`
+      ? `Stopped after ${Number(r.tested || 0).toLocaleString()}${where}. ${Number(answered).toLocaleString()} answered`
+        + (sorted ? ', fastest first.' : '.')
       : mostRefused
         ? `${refused} of ${r.tested}${where} turned these credentials away`
           + advice
@@ -9050,9 +9077,6 @@ $('sortBy').addEventListener('click', async (e) => {
   const opt = e.target.closest('.pair__opt');
   if (!opt) return;
   state.sortBy = opt.dataset.sort;
-  // The list is laid out afresh, so the line asking for it is done with.
-  if (state.freeze) said($('reachSaid'), '');
-  state.freeze = null;
   paintSort();
   // Moved rather than swapped, the same as the end of a test run.
   reorderList(() => {

@@ -614,6 +614,14 @@ def _testing_running(p):
          "said(document.getElementById('reachSaid'), 'Handshake 1,204 of 2,141…');", 0.9)
 
 
+def _testing_ask(p):
+    """Pressed once while it runs: STOP? for two seconds, no narrower than
+    it was. Held here, because a photograph takes longer than that."""
+    _testing_running(p)
+    p.do("document.getElementById('quickRun').click();"
+         "clearTimeout(state.quickAsk);", 0.6)
+
+
 def _testing_done(p):
     """The end of the run: a tick and what it found, for a moment."""
     _picker(p)
@@ -629,7 +637,8 @@ def _testing_tip(p):
 
 
 def _shut_testing(p):
-    p.do("clearTimeout(state.quickTick); state.testing = null; state.quickResult = '';"
+    p.do("unaskStop(); state.quickAskUntil = 0; state.quickStopping = false;"
+         "clearTimeout(state.quickTick); state.testing = null; state.quickResult = '';"
          "const t = document.getElementById('quickTip'); t.style.opacity = ''; t.style.transform = '';"
          "document.getElementById('quickRun').dataset.phase = '';"
          "said(document.getElementById('reachSaid'), ''); paintQuick();"
@@ -899,6 +908,7 @@ SCENES = [
     ('captcha-2fa', _captcha_2fa, _shut_captcha_2fa),
     ('accounts-plan', _accounts_plan, _shut_accounts_plan),
     ('testing-running', _testing_running, _shut_testing),
+    ('testing-ask', _testing_ask, _shut_testing),
     ('testing-done', _testing_done, _shut_testing),
     ('testing-tip', _testing_tip, _shut_testing),
     ('accounts-nordvpn', _accounts_nordvpn, _shut_accounts_plan),

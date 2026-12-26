@@ -51,6 +51,9 @@ var ErrReachBusy = errors.New("busy")
 const (
 	CheckTLS   = "tls"
 	CheckLogin = "login"
+	// CheckPing is what a stopped run leaves on an exit it only pinged. Never
+	// asked for: see settleStopped.
+	CheckPing = "ping"
 )
 
 // The upload a real ping through the server asks of each exit that took the
@@ -272,12 +275,24 @@ func TestReach(
 	// first pass left it. Once only - an address that will not answer twice is
 	// being kept from us, and a third ask is a slower run rather than a truer
 	// one.
+	pinged := append(append([]Server{}, answered...), missed...)
+	// Missed once, and a stop came before the second look was through.
+	doubt := map[string]bool{}
+	for _, s := range missed {
+		doubt[s.File] = true
+	}
 	if len(missed) > 0 && !stopped() {
 		say(reachEvent{Phase: "pinging", Done: total, Total: total,
 			Again: len(missed)}.json())
 		back := secondLook(missed, reach, timeout, say, stopped, write, total)
 		answered = append(answered, back...)
 		SaveReach(copyReach(&mu, reach))
+		for _, s := range back {
+			delete(doubt, s.File)
+		}
+	}
+	if !stopped() {
+		doubt = nil // asked twice: what they said stands
 	}
 
 	// -- and then the handshake, or the sign-in -------------------------------
@@ -353,6 +368,23 @@ func TestReach(
 		SaveReach(copyReach(&mu, reach))
 	}
 
+	tested = int(done)
+	cancelled = stopped()
+	if cancelled {
+		mu.Lock()
+		settleStopped(pinged, doubt, before, reach)
+		mu.Unlock()
+		SaveReach(copyReach(&mu, reach))
+		// The count is of what answered this run.
+		tested = len(pinged)
+		pool = pool[:0:0]
+		for _, s := range pinged {
+			if !doubt[s.File] {
+				pool = append(pool, s)
+			}
+		}
+	}
+
 	// Counted rather than left in the per-exit rows. "0 of 37 answered" is
 	// true of a line filtering every address and of an account every address
 	// turns away, and only one of those is about the exits - so a run says
@@ -369,7 +401,54 @@ func TestReach(
 	}
 	mu.Unlock()
 
-	return int(done), total, ok, refused, stopped(), nil
+	return tested, total, ok, refused, cancelled, nil
+}
+
+// settleStopped is what a run stopped part way leaves behind: every time it
+// got. engine.py's _settle_stopped.
+//
+// The pings come first and the handshakes after, so a run stopped at half has
+// hundreds of times and hardly a verdict - and an exit with a time and no
+// verdict is drawn as untested, and its country as blocked. Somebody who stops
+// has seen the server they want, so what answered a ping counts as answering,
+// marked CheckPing for what it is.
+//
+// An older verdict is better than none: an exit that shook hands before keeps
+// that, with the new time, and one that lately answered a ping and then failed
+// stays failed. And an exit that missed one ping without the second look is
+// not called dead for it; it goes back to what was known before.
+func settleStopped(pinged []Server, doubt map[string]bool, before, reach map[string]ReachRec) {
+	now := time.Now().Unix()
+	for _, s := range pinged {
+		was, known := before[s.File]
+		rec := reach[s.File]
+		if doubt[s.File] {
+			if known {
+				reach[s.File] = was
+			} else {
+				delete(reach, s.File)
+			}
+			continue
+		}
+		if rec.OK != nil {
+			continue
+		}
+		stands := was.Answered() && was.Check != CheckPing
+		failed := was.OK != nil && !*was.OK && was.Ms != nil &&
+			!strings.Contains(was.Why, REFUSED) &&
+			now-was.At < int64(AliveFor/time.Second)
+		if stands || failed {
+			was.Ms, was.IP = rec.Ms, rec.IP
+			reach[s.File] = was
+			continue
+		}
+		yes := true
+		rec.OK = &yes
+		if rec.Check == "" {
+			rec.Check = CheckPing
+		}
+		reach[s.File] = rec
+	}
 }
 
 // carryPass asks each exit that took the account, through the server, to
@@ -468,7 +547,8 @@ func aliveFirst(
 	var alive, need []Server
 	for _, s := range answered {
 		r := before[s.File]
-		if r.Answered() && now-r.At < int64(AliveFor/time.Second) {
+		// A ping kept by a stopped run is not a handshake.
+		if r.Answered() && r.Check != CheckPing && now-r.At < int64(AliveFor/time.Second) {
 			alive = append(alive, s)
 		} else {
 			need = append(need, s)
@@ -622,11 +702,9 @@ func ping(
 				// complete.
 				no := false
 				rec = ReachRec{OK: &no, Why: why(err), At: time.Now().Unix()}
-				if !stopped() {
-					mu.Lock()
-					missed = append(missed, s)
-					mu.Unlock()
-				}
+				mu.Lock()
+				missed = append(missed, s)
+				mu.Unlock()
 			}
 			write(s.File, rec)
 
