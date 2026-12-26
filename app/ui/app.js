@@ -649,9 +649,10 @@ function drawList(query) {
     const name = document.createElement('span');
     name.className = 'row__name';
     name.textContent = c.name;
-    // "Bosnia and Herzegovina" is 10px wider than the line in a 380px
-    // window; a size down fits it whole rather than cutting it with dots.
-    if (c.name.length > 20) name.dataset.long = '';
+    // "Bosnia and Herzegovina" is wider than the line, and in a 380px window
+    // so is "Dominican Republic"; a size down fits them whole rather than
+    // cutting them with dots.
+    if (c.name.length > 16) name.dataset.long = c.name.length > 20 ? 'very' : '';
     const meta = document.createElement('span');
     meta.className = 'row__meta';
     // How many addresses a country has is what decides whether picking it
@@ -689,14 +690,11 @@ function drawList(query) {
       meta.textContent = meta.textContent + (said_ || ' · any');
       row.dataset.state = reachState(c);
     } else {
-      // The phone's line: the time first, with a dot in its colour, then
-      // where and how many. Nothing in front before it has been asked,
-      // because "untested" and "blocked" must not look alike.
+      // The line under the name says how the last test went, and only that:
+      // a time in its colour, or why there is none. How much is there stands
+      // in a column of its own (countsOf) - on this line, after a time, it
+      // was the part cut off.
       row.dataset.state = reachState(c);
-      // The counts and nothing else: no time and no city name on a country.
-      // Only a state worth stopping for leads the line.
-      const cities = c.cityList || [];
-      const places = cities.length > 1 ? `${cities.length} cities` : '';
       meta.textContent = '';
       if (state.testing === c.code) {
         const lead = document.createElement('span');
@@ -715,14 +713,6 @@ function drawList(query) {
         lead.textContent = turned ? 'Account refused' : 'Blocked here';
         meta.append(lead);
       }
-      // The line as it was before the redesign: the country's code, how many
-      // relays, then what the last test found - a time when it answered,
-      // nothing at all before it has been asked. "11 relays" breaks before
-      // the number, never inside it. A blocked or refused country says that
-      // instead, in front, with the rest kept as the line's tooltip.
-      // A time leads the line, in its colour, as the phone has it and as a
-      // test run shows it landing: at the end it was the first thing cut
-      // off, and with the list fastest first it is the thing being read.
       const timed = !meta.firstChild && c.tested && c.ok
         && c.ping !== null && c.ping !== undefined;
       if (timed) {
@@ -732,31 +722,24 @@ function drawList(query) {
         lead.textContent = msSaid(c.ping);
         meta.append(lead);
       }
-      const rest = [c.code.toUpperCase(), places,
-                    `${c.count} relay${c.count === 1 ? '' : 's'}`]
-        .filter(Boolean).map((s) => s.replace(/ /g, '\u00a0')).join(' \u00b7 ')
-        + (timed ? '' : reachSaid(c));
-      // The lead labels only: a slow time is "high" too, and is not a block.
-      const blocked = meta.firstChild && meta.firstChild.classList
-        && meta.firstChild.classList.contains('row__lead')
-        && ['high', 'acct'].includes(meta.firstChild.dataset.level);
-      if (blocked) meta.title = rest.replace(/\u00a0/g, ' ');
-      // A time leads with its own dot and gap, no separator after it.
-      else meta.append((meta.childNodes.length && !timed ? ' \u00b7 ' : '') + rest);
+      // Never left empty: "not tested" and "blocked" must not look alike.
+      if (!meta.firstChild) {
+        meta.textContent = !c.tested ? 'not tested'
+          : c.ok ? 'answered' : 'no answer yet';
+      }
       copy.append(name, meta);
-      // Who backs the place, as signs in fixed columns at the end of the
-      // row: one slot per provider, always in the same order, and an empty
-      // slot where a country has nobody - so the S is always under the S
-      // and the star and plus never shift by the width of a missing sign.
+      // Who backs the place: up to four signs, two by two, in the height the
+      // row already has. Five or more keep the first three and count the
+      // rest, so another provider never takes width from the names.
       const tags = document.createElement('span');
       tags.className = 'row__tags';
+      if (tagCols.length < 2) tags.dataset.one = '';
       const by = c.by || {};
-      for (const k of tagCols) {
-        tags.append((by[k] || 0) > 0
-          ? providerTag(k, by[k], (c.byTested || {})[k] || 0,
-                        (c.byOk || {})[k] || 0, (c.byPing || {})[k])
-          : tagGap());
-      }
+      const here = tagCols.filter((k) => (by[k] || 0) > 0);
+      const signs = here.map((k) => providerTag(k, by[k],
+        (c.byTested || {})[k] || 0, (c.byOk || {})[k] || 0, (c.byPing || {})[k]));
+      if (signs.length > 4) tags.append(...signs.slice(0, 3), moreTag(signs.slice(3)));
+      else tags.append(...signs);
       row.dataset.tags = '1';
       tagsFor = tags;
     }
@@ -764,7 +747,7 @@ function drawList(query) {
     if (!copy.childNodes.length) copy.append(name, meta);
     // No tick. The chosen row is outlined instead - see .row.is-picked.
     row.append(copy);
-    if (tagsFor) row.append(tagsFor);
+    if (tagsFor) row.append(countsOf(c), tagsFor);
     // The phone's chevron, inside the row at its right-hand end.
     if (!via) {
       const many = (c.cityList || []).length > (inFavourites() ? 0 : 1);
@@ -8331,33 +8314,18 @@ function flipFrom(before, { stagger = 0, landed = null } = {}) {
   }
 }
 
-/* The time it answered in, at the front of the row's line, for as long as
-   the run is going. The rebuild at the end writes the line properly. */
+/* The time it answered in, on the row's line, for as long as the run is
+   going. The rebuild at the end writes the line properly. */
 function paintLanded(g, ms) {
   const meta = g.querySelector(':scope > .row .row__meta');
   if (!meta) return;
-  let live = meta.querySelector('.row__live');
-  if (!live) {
-    live = document.createElement('span');
-    live.className = 'row__live';
-    meta.prepend(live);
-  }
+  // It is the whole line: whatever the last run left there - a time, or
+  // "Blocked here" - would be a second, older answer beside the new one.
+  const live = document.createElement('span');
+  live.className = 'row__live';
   live.dataset.level = pingLevel(ms);
   live.textContent = msSaid(ms);
-  // A "Blocked here" from the last run leads a line that has just answered:
-  // it goes, and the counts it was hiding in the tooltip come back.
-  const lead = meta.querySelector('.row__lead');
-  if (lead) {
-    lead.remove();
-    if (meta.title) { meta.append(meta.title.replace(/ /g, ' ').replace(/ · /g, ' · ')); meta.title = ''; }
-  }
-  // The last run's time, or its "blocked", at the end of the line would now
-  // be a second, older answer beside the new one.
-  for (const n of meta.childNodes) {
-    if (n.nodeType === 3) {
-      n.textContent = n.textContent.replace(/ · (\d+(\.\d)? m?s|blocked)$/, '');
-    }
-  }
+  meta.replaceChildren(live);
 }
 
 function liftCountry(code, ms) {
@@ -8774,7 +8742,7 @@ function providerTag(key, count, tested, ok, ping) {
     : ok ? `${ok} of ${tested} answered`
       + (ping !== undefined && ping !== null ? `, best ${msSaid(ping)}` : '')
       : `none of ${tested} answered`;
-  t.title = `${name} · ${count} relay${count === 1 ? '' : 's'} · ${said_}`;
+  t.title = `${name} · ${count} IP${count === 1 ? '' : 's'} · ${said_}`;
   return t;
 }
 
@@ -8792,12 +8760,37 @@ function tagColumns() {
   return known.concat(rest);
 }
 
-/* A provider's column, where this country has no such provider. It holds the
-   space and says nothing - the row__tag--none rule takes the box away and
-   leaves the width. */
-function tagGap() {
+/* The signs there was no room for, as a number. Pointing at it says what each
+   of them would have said. */
+function moreTag(signs) {
   const el = document.createElement('span');
-  el.className = 'row__tag row__tag--none';
+  el.className = 'row__more';
+  el.textContent = `+${signs.length}`;
+  el.title = signs.map((t) => t.title).join('\n');
+  return el;
+}
+
+/* How much a country has, one number over the other: its cities, then its
+   addresses. A country with one city is that city, and says only the second.
+   The words are cut to three letters to leave the width to the names; the
+   whole ones are in the tooltip, and read out. */
+function countsOf(c) {
+  const cities = (c.cityList || []).length;
+  const el = document.createElement('span');
+  el.className = 'row__counts';
+  const line = (n, word) => {
+    const b = document.createElement('b');
+    b.textContent = String(n);
+    const i = document.createElement('i');
+    i.textContent = word;
+    el.append(b, i);
+  };
+  if (cities > 1) line(cities, 'cty');
+  line(c.count, c.count === 1 ? 'IP' : 'IPs');
+  el.title = (cities > 1 ? `${cities} cities · ` : '')
+    + `${c.count} IP${c.count === 1 ? '' : 's'}`;
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', el.title);
   return el;
 }
 

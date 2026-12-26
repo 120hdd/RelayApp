@@ -180,6 +180,52 @@ def _states(p):
     time.sleep(0.4)
 
 
+def _many(p):
+    """One to six providers behind a country, the largest counts and the
+    longest names. A copy has only the providers its accounts bring, so the
+    fifth sign - where the logos turn into three and a "+2" - may never be on
+    screen here. Every name has to fit whole, and every row be one height."""
+    p.do("""(() => {
+      window.__manyWas = state.countries;
+      const keys = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'sixth'];
+      const say = [
+        ['us', 'United States', 24, 1316, 5, 405], ['de', 'Germany', 3, 58, 4, 142],
+        ['nl', 'Netherlands', 2, 8, 3, 131], ['ba', 'Bosnia and Herzegovina', 1, 4, 2, 1288],
+        ['uz', 'Uzbekistan', 1, 1, 1, null], ['ca', 'Canada', 12, 112, 6, 290],
+        ['ae', 'United Arab Emirates', 2, 36, 5, 188], ['tt', 'Trinidad and Tobago', 2, 14, 5, 344],
+      ];
+      state.countries = say.map(([code, name, cities, count, n, ping]) => ({
+        code, name, alias: '', cities, count, best: null,
+        cityList: Array.from({ length: cities }, (_, i) => ({
+          code: 'c' + i, name: 'City ' + i, count: 1, by: {} })),
+        by: Object.fromEntries(keys.slice(0, n).map((k) => [k, 1])),
+        tested: ping ? 1 : 0, ok: ping ? 1 : 0, refused: 0, ping,
+      }));
+      document.getElementById('list').dataset.key = '';
+      drawList('');
+    })()""", 0.6)
+    got = p.ask("""(() => {
+      const rows = [...document.querySelectorAll('#list .group > .row')];
+      const cut = (e) => e.scrollWidth > e.clientWidth;
+      return JSON.stringify({
+        heights: [...new Set(rows.map((r) => r.getBoundingClientRect().height))],
+        cut: rows.filter((r) => cut(r.querySelector('.row__name'))
+          || cut(r.querySelector('.row__meta'))).map((r) => r.dataset.code),
+        signs: rows.map((r) => r.dataset.code + ' ' + r.querySelectorAll('.row__tag').length
+          + (r.querySelector('.row__more') || { textContent: '' }).textContent),
+      });
+    })()""")
+    _out(f'  picker-many            {got}')
+
+
+def _unmany(p):
+    p.do("""(() => {
+      state.countries = window.__manyWas;
+      document.getElementById('list').dataset.key = ''; drawList('');
+    })()""", 0.3)
+    _shut_picker(p)
+
+
 def _landing(p):
     """Testing servers part-way: three countries from the bottom of the list
     have answered, and each has come up to the top with its time in front of
@@ -867,6 +913,7 @@ SCENES = [
      lambda p: (_unscroll(p), _shut_picker(p))),
     ('picker-exits', lambda p: (_picker(p), _exits(p)), _shut_picker),
     ('picker-states', lambda p: (_picker(p), _states(p)), _shut_picker),
+    ('picker-many', lambda p: (_picker(p), _many(p)), _unmany),
     ('picker-sorted', lambda p: (_picker(p), _sorted(p)),
      lambda p: (_unsorted(p), _shut_picker(p))),
     ('picker-providers', lambda p: (_picker(p), _providers_changed(p)), _providers_back),

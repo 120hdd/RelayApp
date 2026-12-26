@@ -4237,7 +4237,6 @@ canvas.blob__body {
 
 /* The tag on a country row. An initial, because the country's own name is
    what the row is for and a word beside it competes with it. */
-.row__tags { display: flex; gap: 3px; margin-top: 3px; }
 .row__tag {
   display: grid;
   place-items: center;
@@ -4780,6 +4779,12 @@ canvas.blob__body {
   gap: 2px;
 }
 .row__name { font-size: 13px; font-weight: 600; }
+.row__name[data-long='very'] { font-size: 11.5px; letter-spacing: -0.02em; }
+/* The window goes down to 380px: the long names give way there too. */
+@media (max-width: 410px) {
+  .row__name[data-long] { font-size: 11.5px; letter-spacing: -0.02em; }
+  .row__name[data-long='very'] { font-size: 10.5px; }
+}
 .row--city .row__name { font-size: 12.5px; font-weight: 550; }
 .row__meta { font-size: 10.5px; }
 
@@ -4804,7 +4809,39 @@ canvas.blob__body {
    every row that had them to two and a half lines while the rows that did
    not stayed at one, so a list of countries had two different heights for a
    reason nobody could see. */
-.row__tags { flex: none; margin: 0; align-self: center; }
+/* Two by two, and never taller than the name and the line beside them: four
+   in a line took the width the names needed. */
+.row__tags {
+  flex: none; align-self: center;
+  display: grid;
+  grid-template-columns: repeat(2, 14px);
+  gap: 1px 4px;
+}
+.row__tags[data-one] { grid-template-columns: 14px; }
+.row__tags .row__tag { width: 14px; height: 14px; }
+.row__tags .row__mark { width: 13px; height: 13px; }
+.row__more {
+  font-size: 9px; font-weight: 600; line-height: 14px;
+  text-align: center; white-space: nowrap;
+  color: var(--text-muted);
+}
+
+/* How much is there: cities over addresses. The words hold one width, so the
+   numbers end on the same line down the whole list. */
+.row__counts {
+  flex: none; align-self: center;
+  display: grid;
+  grid-template-columns: auto 14px;
+  gap: 1px 3px;
+  line-height: 13px;
+}
+.row__counts b {
+  font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  font-size: 10px; font-weight: 600; text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.row__counts i { font-size: 9px; font-style: normal; color: var(--text-off); }
 
 /* A provider row is the same country seen one way, so it lines up with the
    cities rather than repeating the flag above it. */
@@ -4818,10 +4855,11 @@ canvas.blob__body {
 /* Everything down the right-hand edge in one column, whatever a row happens
    to carry: the provider mark, then the rail, always last and always the
    same width. */
-.row__marks, .row__tags { margin-left: auto; }
+.row__marks { margin-left: auto; }
 /* A little more air between the mark that says who and the track that offers
    to do something, so the two do not read as one strip of four icons. */
-.row__tags + .rail, .row__marks + .rail { margin-left: 8px; }
+.row__marks + .rail { margin-left: 8px; }
+.row__tags + .rail { margin-left: -4px; }
 
 /* The auto row is one line like the rest of them. Three lines of prose about
    racing every location was the tallest thing in a list whose whole job is
@@ -4879,11 +4917,6 @@ canvas.blob__body {
 .row__tag[data-state="some"] { color: var(--work, #e5c454); }
 .row__tag[data-state="blocked"] { color: var(--fail); }
 /* Untested keeps the default: dim, and plainly not a verdict. */
-
-/* A provider's column on a row that provider does not reach. Nothing to
-   see, and 17px wide, so the sign beside it stays in its own column and the
-   star and the plus after it do not move row to row. */
-.row__tag--none { background: none; }
 
 /* The provider sign on an individual exit, at the head of the row where the
    eye lands first - "es-006" and "es-mad" are the same kind of nothing until
