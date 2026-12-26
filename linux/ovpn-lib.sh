@@ -331,7 +331,7 @@ today() { date '+%Y-%m-%d'; }
 # Keyed on the first two fields (pins) or the first (exits).
 
 state_dir() {
-    local d=$ROOT/.state
+    local d=${OVPN_STATE_DIR:-$ROOT/.state}
     [ -d "$d" ] || mkdir -p -- "$d" 2>/dev/null || die "cannot create $d"
     printf '%s' "$d"
 }

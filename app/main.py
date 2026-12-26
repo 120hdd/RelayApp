@@ -86,8 +86,14 @@ if paths.FROZEN and paths.WORKER_FLAG not in sys.argv:
 # A packaged app keeps its executable and scripts read-only. Import the
 # shipped starter files and any state left by older portable builds before
 # engine, accounts and the worker resolve their paths.
-if paths.FROZEN and not paths.DEMO and '--ui-drive' not in sys.argv:
+if paths.INSTALLED and not paths.DEMO and '--ui-drive' not in sys.argv:
     paths.prepare_data()
+
+# On Linux the Windows-shaped modules get stand-ins (app/lin), before anything
+# imports them.
+if sys.platform.startswith('linux'):
+    import lin
+    lin.install()
 
 APP_ID = 'ovpnpin.relay.demo' if paths.DEMO else 'ovpnpin.relay'
 APP_NAME = 'Relay Demo' if paths.DEMO else 'Relay'
@@ -7655,6 +7661,8 @@ def main():
 
     if paths.DEMO:
         demo.install_api(Api, accounts)
+    if sys.platform.startswith('linux'):
+        lin.install_api(Api, Tray, webview)
     api = Api()
     undo = install_safety(api)
 

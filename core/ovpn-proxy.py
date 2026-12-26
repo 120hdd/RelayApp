@@ -1886,8 +1886,8 @@ def origin_form(head):
 
 #------------------------------------------------------------ who asked for it
 
-# Which program opened the connection, on Windows, by looking its source port
-# up in the machine's own TCP table.
+# Which program opened the connection, on Windows and Linux, by looking its
+# source port up in the machine's own TCP table.
 #
 # Worth the ctypes because it is the difference between "something on this
 # machine sent 400MB to a CDN" and "your backup client did". Nothing else the
@@ -1897,8 +1897,8 @@ def origin_form(head):
 #
 # Best effort, everywhere. A connection can be gone from the table before it
 # is asked about, the process can be one this one is not allowed to open, and
-# on anything but Windows there is no table here at all - all of which end as
-# a row with no program against it rather than as a failure.
+# on anything else there is no table here at all - all of which end as a row
+# with no program against it rather than as a failure.
 
 _OWNERS = {'at': 0.0, 'ports': {}}
 _NAMES = {}
@@ -1913,12 +1913,43 @@ _NAMES = {}
 # a burst still shares one reading or two, and nobody in it goes unnamed. This
 # used to be "at most every 0.7 seconds", and every connection opened that
 # soon after another had no program - which split tunnelling by program then
-# sent the wrong way. A reading takes 0.4 ms.
+# sent the wrong way. A reading takes 0.4 ms on Windows and 12 ms on Ubuntu.
 _OWNERS_LOCK = threading.Lock()
+
+
+def _read_proc_table():
+    """The same on Linux: /proc says which socket holds a port, and each
+    process's open files say whose socket it is. Other users' processes keep
+    theirs to themselves, so those come back unnamed."""
+    holds = {}
+    for name in ('/proc/net/tcp', '/proc/net/tcp6'):
+        try:
+            with open(name, encoding='ascii') as f:
+                rows = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            part = row.split()
+            if len(part) > 9 and part[9] != '0':
+                holds[f'socket:[{part[9]}]'] = int(part[1].rsplit(':', 1)[1], 16)
+    out = {}
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            for fd in os.scandir(f'/proc/{pid}/fd'):
+                port = holds.get(os.readlink(fd.path))
+                if port:
+                    out[port] = int(pid)
+        except OSError:
+            continue
+    return out
 
 
 def _read_tcp_table():
     """Every IPv4 TCP endpoint on the machine and the pid that owns it."""
+    if os.name != 'nt':
+        return _read_proc_table()
     import ctypes
     from ctypes import wintypes
 
@@ -1955,6 +1986,10 @@ def _process_name(pid):
         return _NAMES[pid]
     name = None
     try:
+        if os.name != 'nt':
+            path = os.readlink(f'/proc/{int(pid)}/exe')
+            _NAMES[pid] = os.path.basename(path.replace(' (deleted)', ''))
+            return _NAMES[pid]
         import ctypes
         from ctypes import wintypes
         # PROCESS_QUERY_LIMITED_INFORMATION: the one right that works against
@@ -1979,7 +2014,8 @@ def _process_name(pid):
 
 def opened_by(source_port):
     """(program, pid) for whatever holds that local port, or (None, 0)."""
-    if os.name != 'nt' or not source_port:
+    if not (os.name == 'nt' or sys.platform.startswith('linux')) \
+            or not source_port:
         return None, 0
     asked = time.monotonic()
     pid = _OWNERS['ports'].get(source_port)
@@ -3204,9 +3240,19 @@ def alive(pid):
             return False
     try:
         os.kill(pid, 0)
-        return True
+    except PermissionError:
+        return True                 # somebody else's, and there
     except (OSError, ProcessLookupError):
         return False
+    # The same trap as the handle above: a child that has ended goes on being
+    # answered for until its parent collects it. The state after the name in
+    # brackets says Z.
+    try:
+        with open(f'/proc/{int(pid)}/stat', encoding='utf-8',
+                  errors='replace') as f:
+            return f.read().rpartition(')')[2].split()[0] not in 'ZX'
+    except (OSError, IndexError):
+        return True
 
 
 def strays():
