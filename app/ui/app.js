@@ -8012,10 +8012,17 @@ async function startReach(code) {
     await window.pywebview.api.cancelReach();
     return;
   }
-  const r = await window.pywebview.api.testReach(code);
+  // The light starts with the press, not with the answer to it.
+  const bolt = $('list').querySelector(`[data-test="${CSS.escape(code)}"]`);
+  if (bolt) bolt.dataset.busy = 'true';
+  let r;
+  try {
+    r = await window.pywebview.api.testReach(code);
+    if (r.ok) state.testing = code;
+  } finally {
+    paintTesting();
+  }
   if (!r.ok) { said($('reachSaid'), r.error, 'bad'); return; }
-  state.testing = code;
-  paintTesting();
   said($('reachSaid'), `Asking ${r.total} in ${nameOf(code)}…`);
 }
 
@@ -8111,7 +8118,10 @@ $('quickRun').addEventListener('click', async () => {
   // stopping that one, not for starting another.
   if (Date.now() < (state.quickAskUntil || 0)) return;
   said($('reachSaid'), '');
-  const r = await window.pywebview.api.quickTest();
+  // The light starts with the press, not with the answer to it.
+  $('quickRun').dataset.busy = '1';
+  let r;
+  try { r = await window.pywebview.api.quickTest(); } finally { if (!r || !r.ok) paintQuick(); }
   if (!r || !r.ok) { said($('reachSaid'), (r && r.error) || 'Could not start.', 'bad'); return; }
   state.testing = 'quick';
   state.landed = [];
@@ -8715,7 +8725,8 @@ function testMark(code) {
   el.setAttribute('aria-label', busy ? 'Stop testing this one'
     : 'Test the servers here');
   el.title = busy ? 'Stop' : 'Test these';
-  el.append(icon('#i-bolt', 'ico rowtest__ico'));
+  el.append(icon('#i-bolt', 'ico rowtest__ico'),
+            icon('#i-bolt', 'ico rowtest__ico led'));
   return el;
 }
 
@@ -8731,7 +8742,8 @@ function starFor(code) {
   // pixel sideways every time it was pressed - and beside three stroked
   // icons a text glyph was the one thing on the row drawn in a different
   // hand.
-  star.append(icon('#i-star', 'ico star__ico'));
+  star.append(icon('#i-star', 'ico star__ico'),
+              icon('#i-star', 'ico star__ico led'));
   return star;
 }
 
@@ -8906,7 +8918,21 @@ function expander(kind, code, on) {
   up.setAttribute('class', 'expand__v');
   up.setAttribute('d', 'M12 5v14');
   svg.append(across, up);
-  el.append(svg);
+  // The light over it (see .led): four arms rather than two bars, each drawn
+  // from the middle, so the plus lights outward from where it is pressed.
+  const led = document.createElementNS(NS, 'svg');
+  led.setAttribute('class', 'ico expand__ico led');
+  led.setAttribute('viewBox', '0 0 24 24');
+  led.setAttribute('aria-hidden', 'true');
+  for (const [part, d] of [['h', 'M12 12h7'], ['h', 'M12 12h-7'],
+                           ['v', 'M12 12v7'], ['v', 'M12 12v-7']]) {
+    const arm = document.createElementNS(NS, 'path');
+    arm.setAttribute('class', `expand__${part}`);
+    arm.setAttribute('pathLength', '1');
+    arm.setAttribute('d', d);
+    led.append(arm);
+  }
+  el.append(svg, led);
   return el;
 }
 
