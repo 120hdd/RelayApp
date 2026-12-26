@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.data.Account
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
@@ -35,9 +37,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun LinkTvSheet(
     to: LinkAddress?, core: RelayCore, accounts: List<Account>,
-    /** Your relay server's address, or "" without one. */
-    relayHost: String,
     onAdd: () -> Unit,
+    /** Proton's sign-in for the TV: it answers in [RelayCore.tvProton]. */
+    onProton: () -> Unit,
     /** A sign-in is open over this: Back is its own. */
     covered: Boolean,
     onClose: () -> Unit,
@@ -47,16 +49,20 @@ fun LinkTvSheet(
     if (to != null) last = to
     val scope = rememberCoroutineScope()
     var off by remember { mutableStateOf(emptySet<String>()) }
-    var relay by remember { mutableStateOf(true) }
+    var withProton by remember { mutableStateOf(true) }
     var sites by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf<Said?>(null) }
     LaunchedEffect(to) {
-        if (to != null) { off = emptySet(); relay = true; sites = true; busy = false; said = null }
+        if (to != null) { off = emptySet(); withProton = true; sites = true; busy = false; said = null }
+        core.linking(to != null)
     }
+    DisposableEffect(Unit) { onDispose { core.linking(false) } }
     // Proton replaces a sign-in's tokens each time they are used, so a copy on
-    // the television and this phone's would put each other out.
-    val stays = accounts.any { it.signedIn && it.provider == com.erelay.relay.Accounts.PROTON }
+    // the television and this phone's would put each other out: the TV gets one
+    // of its own, made here.
+    val proton by core.tvProton.collectAsStateWithLifecycle()
+    LaunchedEffect(proton) { if (proton != null) withProton = true }
     val usable = accounts.filter { it.signedIn && it.provider != com.erelay.relay.Accounts.PROTON }
     val chosen = usable.map { it.id }.toSet() - off
     val tv = last?.name?.ifEmpty { null } ?: "your TV"
@@ -77,7 +83,7 @@ fun LinkTvSheet(
         }
         Text("Relay on the TV will sign in with what you send, the way this phone does. It goes " +
             "straight to the TV, encrypted for the code on its screen.", style = Type.body)
-        SetCap("Accounts", end = if (usable.isEmpty()) null else "${chosen.size} of ${usable.size}")
+        SetCap("Accounts")
         SetGroup {
             usable.forEachIndexed { i, a ->
                 if (i > 0) RowLine()
@@ -86,29 +92,31 @@ fun LinkTvSheet(
                     end = { Toggle(a.id in chosen, { on -> off = if (on) off - a.id else off + a.id }, !busy) })
             }
             if (usable.isNotEmpty()) RowLine()
+            val given = proton
+            if (given != null) SRow("Proton VPN", given.name, brandMark("proton"), iconTint = brandColor("proton"),
+                end = { Toggle(withProton, { withProton = it }, !busy) })
+            else SRow("Proton VPN", "sign in once more, for the TV", brandMark("proton"), iconTint = brandColor("proton")) {
+                if (!busy) onProton()
+            }
+            RowLine()
             SRow(if (usable.isEmpty()) "Sign in to an account" else "Sign in to another", null, Glyph.plus) {
                 if (!busy) onAdd()
             }
         }
-        if (stays) SaidLine("Proton VPN stays on this phone: its sign-in works on one device at a time.")
         SetCap("With them")
         SetGroup {
-            if (relayHost.isNotEmpty()) {
-                SRow("Your relay server", relayHost, Glyph.tower, end = { Toggle(relay, { relay = it }, !busy) })
-                RowLine()
-            }
             SRow("Sites that go around Relay", "your split tunnel and Iranian sites, not its apps", Glyph.route,
                 end = { Toggle(sites, { sites = it }, !busy) })
         }
         Spacer(Modifier.height(20.dp))
-        val anything = chosen.isNotEmpty() || (relay && relayHost.isNotEmpty())
+        val anything = chosen.isNotEmpty() || (withProton && proton != null)
         Btn(if (busy) "Sending…" else "Send to $tv", {
             val at = to
             if (at != null) {
                 busy = true
                 said = null
                 scope.launch {
-                    said = core.linkSend(at, chosen, relay && relayHost.isNotEmpty(), sites)
+                    said = core.linkSend(at, chosen, sites, withProton)
                     busy = false
                 }
             }

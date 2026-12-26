@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Only for "Connect when the TV starts", which is off until asked for. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The row of quick connect cards on a television's home screen. It
+         gives an app its own rows and nobody else's. -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
     <!--
         So the connections sheet can say "Telegram" rather than "uid 10331".
@@ -112,6 +115,50 @@
             </intent-filter>
         </activity>
 
+        <!-- Quick connect: a second icon on a television, which connects as it
+             opens. A task of its own, so that it lies over what is on rather
+             than over the window. It only ever connects: ending a connection
+             takes a press inside it. -->
+        <activity
+            android:name=".QuickActivity"
+            android:exported="true"
+            android:label="@string/quick_connect"
+            android:icon="@mipmap/ic_quick"
+            android:banner="@drawable/tv_banner_quick"
+            android:theme="@style/Theme.Relay.Quick"
+            android:taskAffinity="com.erelay.relay.quick"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|screenSize|smallestScreenSize|screenLayout|orientation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- The pictures on those cards. Open to all, since the home screen is
+             another app: flags, and nothing of anybody's. -->
+        <provider
+            android:name=".CardArt"
+            android:authorities="${applicationId}.cards"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
+        <!-- The same among a phone's icons, for a box whose home screen is a
+             phone's. Switched on by QuickActivity.offer, there and nowhere else. -->
+        <activity-alias
+            android:name="com.erelay.relay.QuickIcon"
+            android:targetActivity=".QuickActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/quick_connect"
+            android:icon="@mipmap/ic_quick">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Multi connection: holds the process up while its ports are open.
              The ports are the core's; this only keeps them from being killed. -->
         <service
@@ -122,6 +169,12 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="local proxy ports for other apps on this device" />
         </service>
+
+        <!-- An alarm's, while a TV is connected: it connects again if Android
+             has killed the process meanwhile. -->
+        <receiver
+            android:name=".ComebackReceiver"
+            android:exported="false" />
 
         <!-- Hands an exported profile to another app through the share
              sheet. Only the cache's exports/ folder (res/xml/file_paths). -->

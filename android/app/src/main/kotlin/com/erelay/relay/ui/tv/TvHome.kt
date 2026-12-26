@@ -1,18 +1,5 @@
 package com.erelay.relay.ui.tv
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,12 +7,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,29 +27,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.erelay.relay.data.Conn
+import com.erelay.relay.data.Exit
 import com.erelay.relay.data.Mode
-import com.erelay.relay.data.Place
 import com.erelay.relay.data.RelayCore
-import com.erelay.relay.data.Way
-import com.erelay.relay.ui.Cloth
-import com.erelay.relay.ui.Fade
 import com.erelay.relay.ui.FitText
 import com.erelay.relay.ui.HomeState
+import com.erelay.relay.ui.Lands
 import com.erelay.relay.ui.RelayMark
 import com.erelay.relay.ui.countryName
 import com.erelay.relay.ui.countryOfPick
+import com.erelay.relay.ui.providerName
 import com.erelay.relay.ui.rate
 import com.erelay.relay.ui.retrySaid
+import com.erelay.relay.ui.serverNumber
 import com.erelay.relay.ui.stageOf
+import com.erelay.relay.ui.theme.Mono
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
 import com.erelay.relay.ui.updateSaid
@@ -70,15 +58,31 @@ import kotlinx.coroutines.delay
 /** What on the home screen the remote was on, so that coming back lands there. */
 enum class HomeSpot { GO, PICK, SETTINGS, UPDATE }
 
+/** The chosen server as the television says it. [gone]: it is not in the list any more. */
+class TvServer(val city: String, val number: String, val by: String, val ms: Int?, val gone: Boolean = false) {
+    /** "Frankfurt #812, through NordVPN". */
+    val whole get() = listOf(listOf(city, number).filter { it.isNotEmpty() }.joinToString(" "), through)
+        .filter { it.isNotEmpty() }.joinToString(", ")
+    val through get() = if (by.isEmpty()) "" else "through $by"
+
+    companion object {
+        fun of(e: Exit?) = if (e == null) TvServer("", "", "", null, gone = true)
+            else TvServer(e.cityName, serverNumber(e.host).orEmpty(), providerName(e.provider), e.ms.takeIf { _ -> e.ok == true })
+    }
+}
+
 /**
- * The television's home: the country as its flag, round and soft and larger
- * than the corner it is in, and everything there is to read and press to the
- * right of it. The ring round the flag is the connection: broken and turning
- * while it tries, whole once it is up.
+ * The television's home: the chosen country as the land it is, to the right
+ * and as large as the screen takes, with the server's town marked on it. Dark
+ * while there is no connection; the sun comes up over that town once there is
+ * one. Everything there is to read and press stands at the lower left.
+ *
+ * With no server chosen it is the viewer's own country, which is where sites
+ * see them until then.
  */
 @Composable
 fun TvHome(
-    s: HomeState, place: String, spot: HomeSpot, onSpot: (HomeSpot) -> Unit,
+    s: HomeState, server: TvServer?, spot: HomeSpot, onSpot: (HomeSpot) -> Unit,
     update: RelayCore.UpdateState?,
     onGo: () -> Unit, onPick: () -> Unit, onSettings: () -> Unit, onUpdate: () -> Unit,
 ) {
@@ -86,85 +90,124 @@ fun TvHome(
     // Only a server somebody chose is connected to: there is no picking for them here.
     val chosen = s.picked.startsWith("file:")
     val code = countryOfPick(s.picked).lowercase().takeIf { chosen && it.length == 2 } ?: ""
+    // Not in the list any more: there is nothing to connect to until another is chosen.
+    val gone = chosen && server?.gone == true && mode != Mode.BUSY && mode != Mode.ON
     val focus = remember { HomeSpot.entries.associateWith { FocusRequester() } }
     LaunchedEffect(Unit) {
-        val at = if (spot == HomeSpot.UPDATE && update == null) HomeSpot.GO else spot
+        val at = if ((spot == HomeSpot.UPDATE && update == null) || (spot == HomeSpot.PICK && !chosen)) HomeSpot.GO else spot
         try { focus.getValue(at).requestFocus() } catch (e: Exception) { }
     }
     fun Modifier.spot(at: HomeSpot) = focusRequester(focus.getValue(at)).onFocusChanged { if (it.isFocused) onSpot(at) }
 
+    val mine = code.ifEmpty { s.realIp?.country?.ifEmpty { null } ?: remember { clockCountry() } }
+    val land by rememberLand(mine)
+    val art = land?.art
+    val city = server?.city.orEmpty().takeIf { chosen }.orEmpty()
+
     Box(Modifier.fillMaxSize().background(Tone.bg)) {
-        FlagDisc(code, mode, Modifier.offset((-74).dp, (-8).dp).size(560.dp))
+        ModeLand(art, mode, Modifier.fillMaxSize(), city, ::homeFrame)
+        Box(Modifier.fillMaxSize().veil())
+        // Not before its land is there to stand on.
+        if (chosen && server != null && !server.gone && land?.of == mine) {
+            val shape = art?.shape
+            val town = remember(shape, city) { shape?.town(city) }
+            // Some of Firefox's say no more than the country, which is written large already.
+            val label = city.takeUnless { town == null && (it == countryName(code) || it == "USA") }.orEmpty()
+            Pin(if (shape == null || town == null) null else homeFrame(shape, town).at(town), label, when (mode) {
+                    Mode.ON -> s.seen?.ip ?: if (s.seenFailed) "could not check" else "checking"
+                    Mode.FAIL -> pinSaid(s.conn.failure.orEmpty())
+                    else -> server.ms?.let { "$it ms" }.orEmpty()
+                }, tintOf(mode), up = mode == Mode.ON)
+        }
 
         Row(Modifier.padding(start = TV_SIDE, top = TV_TOP), verticalAlignment = Alignment.CenterVertically) {
-            RelayMark(Modifier.size(30.dp))
-            Spacer(Modifier.width(11.dp))
-            Text("Relay", style = Type.strong.copy(fontSize = 20.sp, fontWeight = FontWeight.W700))
-        }
-        Row(Modifier.align(Alignment.TopEnd).padding(end = TV_SIDE - 12.dp, top = TV_TOP - 3.dp)) {
+            RelayMark(Modifier.size(24.dp))
+            Spacer(Modifier.width(9.dp))
+            Text("Relay", style = Type.strong.copy(fontSize = 16.sp))
             if (update != null) TvWord(updateSaid(update), { if (update.phase.isEmpty()) onUpdate() },
-                Modifier.spot(HomeSpot.UPDATE), Tone.mint)
-            TvWord("Settings", onSettings, Modifier.spot(HomeSpot.SETTINGS))
+                Modifier.padding(start = 14.dp).spot(HomeSpot.UPDATE), Tone.mint)
         }
 
-        Column(Modifier.padding(start = 478.dp, top = 122.dp, end = TV_SIDE).fillMaxWidth()) {
-            Text(status(s), style = Type.strong.copy(fontSize = 17.sp, color = when (mode) {
-                Mode.ON -> Tone.ok
-                Mode.BUSY -> Tone.work
-                Mode.FAIL -> Tone.fail
-                else -> Tone.textMuted
-            }, fontFeatureSettings = "tnum"), maxLines = 1)
+        Column(Modifier.align(Alignment.BottomStart).padding(start = TV_SIDE, bottom = 36.dp)) {
+            Text(statusOf(s.conn), style = Type.strong.copy(fontSize = 17.sp, lineHeight = 24.sp, color = tintOf(mode),
+                fontFeatureSettings = "tnum"), maxLines = 1)
             BasicText(if (chosen) countryName(code) else "Choose a server", maxLines = 1, softWrap = false,
-                style = Type.title.copy(fontSize = 64.sp, lineHeight = 70.sp, letterSpacing = (-2).sp),
-                autoSize = FitText(64.sp, floor = 26.dp))
-            Text(if (chosen) place else "Test them and take the one you want.",
-                style = TvType.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                style = TvType.display(72), autoSize = FitText(72.sp, floor = 30.dp),
+                // Its first letter's own margin, which shows at this size.
+                modifier = Modifier.widthIn(max = 490.dp).offset(x = (-3).dp))
+            Spacer(Modifier.height(6.dp))
+            Text(subOf(s, code, server, chosen), style = TvType.body.copy(lineHeight = 23.sp), maxLines = 5,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 440.dp))
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvButton(when {
                     mode == Mode.BUSY -> "Cancel"
                     mode == Mode.ON -> "Disconnect"
-                    !chosen -> "See the servers"
+                    !chosen || gone -> "See the servers"
                     mode == Mode.FAIL -> "Try again"
                     else -> "Connect"
-                }, if (!chosen && mode != Mode.BUSY && mode != Mode.ON) onPick else onGo,
-                    Modifier.width(192.dp).spot(HomeSpot.GO), strong = mode == Mode.OFF || mode == Mode.FAIL)
-                if (chosen) TvButton("Change server", onPick, Modifier.width(192.dp).spot(HomeSpot.PICK))
+                }, if (gone || (!chosen && mode != Mode.BUSY && mode != Mode.ON)) onPick else onGo,
+                    Modifier.widthIn(min = 118.dp).spot(HomeSpot.GO), strong = true, height = 48.dp)
+                if (chosen && !gone) TvButton("Change server", onPick, Modifier.spot(HomeSpot.PICK), height = 48.dp)
+                TvWord("Settings", onSettings, Modifier.align(Alignment.CenterVertically).spot(HomeSpot.SETTINGS), size = 17.sp)
             }
-            Spacer(Modifier.height(18.dp))
-            Under(s)
-        }
-
-        Column(Modifier.align(Alignment.BottomStart).padding(start = 478.dp, end = TV_SIDE, bottom = TV_TOP)) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Tone.wash.copy(alpha = 0.09f)))
-            Spacer(Modifier.height(12.dp))
-            Row {
-                val on = mode == Mode.ON
-                Address("Your address", s.realIp, when {
-                    s.realIp != null -> ""
-                    s.realIpAsked -> "could not check"
-                    else -> "checking"
-                }, Tone.text, Modifier.weight(1.15f))
-                Address("Seen as", s.seen.takeIf { on }, when {
-                    !on -> "not connected"
-                    s.seenFailed -> "could not check"
-                    else -> "checking"
-                }, Tone.mint, Modifier.weight(1f))
-            }
+            Spacer(Modifier.height(16.dp))
+            Foot(s)
         }
     }
 }
 
-private fun status(s: HomeState) = when (s.conn.mode) {
+/**
+ * The country this television's clock is set to: whose land to show until it
+ * is known, or on a line where nothing answers. Only a picture goes by it.
+ */
+private fun clockCountry(): String = try {
+    android.icu.util.TimeZone.getRegion(java.util.TimeZone.getDefault().id).takeIf { it.length == 2 }.orEmpty()
+} catch (e: Exception) {
+    ""
+}
+
+/** Under the country's name: why it failed, or where and through whom. */
+private fun subOf(s: HomeState, code: String, server: TvServer?, chosen: Boolean): String = when {
+    s.conn.mode == Mode.FAIL && s.hint.isNotEmpty() -> s.hint
+    // Said over what the connection says: a permission not given, no server there.
+    s.hintBad && s.hint.isNotEmpty() -> s.hint
+    !chosen -> "Test them and take the one you want."
+    server == null -> ""
+    server.gone -> "This server is not in the list any more"
+    s.conn.mode == Mode.ON && s.seen != null -> {
+        // Some are sold as one country and come out in another.
+        val there = Lands.name(s.seen.country) == Lands.name(code) && server.city.isNotEmpty()
+        listOf("Sites see you in " + if (there) server.city else countryName(s.seen.country), server.through)
+            .filter { it.isNotEmpty() }.joinToString(", ")
+    }
+    else -> server.whole
+}
+
+internal fun statusOf(conn: Conn) = when (conn.mode) {
     Mode.ON -> "Connected"
-    Mode.BUSY -> stageOf(s.conn.note)
+    Mode.BUSY -> stageOf(conn.note)
     Mode.FAIL -> "Could not connect"
     else -> "Not connected"
 }
 
-/** Under the buttons: why it failed and when to try again, or what is moving. */
+/** At the town, when it failed: which way, in two words, or nothing where that takes a sentence. */
+internal fun pinSaid(why: String) = when {
+    why.startsWith("credentials-refused") || why.startsWith("turned-away") -> "refused"
+    Regex("^all-refused: \\d+ (timed out|filtered|hung up|not listening)$").matches(why) -> "no answer"
+    else -> ""
+}
+
+internal fun tintOf(mode: Mode) = when (mode) {
+    Mode.ON -> Tone.ok
+    Mode.BUSY -> Tone.work
+    Mode.FAIL -> Tone.fail
+    else -> Tone.textMuted
+}
+
+/** Under the buttons: how long it has been up and what is moving; or who sites see, and when to try again. */
 @Composable
-private fun Under(s: HomeState) {
+private fun Foot(s: HomeState) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     val on = s.conn.mode == Mode.ON
     LaunchedEffect(s.retryAt, on) {
@@ -173,71 +216,21 @@ private fun Under(s: HomeState) {
             delay(1000)
         }
     }
-    if (on) {
-        val up = (now - s.conn.since).coerceAtLeast(0)
-        val clock = "%d:%02d:%02d".format(java.util.Locale.US, up / 3600, up / 60 % 60, up % 60)
-        Text(clock + if (s.traffic.live) "    ↓ ${rate(s.traffic.downRate)}    ↑ ${rate(s.traffic.upRate)}" else "",
-            style = TvType.mono, maxLines = 1)
-        if (s.way == Way.SERVER_EXIT) Text("By way of your relay server", style = TvType.note,
-            modifier = Modifier.padding(top = 4.dp))
-        return
-    }
-    if (s.retryAt > 0) Text(retrySaid(s.retryAt, now), style = TvType.name.copy(fontFeatureSettings = "tnum"),
-        modifier = Modifier.padding(bottom = 4.dp))
-    if (s.hint.isNotEmpty() && s.hintBad) Text(s.hint, style = TvType.note.copy(lineHeight = 21.sp),
-        maxLines = 5, overflow = TextOverflow.Ellipsis)
-}
-
-@Composable
-private fun Address(cap: String, at: Place?, none: String, tint: Color, modifier: Modifier) = Column(modifier) {
-    Text(cap, style = TvType.note.copy(fontSize = 14.sp, color = Tone.textOff))
-    Text(at?.ip ?: "—", style = TvType.mono.copy(color = if (at != null) tint else Tone.textOff), maxLines = 1,
-        overflow = TextOverflow.Ellipsis)
-    Text(at?.let { countryName(it.country) } ?: none, style = TvType.note.copy(fontSize = 14.sp), maxLines = 1,
-        overflow = TextOverflow.Ellipsis)
-}
-
-/** The country's flag as cloth, cut round and faded to nothing at its edge. */
-@Composable
-private fun FlagDisc(code: String, mode: Mode, modifier: Modifier) {
-    val tint by animateColorAsState(when (mode) {
-        Mode.ON -> Tone.ok
-        Mode.BUSY -> Tone.work
-        Mode.FAIL -> Tone.fail
-        else -> Tone.wash
-    }, tween(500), label = "tint")
-    val lit by animateFloatAsState(when (mode) {
-        Mode.ON -> 0.92f
-        Mode.BUSY -> 0.62f
-        Mode.FAIL -> 0.34f
-        else -> 0.5f
-    }, tween(900), label = "lit")
-    Box(modifier) {
-        // The state's own light, behind the cloth and past it.
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(Brush.radialGradient(0f to tint.copy(alpha = if (mode == Mode.OFF) 0.05f else 0.2f),
-                1f to Color.Transparent, radius = size.minDimension / 2))
-        }
-        AnimatedContent(code, Modifier.fillMaxSize().padding(34.dp), transitionSpec = {
-            fadeIn(tween(700)) togetherWith fadeOut(tween(700))
-        }, label = "flag") { c ->
-            if (c.isNotEmpty()) Cloth(c, Modifier.fillMaxSize().graphicsLayer { alpha = lit }, Fade.DISC)
-            // Nothing chosen: Relay's own mark, where the flag will be.
-            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                RelayMark(Modifier.size(210.dp).graphicsLayer { alpha = 0.09f })
+    val style = TvType.note.copy(fontSize = 15.sp, lineHeight = 20.sp, color = Tone.textOff, fontFeatureSettings = "tnum")
+    Box(Modifier.heightIn(min = 20.dp)) {
+        if (on) {
+            val up = (now - s.conn.since).coerceAtLeast(0)
+            val clock = "%d:%02d:%02d".format(java.util.Locale.US, up / 3600, up / 60 % 60, up % 60)
+            Text(clock + if (s.traffic.live) "   ↓ ${rate(s.traffic.downRate)}   ↑ ${rate(s.traffic.upRate)}" else "",
+                style = TvType.mono.copy(fontSize = 15.sp), maxLines = 1)
+        } else if (s.retryAt > 0) Text(retrySaid(s.retryAt, now), style = style.copy(color = Tone.text), maxLines = 1)
+        else Text(buildAnnotatedString {
+            val at = s.realIp
+            if (at == null) append(if (s.realIpAsked) "Could not check where sites see you" else "Checking where sites see you")
+            else {
+                append(if (at.country.isEmpty()) "Sites see you as " else "Sites see you in ${countryName(at.country)}, ")
+                withStyle(SpanStyle(fontFamily = Mono, fontWeight = FontWeight.Normal, color = Tone.textMuted)) { append(at.ip) }
             }
-        }
-        if (mode == Mode.BUSY) {
-            // Only while it tries: nothing on this screen moves without a reason to.
-            val turn = rememberInfiniteTransition(label = "turn").animateFloat(0f, 360f,
-                infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart), label = "turn")
-            Canvas(Modifier.fillMaxSize().padding(46.dp)) {
-                for (i in 0..2) drawArc(tint.copy(alpha = 0.75f), turn.value + i * 120f, 58f, false,
-                    style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-            }
-        } else Canvas(Modifier.fillMaxSize().padding(46.dp)) {
-            drawCircle(tint.copy(alpha = if (mode == Mode.OFF) 0.12f else 0.55f),
-                style = Stroke((if (mode == Mode.ON) 2.dp else 1.dp).toPx()))
-        }
+        }, style = style, maxLines = 1)
     }
 }

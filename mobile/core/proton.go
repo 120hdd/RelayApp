@@ -192,7 +192,8 @@ func protonCall(ctx context.Context, method, path string, body any,
 	if err != nil {
 		said := "Could not reach Proton - " + err.Error()
 		if LiveWay() == nil {
-			said += ". Connect Relay first (through any provider), then try again - the request will go through it."
+			said += ". Add a Firefox VPN account first, which signs in on a filtered line, or connect Relay. " +
+				"Then try again: the request will go through it."
 		}
 		return &ProtonError{Message: said}
 	}
@@ -715,7 +716,7 @@ func WriteProtonConfigs(ctx context.Context, dest string, fleet []ProtonServer,
 	}
 	if len(wanted) == 0 {
 		return out, &ProtonError{Message: "None of Proton's server names could be resolved from here. " +
-			"Connect Relay first, then try again."}
+			"Add a Firefox VPN account or connect Relay first, then try again."}
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return out, err

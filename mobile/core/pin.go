@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -325,10 +328,26 @@ func pinRun(o PinOptions, p PinProgress, stop chan struct{}) {
 	client := direct(20 * time.Second)
 	if o.Route == "proxy" {
 		if w := LiveWay(); w != nil {
-			client = through(w, 20*time.Second)
+			client = throughFew(w, 20*time.Second)
+			defer client.CloseIdleConnections()
 			via = "the tunnel"
 		}
 	}
+
+	// The list this project keeps knows most of these names already
+	// (fleet.go). A resolver is still asked first where one answers: it says
+	// where a server is now.
+	listed := CurrentFleet()
+	ask := PinSources
+	if via == "direct" {
+		client, via, ask = pinAsker(sources, o.Inbox)
+		if client != nil {
+			defer client.CloseIdleConnections()
+		}
+	}
+	// By a borrowed exit only what the list does not know, while the list is
+	// new enough to be right: every question is that account's to answer for.
+	sparing := via == viaBorrowed && time.Since(time.Unix(listed.At, 0)) < fleetTrusted
 	say(pinEvent{Phase: "route", Via: via})
 	say(pinEvent{Phase: "resolving", Total: len(sources), Route: o.Route})
 
@@ -410,21 +429,37 @@ func pinRun(o PinOptions, p PinProgress, stop chan struct{}) {
 			lookErr := failed[host]
 			lookupMu.Unlock()
 			if !asked && lookErr == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				// From every source until the name has as many addresses
 				// as were asked for (doh.go PinSources): Cloudflare alone
 				// gives a Surfshark name two, whatever the count says.
-				got, err := ResolveWide(ctx, client, PinSources, host, o.MaxIPs)
-				cancel()
-				lookupMu.Lock()
-				if err != nil {
-					failed[host] = err
-					lookErr = err
-				} else {
+				var err error
+				if len(ask) > 0 && !(sparing && len(listed.addresses(host)) > 0) {
+					var got []netip.Addr
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					got, err = ResolveWide(ctx, client, ask, host, o.MaxIPs)
+					cancel()
 					for _, a := range got {
 						addrs = append(addrs, a.String())
 					}
+				}
+				// And what the list says, unless a resolver has just said
+				// that the name is gone.
+				if err == nil || !isAnswer(err) {
+					for _, ip := range listed.addresses(host) {
+						if !slices.Contains(addrs, ip) {
+							addrs = append(addrs, ip)
+						}
+					}
+				}
+				lookupMu.Lock()
+				switch {
+				case len(addrs) > 0:
 					looked[host] = addrs
+				case err == nil:
+					err = errors.New("no resolver answers here, and it is not in the list this app carries")
+					fallthrough
+				default:
+					failed[host], lookErr = err, err
 				}
 				lookupMu.Unlock()
 			}
@@ -522,6 +557,67 @@ func pinRun(o PinOptions, p PinProgress, stop chan struct{}) {
 		Cancelled: stopped(),
 	})
 }
+
+// pinAsker is who the names are looked up with when nothing is connected: the
+// line, if a resolver answers on it, else an exit of an account that already
+// works, else nobody and only the list is left. ask is PinSources without the
+// resolvers that are dead that way. Settled once, on the first name: found out
+// per name, a dead resolver costs twenty seconds of each of them.
+func pinAsker(sources []string, inbox string) (client *http.Client, via string, ask []DohSource) {
+	name := "example.com"
+	for _, s := range sources {
+		b, err := os.ReadFile(filepath.Join(inbox, s))
+		if host, _, ok := firstRemote(string(b)); err == nil && ok && !dottedQuad.MatchString(host) {
+			name = host
+			break
+		}
+	}
+	working := func(c *http.Client, within time.Duration) (out []DohSource) {
+		ctx, cancel := context.WithTimeout(context.Background(), within)
+		defer cancel()
+		alive := map[string]bool{}
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for resolver := range Resolvers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := Resolve(ctx, c, resolver, name)
+				mu.Lock()
+				alive[resolver] = err == nil || errors.Is(err, ErrForged) || isAnswer(err)
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+		for _, s := range PinSources {
+			if alive[s.Resolver] {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	c := direct(20 * time.Second)
+	if ask = working(c, pinTry); len(ask) > 0 {
+		return c, "direct", ask
+	}
+	if w := HelperWay(context.Background()); w != nil {
+		c = throughFew(w, 20*time.Second)
+		if ask = working(c, 2*pinTry); len(ask) > 0 {
+			return c, viaBorrowed, ask
+		}
+	}
+	return nil, "the list this app carries", nil
+}
+
+// viaBorrowed is what a run that went by a borrowed exit (helper.go) says.
+const viaBorrowed = "an account that already works"
+
+// fleetTrusted is how old the list may be and still be taken at its word.
+const fleetTrusted = 14 * 24 * time.Hour
+
+// pinTry is how long a resolver has to answer one name on the line before it
+// is taken for dead there.
+const pinTry = 6 * time.Second
 
 // unpinned is every config in a folder that still names a host.
 func unpinned(folder string) []string {

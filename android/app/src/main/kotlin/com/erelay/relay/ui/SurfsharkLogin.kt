@@ -174,8 +174,7 @@ fun SurfsharkLoginWindow(
         fun lost(): String = if (lent) {
             "Surfshark's page did not load through Relay. Check the connection, then reopen the sign-in."
         } else {
-            "Surfshark's page did not load on this line. Connect Relay first (through any " +
-                "provider), then reopen the sign-in - the page will go through it."
+            "Surfshark's page did not load on this line. $FIREFOX_FIRST"
         }
 
         fun forgetPage() {

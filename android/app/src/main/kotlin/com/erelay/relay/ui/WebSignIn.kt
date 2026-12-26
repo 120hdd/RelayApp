@@ -33,6 +33,10 @@ import com.erelay.relay.ui.theme.Tone
 // Surfshark's, NordVPN's and Firefox's: how the page arrives, the bar and the
 // line over it. What each one watches for is its own file's.
 
+/** What to do on a line that does not reach a provider: what works there, and what that opens. */
+internal const val FIREFOX_FIRST = "Add a Firefox VPN account first: it signs in on a filtered line, and " +
+    "Relay then opens this page by way of it. Or connect Relay, then reopen the sign-in."
+
 /** How long a page that has started to draw is given to finish loading. */
 private const val PATIENCE_MS = 1200L
 

@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// Three ways to reach a provider's API from a line that is filtering it.
+// Four ways to reach a provider's API from a line that is filtering it.
 //
-// The desktop tries the same three, in the same order, and the order is the
-// point: through whatever is already carrying traffic, then straight at it,
-// then at an address found over DNS-over-HTTPS with the name still on the
-// handshake.
+// The order is the point: through whatever is already carrying traffic, then
+// straight at it, then through an exit of an account that already works
+// (helper.go), then at an address found over DNS-over-HTTPS with the name
+// still on the handshake. The desktop has the first, second and fourth.
 //
 // That last one is the opposite of what exit.go does, and deliberately.
 // exit.go goes to great trouble to prove a name without ever sending it,
@@ -44,6 +44,8 @@ type liveBox struct{ w Way }
 // SetLive says what is carrying traffic now. Called when a tunnel opens and
 // again with nil when it closes.
 func SetLive(w Way) {
+	// Up or down, what the line refused a moment ago is asked again.
+	lineDead.Clear()
 	if w == nil {
 		live.Store(nil)
 		return
@@ -89,16 +91,40 @@ func through(w Way, timeout time.Duration) *http.Client {
 	}
 }
 
+// throughFew is through for a run of small questions to the same few hosts:
+// their connections are kept and shared, a handful to each. Every one of them
+// is a sign-in to the exit, and hundreds in a minute is what gets an account
+// turned away.
+func throughFew(w Way, timeout time.Duration) *http.Client {
+	c := through(w, timeout)
+	tr := c.Transport.(*http.Transport)
+	tr.DisableKeepAlives = false
+	tr.MaxConnsPerHost = 3
+	tr.MaxIdleConnsPerHost = 3
+	tr.IdleConnTimeout = 30 * time.Second
+	return c
+}
+
 // direct is an ordinary client that ignores any system proxy.
-func direct(timeout time.Duration) *http.Client {
+func direct(timeout time.Duration) *http.Client { return directWithin(timeout, timeout) }
+
+// lineSetup is how long the line has to get as far as a handshake before the
+// next way is tried. A filter that drops rather than refuses would otherwise
+// use up the whole deadline, and leave nothing for the ways that work.
+const lineSetup = 7 * time.Second
+
+// directWithin is direct with its own limit on getting connected. The answer
+// may still take all of timeout.
+func directWithin(setup, timeout time.Duration) *http.Client {
+	setup = min(setup, timeout)
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy: nil,
 			DialContext: (&net.Dialer{
-				Timeout: timeout, Control: dialControl,
+				Timeout: setup, Control: dialControl,
 			}).DialContext,
-			TLSHandshakeTimeout: timeout,
+			TLSHandshakeTimeout: setup,
 			DisableKeepAlives:   true,
 		},
 	}
@@ -147,19 +173,32 @@ func viaAddress(host, address string, timeout time.Duration) *http.Client {
 func Routes(ctx context.Context, host string, timeout time.Duration) func() (Route, bool) {
 	var queue []Route
 	w := LiveWay()
-	if w != nil {
-		queue = append(queue, Route{How: "tunnel", Client: through(w, timeout)})
+	line := Route{How: "direct", Client: directWithin(lineSetup, timeout)}
+	switch {
+	case w != nil:
+		queue = append(queue, Route{How: "tunnel", Client: through(w, timeout)}, line)
+	// Not Firefox's pass: the helper asks for that one itself, and the two
+	// would wait for each other.
+	case host != fxGuardHost && helperMay():
+		borrow := Route{How: "helper", Client: through(borrowed{}, timeout)}
+		if queue = append(queue, line, borrow); lineDead.Is(host) {
+			queue = []Route{borrow, line}
+		}
+	default:
+		queue = append(queue, line)
 	}
-	queue = append(queue, Route{How: "direct", Client: direct(timeout)})
 	looked := false
 
 	return func() (Route, bool) {
 		if len(queue) == 0 && !looked {
 			looked = true
-			asker := direct(timeout)
+			asker := directWithin(lineSetup, timeout)
 			if w != nil {
 				asker = through(w, timeout)
 			}
+			// Two of its three addresses can be dead sockets as well.
+			ctx, cancel := context.WithTimeout(ctx, 2*lineSetup)
+			defer cancel()
 			if addrs, err := Resolve(ctx, asker, "cloudflare", host); err == nil {
 				for _, a := range addrs {
 					queue = append(queue, Route{
@@ -203,6 +242,7 @@ func fetchAll(
 ) (status int, answered http.Header, text []byte, err error) {
 
 	var last, viaTunnel error
+	lineFailed := false
 	next := Routes(ctx, host, timeout)
 	for {
 		route, ok := next()
@@ -223,11 +263,20 @@ func fetchAll(
 
 		status, answered, got, tryErr := try(route.Client, req, host)
 		if tryErr == nil {
+			if route.How == "helper" && lineFailed {
+				lineDead.Mark(host)
+			}
 			return status, answered, got, nil
 		}
+		if route.How == "helper" && errors.Is(tryErr, ErrNoHelper) {
+			continue // there was nobody to ask: what the line said stands
+		}
 		last = tryErr
-		if route.How == "tunnel" {
+		switch route.How {
+		case "tunnel":
 			viaTunnel = tryErr
+		case "direct":
+			lineFailed = true
 		}
 	}
 	// When something was carrying, what it said is the answer worth showing:

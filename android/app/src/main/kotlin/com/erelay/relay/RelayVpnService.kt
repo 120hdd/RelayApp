@@ -71,6 +71,14 @@ class RelayVpnService : VpnService() {
     private var tunFd: Int = -1
     @Volatile private var client: Client? = null
 
+    /**
+     * Which start or stop was the last one asked for. Buying a provider's pass
+     * can take most of a minute on a bad line, with no client yet for a stop
+     * to stop: without this, Cancel pressed meanwhile was followed by a
+     * connection all the same, and a second Connect by two.
+     */
+    private val asks = java.util.concurrent.atomic.AtomicInteger()
+
     // The watchdog over a tunnel that is up. See watch().
     private var watcher: Job? = null
     // Buys Mozilla's next pass while a tunnel is up: it lasts ten minutes.
@@ -272,6 +280,13 @@ class RelayVpnService : VpnService() {
             }
         }
 
+        /** Whether the last thing asked for was a connection, and nobody has ended it since. */
+        fun wanted(ctx: android.content.Context) =
+            ctx.getSharedPreferences("relay", MODE_PRIVATE).getBoolean("wanted", false)
+
+        private fun want(ctx: android.content.Context, on: Boolean) =
+            ctx.getSharedPreferences("relay", MODE_PRIVATE).edit().putBoolean("wanted", on).apply()
+
         /**
          * Say something on the service's behalf from somewhere that is not
          * the service - a refused permission, for instance, which the
@@ -291,6 +306,12 @@ class RelayVpnService : VpnService() {
         if (intent?.action == ACTION_SEEN) {
             // Only a better word for the notification: the tunnel is not
             // touched, which is why this is checked before anything else.
+            // Arriving after a stop it would keep the service from ending:
+            // the stop ends only what had come by then.
+            if (!wanted(this)) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
             if (exitAddress.isNotEmpty()) {
                 seenCountry = intent.getStringExtra(EXTRA_SEEN_COUNTRY).orEmpty()
                 notificationManager().notify(NOTIFICATION, notification(status))
@@ -298,26 +319,37 @@ class RelayVpnService : VpnService() {
             }
             return START_STICKY
         }
-        if (intent?.action == ACTION_BOOT) {
+        // As the TV starts or wakes, and the two starts Android makes itself:
+        // for "Always-on VPN", and to bring back a service it had closed for
+        // room. Neither of those says where to.
+        if (intent == null || intent.action == ACTION_BOOT || intent.action == SERVICE_INTERFACE) {
             startForeground(NOTIFICATION, notification("finding a network"))
+            if (intent == null && !wanted(this)) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
             if (boot?.isActive != true && exitAddress.isEmpty()) boot = scope.launch { connectAtBoot() }
             return START_NOT_STICKY
         }
         // Anything somebody asks for since is what counts.
-        if (!intent?.getStringExtra(EXTRA_COUNTRY).orEmpty().let { bootAsks && it.isNotEmpty() }) boot?.cancel()
+        if (!intent.getStringExtra(EXTRA_COUNTRY).orEmpty().let { bootAsks && it.isNotEmpty() }) boot?.cancel()
         bootAsks = false
-        if (intent?.action == ACTION_STOP) {
+        want(this, intent.action != ACTION_STOP)
+        val ask = asks.incrementAndGet()
+        if (intent.action == ACTION_STOP) {
             // Off the main thread: closing the stack closes every connection
             // it carries, and that froze the window for as long as it took -
             // which was the stutter on every Disconnect.
             scope.launch {
-                stopTunnel()
-                stopSelf()
+                // Not over a start that has come since: it does this itself.
+                if (ask == asks.get()) stopTunnel()
+                stopSelf(startId)
             }
             return START_NOT_STICKY
         }
 
         startForeground(NOTIFICATION, notification("finding an exit"))
+        ComebackReceiver.follow(this)
 
         // Whatever was carrying traffic a moment ago stops now.
         //
@@ -335,30 +367,30 @@ class RelayVpnService : VpnService() {
         // In the coroutine below rather than here, for the same reason as Stop:
         // this runs on the main thread and the window is drawing on it.
 
-        val user = intent?.getStringExtra(EXTRA_USER).orEmpty()
-        val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
-        val wsUser = intent?.getStringExtra(EXTRA_WS_USER).orEmpty()
-        val wsPassword = intent?.getStringExtra(EXTRA_WS_PASSWORD).orEmpty()
-        val nordUser = intent?.getStringExtra(EXTRA_NORD_USER).orEmpty()
-        val nordPassword = intent?.getStringExtra(EXTRA_NORD_PASSWORD).orEmpty()
-        val fxUser = intent?.getStringExtra(EXTRA_FX_USER).orEmpty()
-        val fxPassword = intent?.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
-        val pvUser = intent?.getStringExtra(EXTRA_PV_USER).orEmpty()
-        val pvPassword = intent?.getStringExtra(EXTRA_PV_PASSWORD).orEmpty()
-        val configDir = intent?.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
-        val country = intent?.getStringExtra(EXTRA_COUNTRY) ?: "auto"
-        val only = intent?.getStringExtra(EXTRA_ONLY).orEmpty()
-        val provider = intent?.getStringExtra(EXTRA_PROVIDER) ?: "surfshark"
-        val domain = intent?.getStringExtra(EXTRA_DOMAIN).orEmpty()
-        val tunnelPassword = intent?.getStringExtra(EXTRA_TUNNEL_PASSWORD).orEmpty()
-        val edges = intent?.getStringExtra(EXTRA_EDGES).orEmpty()
-        val pin = intent?.getStringExtra(EXTRA_PIN).orEmpty()
-        val apiPassword = intent?.getStringExtra(EXTRA_API_PASSWORD).orEmpty()
+        val user = intent.getStringExtra(EXTRA_USER).orEmpty()
+        val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
+        val wsUser = intent.getStringExtra(EXTRA_WS_USER).orEmpty()
+        val wsPassword = intent.getStringExtra(EXTRA_WS_PASSWORD).orEmpty()
+        val nordUser = intent.getStringExtra(EXTRA_NORD_USER).orEmpty()
+        val nordPassword = intent.getStringExtra(EXTRA_NORD_PASSWORD).orEmpty()
+        val fxUser = intent.getStringExtra(EXTRA_FX_USER).orEmpty()
+        val fxPassword = intent.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
+        val pvUser = intent.getStringExtra(EXTRA_PV_USER).orEmpty()
+        val pvPassword = intent.getStringExtra(EXTRA_PV_PASSWORD).orEmpty()
+        val configDir = intent.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
+        val country = intent.getStringExtra(EXTRA_COUNTRY) ?: "auto"
+        val only = intent.getStringExtra(EXTRA_ONLY).orEmpty()
+        val provider = intent.getStringExtra(EXTRA_PROVIDER) ?: "surfshark"
+        val domain = intent.getStringExtra(EXTRA_DOMAIN).orEmpty()
+        val tunnelPassword = intent.getStringExtra(EXTRA_TUNNEL_PASSWORD).orEmpty()
+        val edges = intent.getStringExtra(EXTRA_EDGES).orEmpty()
+        val pin = intent.getStringExtra(EXTRA_PIN).orEmpty()
+        val apiPassword = intent.getStringExtra(EXTRA_API_PASSWORD).orEmpty()
 
         scope.launch {
             stopTunnel()
             if (provider == "surfshark") {
-                connect(user, password, wsUser, wsPassword, nordUser, nordPassword,
+                connect(ask, user, password, wsUser, wsPassword, nordUser, nordPassword,
                     fxUser, fxPassword, pvUser, pvPassword, configDir, country, only)
             } else {
                 // Each exit is signed in to with its own provider's account,
@@ -897,7 +929,7 @@ class RelayVpnService : VpnService() {
     }
 
     private fun connect(
-        user: String, password: String, wsUser: String, wsPassword: String,
+        ask: Int, user: String, password: String, wsUser: String, wsPassword: String,
         nordUser: String, nordPassword: String,
         fxUser: String, fxPassword: String,
         pvUser: String, pvPassword: String,
@@ -951,6 +983,7 @@ class RelayVpnService : VpnService() {
                 else pvWhy = got.optString("error").ifEmpty { "Proton VPN did not answer." }
                 if (pvWhy.isNotEmpty()) Log.i(TAG, "no Proton login: $pvWhy")
             }
+            if (ask != asks.get()) return
             client = c
             live = c
 
@@ -981,6 +1014,7 @@ class RelayVpnService : VpnService() {
             total = c.count().toInt()
             say("racing ${c.count()} exits")
             val winner = race(c, pool)
+            if (ask != asks.get()) return
 
             say("opening the tunnel via ${winner.name}")
 
@@ -990,6 +1024,11 @@ class RelayVpnService : VpnService() {
             val pfd = builder.establish()
             if (pfd == null) {
                 fail("Android refused to open the interface")
+                return
+            }
+
+            if (ask != asks.get()) {
+                pfd.close()
                 return
             }
 
@@ -1020,7 +1059,8 @@ class RelayVpnService : VpnService() {
             keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty())
         } catch (e: Exception) {
             Log.e(TAG, "connect failed", e)
-            fail(e.message ?: e.toString())
+            // One that was stopped has not failed.
+            if (ask == asks.get()) fail(e.message ?: e.toString())
         }
     }
 
@@ -1328,6 +1368,8 @@ class RelayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // An end that was meant, whoever meant it. A killed process never gets here.
+        ComebackReceiver.leave(this)
         stopTunnel()
         scope.cancel()
         super.onDestroy()
@@ -1360,7 +1402,9 @@ class RelayVpnService : VpnService() {
                 return
             }
             bootAsks = true
-            if (!core.connect(core.picked.value).ok) {
+            // A TV goes to a server somebody chose, and to no other.
+            val chosen = !Device.tv || core.picked.value.startsWith("file:")
+            if (!chosen || !core.connect(core.picked.value).ok) {
                 bootAsks = false
                 stopTunnel()
                 stopSelf()
@@ -1376,6 +1420,7 @@ class RelayVpnService : VpnService() {
 
     /** Android tearing the VPN down from Settings, rather than the app. */
     override fun onRevoke() {
+        want(this, false)
         stopTunnel()
         stopSelf()
         super.onRevoke()

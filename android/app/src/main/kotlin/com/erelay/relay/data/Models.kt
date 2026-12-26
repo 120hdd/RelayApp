@@ -611,6 +611,27 @@ fun parseCountries(json: String): List<Country> = try {
     emptyList()
 }
 
+/**
+ * What to take when the chosen server's file is gone from [exits], its
+ * country's: the same server at its new address, or else the quickest of the
+ * same [provider]'s, in the same [city] before anywhere else.
+ */
+fun nextPick(exits: List<Exit>, provider: String, host: String, city: String): Exit? =
+    exits.filter { it.provider == provider }.minWithOrNull(compareBy(
+        { host.isEmpty() || it.host != host }, { it.city != city }, { it.ok != true }, { it.ms ?: Int.MAX_VALUE }))
+
+/** A starred country and the server the quick panel takes there. */
+data class Star(val country: String, val file: String)
+
+/**
+ * Which of a country's servers its star stands for: the one last used there
+ * ([used]: provider, host, city), or else the quickest that has answered a
+ * test. None of either is null, because a TV connects to nothing unproven.
+ */
+fun starPick(exits: List<Exit>, used: List<String>?): Exit? =
+    used?.takeIf { it.size == 3 }?.let { (provider, host, city) -> nextPick(exits, provider, host, city) }
+        ?: exits.filter { it.ok == true }.minByOrNull { it.ms ?: Int.MAX_VALUE }
+
 fun parseExits(json: String): List<Exit> = try {
     JSONObject(json).optJSONArray("exits").objects().map { e ->
         Exit(

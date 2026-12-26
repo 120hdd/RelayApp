@@ -141,7 +141,10 @@ func WriteSurfsharkConfigs(ctx context.Context, dest string, timeout time.Durati
 
 	servers, err := SurfsharkServers(ctx, timeout)
 	if err != nil {
-		return "", 0, 0, 0, 0, err
+		// Its API did not answer: the list this project keeps (fleet.go).
+		if servers = CurrentFleet().surfshark(); len(servers) == 0 {
+			return "", 0, 0, 0, 0, err
+		}
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return "", 0, 0, 0, 0, err

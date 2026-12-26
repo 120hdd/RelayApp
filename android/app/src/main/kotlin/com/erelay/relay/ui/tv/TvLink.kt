@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,15 +40,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.erelay.relay.Accounts
 import com.erelay.relay.Device
 import com.erelay.relay.data.RelayCore
+import com.erelay.relay.data.SS_BAD_2FA
 import com.erelay.relay.data.Said
+import com.erelay.relay.data.SurfsharkLogin
 import com.erelay.relay.link.LinkAddress
 import com.erelay.relay.link.LinkDirect
 import com.erelay.relay.link.LinkPayload
 import com.erelay.relay.link.LinkServer
 import com.erelay.relay.link.LinkWifi
 import com.erelay.relay.ui.RelayMark
+import com.erelay.relay.ui.brandMark
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
 import com.google.zxing.EncodeHintType
@@ -139,7 +144,7 @@ private fun closeSoon(own: LinkDirect) {
  * to go back to.
  */
 @Composable
-fun TvLink(core: RelayCore, onType: () -> Unit, onBack: (() -> Unit)?) {
+fun TvLink(core: RelayCore, onSurfshark: () -> Unit, onBack: (() -> Unit)?) {
     if (onBack != null) BackHandler(onBack = onBack)
     val s = rememberTvLink(core)
     val ctx = LocalContext.current
@@ -167,7 +172,7 @@ fun TvLink(core: RelayCore, onType: () -> Unit, onBack: (() -> Unit)?) {
         }
         Column(Modifier.padding(start = TV_SIDE, top = 118.dp).width(440.dp).fillMaxHeight()) {
             Text(if (done) "Linked" else "Bring your accounts from your phone",
-                style = Type.title.copy(fontSize = 42.sp, lineHeight = 46.sp, letterSpacing = (-1.2).sp))
+                style = TvType.display(43))
             Spacer(Modifier.height(16.dp))
             Text(when {
                 done -> "This TV now has ${s.said?.text}."
@@ -176,8 +181,8 @@ fun TvLink(core: RelayCore, onType: () -> Unit, onBack: (() -> Unit)?) {
                 s.direct && s.code.isEmpty() -> "Starting a Wi-Fi of its own…"
                 s.direct -> "In Relay on the phone, open Settings, then Link a TV, and scan this. The phone joins the " +
                     "TV for a moment. No shared Wi-Fi and no internet are needed."
-                else -> "Point its camera at the code. Relay on the phone opens and asks what to send. Both have to be " +
-                    "on the same Wi-Fi."
+                else -> "In Relay on the phone, open Settings, then Link a TV, and scan this. It asks what to send. Both " +
+                    "have to be on the same Wi-Fi. No Relay on the phone yet? Its camera opens a page that gets it."
             }, style = TvType.body.copy(color = if (s.said?.ok == false) Tone.fail else Tone.textMuted))
             s.wifi?.let {
                 Spacer(Modifier.height(12.dp))
@@ -197,7 +202,7 @@ fun TvLink(core: RelayCore, onType: () -> Unit, onBack: (() -> Unit)?) {
                     }, { when { stuck -> s.again(); s.direct -> s.again(direct = false); else -> direct() } },
                         Modifier.width(242.dp).focusRequester(first))
                     if (stuck && !s.direct) TvButton("No shared Wi-Fi", ::direct, Modifier.width(172.dp))
-                    else TvButton("Type it in", onType, Modifier.width(150.dp))
+                    else TvButton("Surfshark code", onSurfshark, Modifier.width(176.dp))
                 }
             }
         }
@@ -211,58 +216,106 @@ fun TvLink(core: RelayCore, onType: () -> Unit, onBack: (() -> Unit)?) {
     }
 }
 
-/** What can be entered with a remote: Surfshark's two service words, or a relay server's key. */
+/** What the Surfshark screen has to show, turn by turn. */
+private enum class Code { ASKING, SHOWN, OTP, FINISHING, STOPPED }
+
+/** Codes shown one after another before it stops and waits to be asked. */
+private const val CODES = 3
+
+/**
+ * Surfshark's own login code, for a television with no phone that has Relay:
+ * its page is opened by any phone, signed in to there, and says yes to the
+ * code. No password is typed here or seen.
+ */
 @Composable
-fun TvTyping(core: RelayCore, onDone: () -> Unit, onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
+fun TvSurfshark(core: RelayCore, onDone: () -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var server by remember { mutableStateOf(false) }
-    var user by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
-    var said by remember { mutableStateOf<Said?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var at by remember { mutableStateOf(Code.ASKING) }
+    // Not out of the middle of keeping an account.
+    BackHandler { if (at != Code.FINISHING) onBack() }
+    var login by remember { mutableStateOf<SurfsharkLogin?>(null) }
+    var said by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var otp by remember { mutableStateOf("") }
+    var turn by remember { mutableIntStateOf(0) }
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { try { first.requestFocus() } catch (e: Exception) { } }
-    Row(Modifier.fillMaxSize().background(Tone.bg).padding(start = TV_SIDE, end = TV_SIDE, top = 70.dp)) {
-        Column(Modifier.width(330.dp)) {
-            Text("Type it in", style = TvType.big)
-            Spacer(Modifier.height(18.dp))
-            TvRow("A Surfshark account", Modifier.focusRequester(first), lit = !server) { server = false; said = null }
-            TvRow("A relay server key", lit = server) { server = true; said = null }
-            TvSaid("Windscribe, NordVPN and Firefox VPN sign in on a page of their own, so they come from the phone. " +
-                "Proton VPN works on phones only: its sign-in cannot be shared with a TV.")
+    val field = remember { FocusRequester() }
+
+    suspend fun trade(code: String) {
+        at = Code.FINISHING
+        said = ""
+        val r = core.finishSurfshark(token, code)
+        if (r.ok) { core.markIntroSeen(); onDone(); return }
+        said = r.text
+        otp = ""
+        at = if (r.code == SS_BAD_2FA) Code.OTP else Code.STOPPED
+    }
+
+    // Keyed on the turn and on nothing it sets itself, or it would cancel the
+    // trade halfway.
+    LaunchedEffect(turn) {
+        at = Code.ASKING
+        said = ""
+        for (n in 1..CODES) {
+            val (r, got) = core.beginSurfshark()
+            if (!r.ok || got == null) {
+                said = "Surfshark did not answer on this line. Bring the account from Relay on your phone instead."
+                at = Code.STOPPED
+                return@LaunchedEffect
+            }
+            login = got
+            at = Code.SHOWN
+            while (android.os.SystemClock.elapsedRealtime() < got.expiresAt) {
+                delay(3000)
+                val now = core.checkSurfshark(got)
+                if (now.refused.isNotEmpty()) { said = now.refused; at = Code.STOPPED; return@LaunchedEffect }
+                if (now.waiting || now.token.isEmpty()) continue
+                token = now.token
+                if (now.otp) at = Code.OTP else trade("")
+                return@LaunchedEffect
+            }
         }
-        Spacer(Modifier.width(56.dp))
-        Column(Modifier.weight(1f)) {
-            Text(if (server) "The key your server printed when it was set up. It starts with relay://"
-                else "The service username and password from Surfshark's manual setup page, not the email you log in with.",
-                style = TvType.body)
-            Spacer(Modifier.height(18.dp))
-            if (server) TvField(key, { key = it }, "relay://…", mono = true)
-            else {
-                TvField(user, { user = it }, "Service username", mono = true, last = false)
-                Spacer(Modifier.height(12.dp))
-                TvField(pass, { pass = it }, "Service password", secret = true, mono = true)
+        said = "Nobody said yes to the code. Show a new one when the phone is in your hand."
+        at = Code.STOPPED
+    }
+    LaunchedEffect(at == Code.OTP) { try { (if (at == Code.OTP) field else first).requestFocus() } catch (e: Exception) { } }
+
+    Box(Modifier.fillMaxSize().background(Tone.bg)) {
+        Column(Modifier.padding(start = TV_SIDE, top = 92.dp).width(450.dp).fillMaxHeight()) {
+            Icon(brandMark(Accounts.SURFSHARK), null, Modifier.size(34.dp), tint = Tone.surfshark)
+            Spacer(Modifier.height(16.dp))
+            Text(if (at == Code.OTP) "One more code" else "Sign in to Surfshark", style = TvType.big)
+            Spacer(Modifier.height(12.dp))
+            Text(when (at) {
+                Code.ASKING -> "Asking Surfshark for a code…"
+                Code.SHOWN -> "Scan this with any phone. Sign in to Surfshark on the page it opens, check that it shows " +
+                    "the code below, and approve it. The TV goes on by itself."
+                Code.OTP -> "Surfshark wants the one from your authenticator app."
+                Code.FINISHING -> "Finishing the sign-in…"
+                Code.STOPPED -> said
+            }, style = TvType.body.copy(color = if (at == Code.STOPPED) Tone.fail else Tone.textMuted))
+            if (at == Code.SHOWN) Text(login?.code.orEmpty(), modifier = Modifier.padding(top = 18.dp),
+                style = TvType.mono.copy(fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = 3.sp, color = Tone.text))
+            if (at == Code.OTP) {
+                Spacer(Modifier.height(16.dp))
+                TvField(otp, { otp = it.filter(Char::isDigit).take(8) }, "Two-factor code", Modifier.focusRequester(field),
+                    mono = true, digits = true) { if (otp.isNotEmpty()) scope.launch { trade(otp) } }
+                TvSaid(said, bad = true)
             }
-            TvButtons(Modifier.padding(top = 12.dp)) {
-                TvButton(if (busy) "Saving…" else "Save", {
-                    if (!busy) {
-                        busy = true
-                        scope.launch {
-                            val got = if (server) core.importKey(key.trim()) else core.addSurfshark("", user, pass)
-                            said = got
-                            busy = false
-                            if (got.ok) {
-                                if (!server) { core.markIntroSeen(); core.accountAdded(com.erelay.relay.Accounts.SURFSHARK) }
-                                onDone()
-                            }
-                        }
+            TvButtons(Modifier.padding(top = 18.dp)) {
+                // Always the same first button, so the remote never loses its place.
+                TvButton(when (at) { Code.OTP -> "Continue"; Code.STOPPED -> "Show a new code"; else -> "Back" }, {
+                    when (at) {
+                        Code.OTP -> if (otp.isNotEmpty()) scope.launch { trade(otp) }
+                        Code.STOPPED -> turn++
+                        else -> onBack()
                     }
-                }, Modifier.width(150.dp), strong = true,
-                    enabled = if (server) key.isNotBlank() else user.isNotBlank() && pass.isNotEmpty())
+                }, Modifier.width(206.dp).focusRequester(first), strong = at == Code.OTP || at == Code.STOPPED,
+                    enabled = at != Code.FINISHING && (at != Code.OTP || otp.isNotEmpty()))
             }
-            said?.let { TvSaid(it.text, bad = !it.ok) }
+        }
+        if (at == Code.SHOWN) login?.let {
+            Box(Modifier.align(Alignment.CenterEnd).padding(end = TV_SIDE)) { QrCode(it.url, 330.dp) }
         }
     }
 }

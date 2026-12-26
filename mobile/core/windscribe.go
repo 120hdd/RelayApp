@@ -733,7 +733,10 @@ func WriteWindscribeConfigs(
 
 	servers, err := WindscribeServers(ctx, timeout, !freeOnly)
 	if err != nil {
-		return "", 0, 0, 0, 0, err
+		// It did not answer: the list this project keeps (fleet.go).
+		if servers = CurrentFleet().windscribe(!freeOnly); len(servers) == 0 {
+			return "", 0, 0, 0, 0, err
+		}
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return "", 0, 0, 0, 0, err

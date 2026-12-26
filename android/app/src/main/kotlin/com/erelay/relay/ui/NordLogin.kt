@@ -193,9 +193,7 @@ fun NordLoginWindow(
                                         "NordVPN's page did not load through Relay. " +
                                             "Check the connection, then reopen the sign-in."
                                     } else {
-                                        "NordVPN's page did not load on this line. Connect " +
-                                            "Relay first (through any provider), then reopen " +
-                                            "the sign-in - the page will go through it."
+                                        "NordVPN's page did not load on this line. $FIREFOX_FIRST"
                                     }
                                 }
                                 override fun onPageFinished(view: WebView?, u: String?) {

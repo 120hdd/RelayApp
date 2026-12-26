@@ -33,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.erelay.relay.HomeRow
 import com.erelay.relay.data.Mode
 import com.erelay.relay.data.PinRun
 import com.erelay.relay.data.RelayCore
@@ -40,16 +41,17 @@ import com.erelay.relay.data.Setup
 import com.erelay.relay.data.Way
 import com.erelay.relay.ui.HomeState
 import com.erelay.relay.ui.LocalFeel
-import com.erelay.relay.ui.countryOfPick
 import com.erelay.relay.ui.hintOf
 import com.erelay.relay.ui.providerName
 import com.erelay.relay.ui.rememberConnector
-import com.erelay.relay.ui.serverNumber
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.turnedAwayUntil
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-private enum class At { HOME, PICKER, SETTINGS, LINK, TYPE }
+private enum class At { HOME, PICKER, SETTINGS, LINK, SURFSHARK }
 
 /** The television's window: which screen is up, and what the core says for it. */
 @Composable
@@ -82,7 +84,7 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
     var at by rememberSaveable { mutableStateOf(At.HOME) }
     var spot by rememberSaveable { mutableStateOf(HomeSpot.GO) }
     var page by rememberSaveable { mutableStateOf(TvPage.ACCOUNTS) }
-    LaunchedEffect(homeAsks) { if (homeAsks > 0) at = At.HOME }
+    LaunchedEffect(homeAsks) { if (homeAsks > 0) { at = At.HOME; spot = HomeSpot.GO } }
 
     // Arrows from the first press, on a box that thinks it was touched.
     val input = LocalInputModeManager.current
@@ -108,17 +110,21 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
 
     val hasAccount = accounts.any { it.signedIn } || onFile
     val usable = hasAccount && serverCount > 0
+    // Removing the account does not end its connection, and Disconnect is on Home.
+    val up = conn.mode == Mode.ON || conn.mode == Mode.BUSY
     LaunchedEffect(loaded, hasAccount, serverCount) {
         if (loaded && hasAccount && serverCount == 0 && !setup.running && setup.step != "failed") core.prepareServers()
     }
 
-    // Where the chosen server is, said the way the list says it.
-    val place by androidx.compose.runtime.produceState("", picked, countries) {
-        val file = picked.removePrefix("file:")
-        value = if (file == picked) "" else core.exitsIn(countryOfPick(picked).lowercase())
-            .firstOrNull { it.file == file }?.let { e ->
-                listOfNotNull(listOfNotNull(e.cityName.ifEmpty { null }, serverNumber(e.host)).joinToString(" ").ifEmpty { null },
-                    providerName(e.provider)).joinToString(" · ") } ?: "This server is not in the list any more"
+    // A server chosen or tested can be the first there is to go to in a starred country.
+    LaunchedEffect(favourites, usable, picked, reach.running) {
+        delay(600)
+        if (usable) core.stars().let { withContext(Dispatchers.IO) { HomeRow.sync(context, it.map { s -> s.country }) } }
+    }
+
+    // The chosen server itself, for its town and whose it is.
+    val server by androidx.compose.runtime.produceState<TvServer?>(null, picked, countries) {
+        value = if (picked.startsWith("file:")) TvServer.of(core.chosen(picked)) else null
     }
     val names = remember(countries) { countries.associate { it.code to it.name } }
     val (hint, bad) = connector.said ?: hintOf(conn, way, seen, seenFailed, loaded, serverCount, countries.size,
@@ -126,16 +132,16 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
     LaunchedEffect(hint, bad) { core.note(hint, bad) }
 
     CompositionLocalProvider(LocalFeel provides feel.copy(haptics = false)) {
-        Box(Modifier.fillMaxSize().background(Tone.bg)) {
+        Box(Modifier.fillMaxSize().background(Tone.bg).followRemote()) {
             when {
-                at == At.TYPE -> TvTyping(core, onDone = { at = if (usable) At.SETTINGS else At.HOME },
+                at == At.SURFSHARK -> TvSurfshark(core, onDone = { at = if (usable) At.SETTINGS else At.HOME },
                     onBack = { at = if (usable) At.SETTINGS else At.HOME })
-                at == At.LINK -> TvLink(core, onType = { at = At.TYPE }, onBack = { at = At.SETTINGS })
-                at == At.SETTINGS -> TvSettings(core, page, onLink = { at = At.LINK }, onType = { at = At.TYPE },
+                at == At.LINK -> TvLink(core, onSurfshark = { at = At.SURFSHARK }, onBack = { at = At.SETTINGS })
+                at == At.SETTINGS -> TvSettings(core, page, onLink = { at = At.LINK }, onSurfshark = { at = At.SURFSHARK },
                     onPage = { page = it }, onClose = { at = At.HOME })
                 !loaded -> Unit
-                !hasAccount -> TvLink(core, onType = { at = At.TYPE }, onBack = null)
-                !usable -> TvSetup(setup, pinRun, onRetry = { scope.launch { core.prepareServers() } },
+                !hasAccount && !up -> TvLink(core, onSurfshark = { at = At.SURFSHARK }, onBack = null)
+                !usable && !up -> TvSetup(setup, pinRun, onRetry = { scope.launch { core.prepareServers() } },
                     onDirect = { scope.launch { core.prepareServers(only = setup.provider.ifEmpty { null },
                         route = "direct", fetch = false) } },
                     onSettings = { at = At.SETTINGS })
@@ -149,7 +155,7 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
                         core.remember("file:${e.file}")
                         spot = HomeSpot.GO
                         at = At.HOME
-                        if (conn.mode != Mode.BUSY) connector.connect("file:${e.file}")
+                        connector.connect("file:${e.file}")
                     })) { at = At.HOME }
                 else -> TvHome(HomeState(conn = conn, realIp = realIp, realIpAsked = realIpAsked, seen = seen,
                     seenFailed = seenFailed, traffic = traffic, way = way, tunnelReady = tunnel.ready, picked = picked,
@@ -157,7 +163,7 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
                     hasCredentials = hasAccount, deadCount = 0, hint = hint, hintBad = bad,
                     retryAt = if (connector.said == null && conn.mode == Mode.FAIL)
                         turnedAwayUntil(conn.failure.orEmpty()) else 0),
-                    place, spot, { spot = it }, update,
+                    server, spot, { spot = it }, update,
                     onGo = { if (conn.mode == Mode.BUSY || conn.mode == Mode.ON) core.disconnect() else connector.connect(picked) },
                     onPick = { at = At.PICKER }, onSettings = { at = At.SETTINGS }, onUpdate = { core.installUpdate() })
             }

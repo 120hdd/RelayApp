@@ -2,6 +2,7 @@ package com.erelay.relay
 
 import android.content.Context
 import org.json.JSONObject
+import relay.HelperLogins
 import relay.Relay
 
 /**
@@ -21,6 +22,26 @@ object Providers {
 
     // Firefox Accounts will not take Go's HTTPS; the core asks the phone's.
     init { Relay.setFirefoxHTTPS(PlatformHttps) }
+
+    /**
+     * Which accounts may carry the app's own questions while nothing is
+     * connected (core/helper.go): the ones that are switched on, and never
+     * Proton's, whose login is one of the things asked for this way.
+     */
+    fun lendAccounts(ctx: Context, on: (String) -> Boolean) = Relay.setHelper(object : HelperLogins {
+        override fun logins(): String {
+            val out = JSONObject()
+            for (p in listOf(Accounts.FIREFOX, Accounts.SURFSHARK, Accounts.WINDSCRIBE, Accounts.NORDVPN)) try {
+                if (!on(p) || Accounts.active(ctx, p) == null) continue
+                if (p == Accounts.FIREFOX && !firefoxPass(ctx).optBoolean("ok")) continue
+                val (user, password) = Accounts.credentials(ctx, p) ?: continue
+                out.put(p, JSONObject().put("user", user).put("password", password))
+            } catch (e: Exception) {
+                android.util.Log.w(RelayVpnService.TAG, "$p cannot be borrowed from: ${e.message}")
+            }
+            return out.toString()
+        }
+    })
 
     /** Long enough for a fetch that may go around a filter twice. */
     private const val PATIENCE = 45000L
@@ -289,8 +310,18 @@ object Providers {
      * core so every Firefox exit - the one a tunnel is already carrying
      * through included - sends the newest. Blocks: call off the main thread.
      */
-    @Synchronized
-    fun firefoxPass(ctx: Context, force: Boolean = false): JSONObject {
+    fun firefoxPass(ctx: Context, force: Boolean = false): JSONObject = synchronized(firefoxTurn) {
+        firefoxPassNow(ctx, force)
+    }
+
+    /**
+     * Firefox's turn is its own, not this object's lock: a question to Proton
+     * holds that one, and may be waiting for a Firefox pass to go out by
+     * (core/helper.go).
+     */
+    private val firefoxTurn = Any()
+
+    private fun firefoxPassNow(ctx: Context, force: Boolean): JSONObject {
         val account = Accounts.active(ctx, Accounts.FIREFOX)
             ?: return JSONObject().put("ok", false)
                 .put("error", "No Firefox VPN account is signed in.")
@@ -364,9 +395,7 @@ object Providers {
         val name = got.optString("name")
         // The same account again: the session it had is replaced, and would
         // otherwise stay open at Proton.
-        val before = Accounts.listing(ctx).let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
-            .firstOrNull { it.optString("provider") == Accounts.PROTON && it.optString("username").equals(name, true) }
-            ?.let { Secrets.get(ctx, "session:" + it.optString("id")) }
+        val before = Accounts.sessionOf(ctx, Accounts.PROTON, name)
         val id = Accounts.put(ctx, Accounts.PROTON, label.ifEmpty { name }, name, session = session,
             plan = got.optJSONObject("plan")).optString("id")
         if (Secrets.get(ctx, "session:$id") != session) {
