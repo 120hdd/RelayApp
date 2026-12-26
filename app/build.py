@@ -620,6 +620,7 @@ def main():
         '--hidden-import', 'windscribe',
         '--hidden-import', 'nordvpn',
         '--hidden-import', 'nordwindow',
+        '--hidden-import', 'surfsharkwindow',
         '--hidden-import', 'firefox',
         '--hidden-import', 'firefoxwindow',
         '--hidden-import', 'linepage',

@@ -446,7 +446,14 @@ def install_api(Api, accounts):
         time.sleep(0.8)
         return self._fx_finish('0' * 64, 'demo-firefox@example.test', label)
 
+    def surfsharkSignIn(self, label=''):
+        # The same: Surfshark's page has nothing to show in the demo.
+        time.sleep(0.8)
+        return self.accountAdd('surfshark', label or 'demo@example.test',
+                               'demo-surfshark', 'demo')
+
     Api.firefoxSignIn = firefoxSignIn
+    Api.surfsharkSignIn = surfsharkSignIn
     Api.fixLanShareFirewall = fixLanShareFirewall
     Api.demoAccounts = demoAccounts
 

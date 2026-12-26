@@ -35,7 +35,7 @@ In the apps all of this is automatic. You sign in and press Connect.
 
 Any one of these is enough.
 
-- **Surfshark:** do **not** use your email and password. On Surfshark's website, open Manual setup. You will find a long, random-looking username and password called Service credentials. Use those.
+- **Surfshark:** a window opens with Surfshark's own page. Sign in there and it closes by itself. If the page will not open, press **Paste the service login instead** (on Android, **Type the service login instead**) and use the Service credentials from Manual setup on Surfshark's website, not your email and password.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
 
@@ -102,7 +102,7 @@ Something not working? **Settings → About → Report a problem** writes a repo
 ### If it does not connect
 
 - Try another country.
-- With Surfshark, make sure you used the Service credentials and not your email.
+- With Surfshark, if you pasted the login, make sure it was the Service credentials and not your email.
 - If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), enter its port under **Settings → Proxy & sharing → Your own proxy**.
 
 ### If your whole internet is stuck off

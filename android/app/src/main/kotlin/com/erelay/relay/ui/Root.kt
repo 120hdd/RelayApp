@@ -180,6 +180,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     var relaySheet by rememberSaveable { mutableStateOf(false) }
     // NordVPN's sign-in window: opened from Add account, over everything else.
     var nordSheet by rememberSaveable { mutableStateOf(false) }
+    var surfsharkSheet by rememberSaveable { mutableStateOf(false) }
     // Firefox VPN's, the same way.
     var firefoxSheet by rememberSaveable { mutableStateOf(false) }
     val gate = when {
@@ -356,6 +357,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             restartWindscribe = { core.restartWindscribe() },
             cancelWindscribe = { core.cancelWindscribe() },
             finishWindscribe = { token, solution, xs, ys, code -> core.finishWindscribe(token, solution, xs, ys, code) },
+            onSurfsharkLogin = { over2 = Over2.NONE; surfsharkSheet = true },
             onNordLogin = { over2 = Over2.NONE; nordSheet = true },
             onFirefoxLogin = { over2 = Over2.NONE; firefoxSheet = true },
             counts = accounts.groupingBy { it.provider }.eachCount(),
@@ -372,9 +374,24 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         // Under the sign-in windows: an account can be added on the way.
         LinkTvSheet(linkTo, core, accounts, relayHost = if (tunnel.ready) tunnel.domain else "",
             onAdd = { addFor = ""; over2 = Over2.ADD_ACCOUNT },
-            covered = over2 != Over2.NONE || nordSheet || firefoxSheet,
+            covered = over2 != Over2.NONE || nordSheet || firefoxSheet || surfsharkSheet,
             onClose = { onLink(null) })
         ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
+
+        SurfsharkLoginWindow(
+            open = surfsharkSheet,
+            begin = { core.beginSurfshark() },
+            lend = { core.lendPageProxy() },
+            giveBack = { core.returnPageProxy() },
+            check = { core.checkSurfshark(it) },
+            finish = { token, code -> core.finishSurfshark(token, code) },
+            onClose = { surfsharkSheet = false },
+            onDone = { msg ->
+                surfsharkSheet = false
+                notice = msg
+                prefsStart = "accounts"
+                over = Over.PREFS
+            })
 
         FirefoxLoginWindow(
             open = firefoxSheet,
@@ -539,9 +556,9 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
             "So this is the account rather than the servers. " +
             if ("Windscribe" in why && "Surfshark" !in why)
                 "Sign in to it again under Settings → Accounts, or add another account."
-            else "Check the service username and password on the provider's manual-setup page " +
-                "— they are not the email you log in with, and they change when you reset them " +
-                "there. Another account added under Settings → Accounts is tried next."
+            else "Sign in to it again under Settings → Accounts. A service login that was typed " +
+                "in stops working when it is reset on the provider's manual-setup page. " +
+                "Another account added there is tried next."
     // Turned away here while the provider's other exits took the account:
     // the account is fine, this place is not having it.
     why.startsWith("place-refused") ->

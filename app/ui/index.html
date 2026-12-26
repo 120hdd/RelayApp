@@ -731,12 +731,11 @@
         <div class="accthero__bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       </div>
       <p class="pane__why">Every account this app can use, one card per provider,
-        and which providers the exit list is drawn from. Surfshark takes the
-        <b>service</b> username and password from its manual-setup page — not the
-        email you log in with. Windscribe cannot: it issues a different credential
-        per client, so it has to be signed in to, and that means a puzzle.
-        NordVPN is signed in to on its own page, in a window of its own, and
-        hands back its service credential.</p>
+        and which providers the exit list is drawn from. Surfshark
+        and NordVPN are signed in to on their own pages, in a window of their own,
+        and hand back a service credential. Surfshark's can also be pasted from its
+        manual-setup page. Windscribe issues a different credential per client, so
+        it is signed in to here, and that means a puzzle.</p>
 
       <div class="pane__body">
         <p class="note" id="acctSaid"></p>
@@ -1069,7 +1068,7 @@
       <button class="srow srow--go" type="button" data-pick="surfshark">
         <span class="prov__badge prov__badge--ss"><svg class="prov__mark" aria-hidden="true"><use href="#i-ss"/></svg></span>
         <svg class="prov__ghost" aria-hidden="true"><use href="#i-ss"/></svg>
-        <span class="srow__copy"><b>Surfshark</b><small>service login from the manual-setup page</small></span>
+        <span class="srow__copy"><b>Surfshark</b><small>your login, on Surfshark's own page</small></span>
         <span class="pill" id="addProvSurfshark">none</span>
         <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
       </button>
@@ -2284,8 +2283,8 @@
     </span>
     <span class="addacct__copy">
       <b class="addacct__name" id="acctHeroName">Connect Surfshark</b>
-      <span class="addacct__say" id="acctNewSay">The service login from Surfshark's
-        manual-setup page, not your email.</span>
+      <span class="addacct__say" id="acctNewSay">Sign in on Surfshark's own
+        page, in a window that opens next.</span>
     </span>
   </div>
 
@@ -2329,6 +2328,8 @@
   </p>
 
   <button class="btn addacct__go" id="acctSave" type="button">Save account</button>
+  <!-- Surfshark only: between its own page and pasting the service login. -->
+  <button class="addacct__cancel" id="acctOther" type="button" hidden></button>
   <button class="addacct__cancel" id="acctCancel" type="button">Cancel</button>
   <p class="note" id="acctNewSaid"></p>
   </div>

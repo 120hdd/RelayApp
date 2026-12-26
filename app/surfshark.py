@@ -25,10 +25,38 @@ written the folder was missing Ghana - and it is one request.
 Why this file rather than a line in windscribe.py
 -------------------------------------------------
 The two providers have nothing in common except the shape of the answer.
-Windscribe needs a login, a captcha and a per-client credential; Surfshark
-needs nothing at all - the cluster list is public and unauthenticated, which
-is why this file is a third of the size and has no notion of an account in
-it.
+Windscribe needs a login, a captcha and a per-client credential; Surfshark's
+cluster list is public and unauthenticated, and getting it needs no account.
+
+The account, when somebody signs in rather than pasting one
+-----------------------------------------------------------
+What the exits take is the *service* credential, a long random username and
+password on Surfshark's manual-setup page. It can still be pasted. Signing in
+gets the same one, by the "log in with a code" that Surfshark's own apps and
+extension offer (read out of the Chrome extension, 5.7.0):
+
+  1. POST /v1/account/authorization/create answers {code, hash, expiresAfter}.
+  2. surfshark.com/login-code?login-code=<code> is opened in a window. The
+     person signs in on Surfshark's own page and approves the code there.
+  3. POST /v1/auth/remote {hash} is 404 until they have, then answers a token
+     - or 423 with one that needs POST /v1/auth/activate {otp} first.
+  4. GET /v1/account/users/me with the token carries `serviceCredentials`.
+
+In Relay's own window nobody has to approve anything: signed in, the page is
+asked for a link hash and step 3 takes that instead - surfsharkwindow.py.
+
+An email and password cannot be sent from here. POST /v1/auth/login, which the
+extension uses, is a Cloudflare 403 for anything that is not a browser
+(2026-12-26, from Python, Go and curl), and the web form wants a "verify you
+are human" that only works on Surfshark's own address.
+
+Measured end to end on 2026-12-26, with an account that has two-factor on: 1
+answers 200 with a six-character code good for 300 seconds, 3 answers 404
+until it is approved and then 200 (the two-factor code was taken by the page,
+so the 423 has not been seen), and an exit took the credential from 4. The
+API is content with a client that says what it is, so this one does. The
+token is signed out as soon as the credential is in hand: that is what
+connects, and nothing here needs the account again.
 
 What it will not do
 -------------------
@@ -47,6 +75,8 @@ import re
 import socket
 import ssl
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 import paths
@@ -87,6 +117,10 @@ IS_IPV4 = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}$')
 
 class ApiError(RuntimeError):
     """Something between here and Surfshark said no."""
+
+
+class Refused(ApiError):
+    """Surfshark itself said no, and would say it again."""
 
 
 # A way out that ignores whatever proxy this machine is set to. Built once:
@@ -231,6 +265,136 @@ def _get_json(host, path, timeout):
                 pass
 
     raise ApiError(f'Could not reach {host} - ' + '; '.join(trouble[:2]))
+
+
+# -- signing in ------------------------------------------------------------
+
+LOGIN_UA = 'Relay'
+LOGIN_PAGE = 'https://surfshark.com/login-code?login-code='
+
+# How long between two looks at whether the code has been approved.
+POLL_EVERY = 3.0
+
+
+def _ask(method, path, body=None, token=None, timeout=15):
+    """One account request: (status, answer). Any HTTP status is an answer,
+    because here a 404 and a 423 mean something; only a way out that got no
+    answer at all moves on to the next."""
+    headers = {'Accept': 'application/json', 'User-Agent': LOGIN_UA}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers['Content-Type'] = 'application/json'
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+
+    trouble = []
+    for label, opener in _routes():
+        request = urllib.request.Request(f'https://{CLUSTERS_HOST}{path}',
+                                         data=data, headers=headers,
+                                         method=method)
+        try:
+            with opener(request, timeout=timeout) as response:
+                status, raw = response.status, response.read()
+        except urllib.error.HTTPError as e:
+            try:
+                status, raw = e.code, e.read()
+            except OSError:
+                status, raw = e.code, b''
+        except (OSError, http.client.HTTPException) as e:
+            trouble.append(f'{label}: {e}')
+            continue
+        try:
+            got = json.loads(raw.decode('utf-8', 'replace')) if raw else {}
+        except ValueError:
+            got = {}
+        return status, got if isinstance(got, dict) else {}
+
+    said = 'Could not reach Surfshark - ' + '; '.join(trouble[:2])
+    if not any(t.startswith('through Relay') for t in trouble):
+        said += ('. Connect Relay first (through any provider), then try '
+                 'again - the request will go through it.')
+    raise ApiError(said)
+
+
+def _refusal(status, got, doing):
+    if status == 429:
+        return ('Surfshark says there were too many tries. Wait a few '
+                'minutes, then sign in again.')
+    message = str(got.get('message') or '')
+    return f'Surfshark answered {status} {doing}' + (
+        f': {message}' if message else '.')
+
+
+def begin_login():
+    """Step 1: {'url', 'code', 'hash', 'expires'}. The hash is what collects
+    the sign-in, so it stays on this side; the page gets only the code."""
+    status, got = _ask('POST', '/v1/account/authorization/create', {})
+    code, collect = got.get('code'), got.get('hash')
+    if status not in (200, 201) or not code or not collect:
+        raise ApiError(_refusal(status, got, 'when asked for a login code'))
+    try:
+        lasts = float(got.get('expiresAfter') or 300)
+    except (TypeError, ValueError):
+        lasts = 300.0
+    return {'url': LOGIN_PAGE + urllib.parse.quote(str(code), safe=''),
+            'code': str(code), 'hash': str(collect),
+            'expires': time.monotonic() + lasts}
+
+
+def check_login(pending):
+    """Step 3. None while nobody has approved the code, or {'token', 'otp'}:
+    `otp` is True when the token needs a two-factor code before it is good."""
+    status, got = _ask('POST', '/v1/auth/remote', {'hash': pending['hash']})
+    if status == 404:
+        return None
+    if status in (200, 201, 423) and got.get('token'):
+        return {'token': str(got['token']), 'otp': status == 423}
+    said = _refusal(status, got, 'when asked about the login code')
+    # Too many questions, or a server having a bad minute, is worth another
+    # look in a moment. Anything else is the answer.
+    if status == 429 or status >= 500:
+        raise ApiError(said)
+    raise Refused(said)
+
+
+def activate(token, otp):
+    """The two-factor code. True when it was right, False when it was not."""
+    status, got = _ask('POST', '/v1/auth/activate', {'otp': otp}, token=token)
+    if 200 <= status < 300:
+        return True
+    if status == 429 or status >= 500 or 'JWT' in str(got.get('message') or ''):
+        raise ApiError(_refusal(status, got, 'for the two-factor code'))
+    return False
+
+
+def sign_out(token):
+    """Best effort: a token left alive is a login listed on the account."""
+    try:
+        _ask('POST', '/v1/auth/logout', {}, token=token, timeout=10)
+    except ApiError:
+        pass
+
+
+def complete(token):
+    """Step 4 and the sign-out: {'user', 'password', 'email'}."""
+    try:
+        status, got = _ask('GET', '/v1/account/users/me', token=token)
+    finally:
+        sign_out(token)
+    if status != 200:
+        raise ApiError(_refusal(status, got, 'when asked for the account'))
+    service = got.get('serviceCredentials')
+    service = service if isinstance(service, dict) else {}
+    user, password = service.get('username'), service.get('password')
+    if not user or not password:
+        raise ApiError('Surfshark returned no service credentials. Is there '
+                       'an active Surfshark plan on this account?')
+    return {'user': str(user), 'password': str(password),
+            'email': str(got.get('email') or '')}
+
+
+# -- the fleet -------------------------------------------------------------
 
 
 def servers(timeout=TIMEOUT):

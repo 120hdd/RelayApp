@@ -91,6 +91,9 @@ val PROVIDERS = listOf(
 const val WS_NEED_2FA = 1340
 const val WS_BAD_2FA = 1341
 
+/** A two-factor code Surfshark did not take. Ours, so below any HTTP status. */
+const val SS_BAD_2FA = -2
+
 /**
  * Everything the window knows and can do, in one place.
  *
@@ -1781,6 +1784,57 @@ class RelayCore(private val app: Application) {
         } finally {
             if (!keep) pending = null
         }
+    }
+
+    /** Start a Surfshark sign-in: a login code, and the page that approves it. */
+    suspend fun beginSurfshark(): Pair<Said, SurfsharkLogin?> = withContext(io) {
+        val begun = Providers.surfsharkBegin()
+        if (!begun.optBoolean("ok")) {
+            return@withContext Said(false, begun.optString("error", "Surfshark did not answer."),
+                begun.optInt("code")) to null
+        }
+        Said.OK to SurfsharkLogin(
+            begun.optString("url"), begun.optString("login"), begun.optString("hash"),
+            android.os.SystemClock.elapsedRealtime() + begun.optLong("expiresAfter", 300) * 1000)
+    }
+
+    /**
+     * Whether the code has been approved on Surfshark's page. A request that
+     * did not get through counts as still waiting: a line that drops one is
+     * not a sign-in that failed.
+     */
+    suspend fun checkSurfshark(login: SurfsharkLogin): SurfsharkCheck = withContext(io) {
+        val got = Providers.surfsharkCheck(login.hash)
+        val code = got.optInt("code")
+        when {
+            got.optBoolean("ok") -> SurfsharkCheck(got.optBoolean("waiting"),
+                got.optString("token"), got.optBoolean("otp"))
+            code in 400..499 && code != 429 -> SurfsharkCheck(waiting = false,
+                refused = got.optString("error").ifEmpty { "Surfshark said no." })
+            else -> SurfsharkCheck()
+        }
+    }
+
+    /**
+     * Finish a Surfshark sign-in: the two-factor code first when the account
+     * wants one, then the token becomes the service credential and the
+     * servers are fetched. A [Said] with [SS_BAD_2FA] is a code to type again.
+     */
+    suspend fun finishSurfshark(token: String, otp: String): Said = withContext(io) {
+        if (otp.isNotEmpty()) {
+            val sent = Providers.surfsharkActivate(token, otp)
+            if (!sent.optBoolean("ok")) return@withContext Said(false,
+                sent.optString("error").ifEmpty { "Surfshark said no." }, sent.optInt("code"))
+            if (!sent.optBoolean("right")) return@withContext Said(false,
+                "Surfshark did not take that code. Type the one showing now.", SS_BAD_2FA)
+        }
+        val out = Providers.surfsharkComplete(app, token)
+        if (!out.optBoolean("ok")) return@withContext Said(false,
+            out.optString("error").ifEmpty { "Surfshark said no." }, out.optInt("code"))
+        forget()
+        refreshAccounts()
+        val fetching = accountAdded(Accounts.SURFSHARK)
+        Said(true, if (fetching) "Signed in to Surfshark. Getting its servers." else "Signed in to Surfshark.")
     }
 
     /**
