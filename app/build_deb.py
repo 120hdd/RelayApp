@@ -184,7 +184,10 @@ def add_app(tree, version):
 
 def add_vendor(tree, cache):
     vendor = f'{LIB}/vendor'
-    skip = re.compile(r'(^|/)(lib|__pyinstaller|examples)/|_win32|_darwin|'
+    # webview/js/lib stays: without the polyfill in it, pywebview puts its own
+    # scripts in whatever order the disk lists them, and on some machines the
+    # window came up empty.
+    skip = re.compile(r'^webview/lib/|(^|/)(__pyinstaller|examples)/|_win32|_darwin|'
                       r'platforms/(android|cef|cocoa|edgechromium|mshtml|qt|'
                       r'win32|winforms)|\.(dll|jar|exe)$')
     for name in FILES:
@@ -193,6 +196,10 @@ def add_vendor(tree, cache):
                 for item in z.namelist():
                     if not item.endswith('/') and not skip.search(item):
                         tree.add(f'{vendor}/{item}', z.read(item))
+            if name.startswith('pywebview') and \
+                    f'{vendor}/webview/js/lib/polyfill.js' not in tree.files:
+                raise RuntimeError('pywebview without its polyfill opens an '
+                                   'empty window')
         elif name.startswith('proxy_tools'):
             with tarfile.open(fileobj=io.BytesIO(fetch(name, cache))) as t:
                 for item in t.getmembers():
