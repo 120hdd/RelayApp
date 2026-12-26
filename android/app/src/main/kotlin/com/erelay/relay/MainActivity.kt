@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         if (Device.tv) {
             startActivity(android.content.Intent(this, TvActivity::class.java)
                 .putExtra(EXTRA_HOME, intent?.getBooleanExtra(EXTRA_HOME, false) == true)
+                .putExtra(EXTRA_OPENED, launched(savedInstanceState, intent))
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
             finish()
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
         // Only a fresh launch: a rebuild after rotation carries the old intent.
         if (savedInstanceState == null || intent?.getBooleanExtra(EXTRA_HOME, false) == true) takeHome(intent)
         if (savedInstanceState == null) takeLink(intent)
+        if (launched(savedInstanceState, intent)) core.opened()
         setContent {
             // The bars and the window behind Compose follow the theme as it
             // changes: dark icons on a light page, and no dark flash under it.
@@ -112,5 +114,15 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** On an Intent that opens this: show the home screen, nothing over it. */
         const val EXTRA_HOME = "home"
+
+        /** On the Intent that hands over to [TvActivity]: this was the app being opened. */
+        const val EXTRA_OPENED = "opened"
+
+        /**
+         * Whether an Activity being created is the app being opened from its
+         * icon, rather than rebuilt, or shown for a notification or a link.
+         */
+        fun launched(saved: Bundle?, intent: android.content.Intent?) =
+            saved == null && intent?.action == android.content.Intent.ACTION_MAIN
     }
 }

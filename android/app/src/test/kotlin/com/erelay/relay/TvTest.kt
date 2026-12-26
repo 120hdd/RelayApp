@@ -1,6 +1,8 @@
 package com.erelay.relay
 
 import com.erelay.relay.data.Exit
+import com.erelay.relay.data.Mode
+import com.erelay.relay.data.mayConnectOnOpen
 import com.erelay.relay.ui.refusalSaid
 import com.erelay.relay.ui.tv.byAnswer
 import org.junit.After
@@ -28,6 +30,17 @@ class TvTest {
         assertEquals(65_000L, BootReceiver.again("turned-away: 1 of 1 NordVPN exits until 160", 1, 100))
         assertEquals(null, BootReceiver.again("turned-away: 1 of 1 NordVPN exits until 160", 2, 100))
         assertEquals(null, BootReceiver.again("credentials-refused", 1, 100))
+    }
+
+    /** Opening the app connects from rest, and never knocks on an account that was just turned away. */
+    @Test fun openingConnectsOnlyFromRest() {
+        assertTrue(mayConnectOnOpen(Mode.OFF, "", 100))
+        assertFalse(mayConnectOnOpen(Mode.ON, "", 100))
+        assertFalse(mayConnectOnOpen(Mode.BUSY, "", 100))
+        assertTrue(mayConnectOnOpen(Mode.FAIL, "all-refused: 3 no internet", 100))
+        assertFalse(mayConnectOnOpen(Mode.FAIL, "credentials-refused", 100))
+        assertFalse(mayConnectOnOpen(Mode.FAIL, "turned-away: 1 of 1 NordVPN exits until 160", 100))
+        assertTrue(mayConnectOnOpen(Mode.FAIL, "turned-away: 1 of 1 NordVPN exits until 160", 160))
     }
 
     @Test fun aTvIsNotCalledAPhone() {

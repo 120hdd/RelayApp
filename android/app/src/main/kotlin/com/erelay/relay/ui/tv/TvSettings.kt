@@ -248,6 +248,12 @@ private fun TvPageItself(core: RelayCore) {
     var said by remember { mutableStateOf("") }
     TvSwitch("Reach the local network", "casting, a NAS and other devices at home stay reachable", lan) {
         said = if (core.setAllowLan(it)) "Takes effect on the next connect." else "" }
+    val open by core.connectOnOpen.collectAsStateWithLifecycle()
+    TvSwitch("Connect when Relay opens", "to your chosen server, without pressing Connect", open) {
+        core.setConnectOnOpen(it)
+        said = if (it && !core.picked.value.startsWith("file:"))
+            "Choose a server first, or there is nothing to connect to." else ""
+    }
     var boot by remember { mutableStateOf(com.erelay.relay.BootReceiver.on(ctx)) }
     TvSwitch("Connect when the TV starts", "waits for the network, then connects to your chosen server", boot) {
         com.erelay.relay.BootReceiver.set(ctx, it)

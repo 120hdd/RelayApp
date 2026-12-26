@@ -62,6 +62,18 @@ data class Feel(
     val orbColors: String = "signal",
 )
 
+/**
+ * Whether opening the app may connect by itself, from how the last connect
+ * ended. An account that was turned away is left alone until its time is up:
+ * nobody pressed anything, and knocking early is what locks it.
+ */
+fun mayConnectOnOpen(mode: Mode, failure: String, now: Long): Boolean = when (mode) {
+    Mode.OFF -> true
+    Mode.FAIL -> !failure.startsWith("credentials-refused") &&
+        com.erelay.relay.ui.turnedAwayUntil(failure) <= now
+    else -> false
+}
+
 /** Getting a newly signed-in provider's servers ready: fetch, then pin. */
 data class Setup(
     val running: Boolean = false,

@@ -99,6 +99,10 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
     }
     LaunchedEffect(conn.mode, conn.since) { if (conn.mode != Mode.OFF) connector.said = null }
     LaunchedEffect(way, tunnel.ready) { if (way != Way.PROVIDER && !tunnel.ready) core.setWay(Way.PROVIDER) }
+    // Opened with "Connect when Relay opens" on. A TV connects to a chosen server only.
+    LaunchedEffect(loaded) {
+        if (loaded && core.takeOpened() && core.picked.value.startsWith("file:")) connector.connect(core.picked.value)
+    }
     LaunchedEffect(Unit) { core.refreshList() }
     LaunchedEffect(Unit) { core.events.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 

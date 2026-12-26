@@ -311,7 +311,37 @@ def test_leak_protection_starts_with_iranian_sites():
     assert want({'webrtcGuard': True, 'split': {'iran': False}}) is True
 
 
+def test_connects_on_open_once_and_only_when_asked():
+    was = main.save_settings, main.sys.argv
+    main.save_settings = lambda s: None
+    main.sys.argv = ['main.py']
+    off = {'state': 'off'}
+
+    def opened(on, status=off, signed_in=True):
+        api = main.Api()
+        api._settings = {} if on is None else {'connectOnOpen': on}
+        return api, api._connect_now(status, signed_in)
+    try:
+        assert opened(None)[1] is False, 'off until somebody turns it on'
+        api, now = opened(True)
+        assert now is True
+        assert api._connect_now(off, True) is False, 'a reload is not a start'
+        assert opened(True, {'state': 'on'})[1] is False
+        assert opened(True, {'state': 'off', 'blocked': True})[1] is False
+        assert opened(True, signed_in=False)[1] is False
+        # Turned on in a window already open: from the next start.
+        api, _ = opened(None)
+        assert api.setConnectOnOpen(True)['connectOnOpen'] is True
+        assert api._connect_now(off, True) is False
+        main.sys.argv = ['main.py', '--ui-check']
+        assert opened(True)[1] is False, 'a driven copy never connects'
+    finally:
+        main.save_settings, main.sys.argv = was
+
+
 if __name__ == '__main__':
+    test_connects_on_open_once_and_only_when_asked()
+    print('ok test_connects_on_open_once_and_only_when_asked')
     test_iranian_sites_takes_leak_protection_with_it()
     print('ok test_iranian_sites_takes_leak_protection_with_it')
     test_leak_protection_starts_with_iranian_sites()

@@ -180,6 +180,9 @@ class RelayCore(private val app: Application) {
 
     private val _way = MutableStateFlow(Way.of(prefs.getString("mode", "surfshark")))
     val way: StateFlow<Way> = _way.asStateFlow()
+    /** Connect to the last pick as the window opens. Off until asked for. */
+    private val _connectOnOpen = MutableStateFlow(prefs.getBoolean("connectOnOpen", false))
+    val connectOnOpen: StateFlow<Boolean> = _connectOnOpen.asStateFlow()
     private val _allowLan = MutableStateFlow(prefs.getBoolean("allowLan", true))
     val allowLan: StateFlow<Boolean> = _allowLan.asStateFlow()
     /** Settings → Connection: browsers' UDP never around the exit (RelayVpnService.splitInto). */
@@ -2582,6 +2585,26 @@ class RelayCore(private val app: Application) {
 
     /** Whether Relay is picked as the mock location app - geo spoof's one requirement. */
     fun mockLocationAllowed(): Boolean = com.erelay.relay.GeoMock.allowed(app)
+
+    fun setConnectOnOpen(on: Boolean) {
+        prefs.edit().putBoolean("connectOnOpen", on).apply()
+        _connectOnOpen.value = on
+    }
+
+    /** The app was opened, and whether to connect for that has not been decided yet. */
+    private var opened = false
+
+    /** From the Activity, for a real launch: not a rotation, nor coming back to a window still there. */
+    fun opened() { opened = true }
+
+    /** Whether to connect by itself now. Once per [opened], whatever the answer. */
+    fun takeOpened(): Boolean {
+        val was = opened
+        opened = false
+        val c = _conn.value
+        return was && _connectOnOpen.value && ready().ok &&
+            mayConnectOnOpen(c.mode, c.failure.orEmpty(), System.currentTimeMillis() / 1000)
+    }
 
     /** Takes effect on the next connect: routes are fixed when the tun is built. */
     fun setAllowLan(on: Boolean): Boolean {

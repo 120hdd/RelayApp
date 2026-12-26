@@ -94,6 +94,7 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 - **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Turning it on also turns on Leak protection, so your internet provider is not asked about the sites you open.
 - **Proxy & sharing:** lets a phone or laptop on the same Wi-Fi use your computer's connection.
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
+- **Connect when Relay opens** (off by default, in **Settings**, also on Android): Relay connects to the last place you picked as soon as you open it.
 - **Leak protection** stops your browser from quietly revealing your real address. **Geo spoof** sets Windows' time zone to match the country you are connected to.
 
 When a new version is out, an **Update** button appears at the top of the window.
@@ -149,7 +150,7 @@ The same APK runs on Android TV, Google TV, TV boxes and Fire TV, from Android 7
 4. Not on the same Wi-Fi? Press **Not on the same Wi-Fi** on the TV, then on the phone open **Settings → Link a TV** and scan. The phone joins the TV's own Wi-Fi for a moment. Before Android 10 you join it by hand, with the name and password the TV shows.
 5. Press **See the servers**, test them, and choose one.
 
-**Settings → This TV → Connect when the TV starts** connects by itself after a restart.
+**Settings → This TV → Connect when the TV starts** connects by itself after a restart, and **Connect when Relay opens** does it when you open the app. Both are off until you turn them on.
 
 ### If something goes wrong
 

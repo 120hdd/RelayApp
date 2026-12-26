@@ -173,6 +173,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             core.setWay(Way.PROVIDER)
         }
     }
+    // Opened with "Connect when Relay opens" on: what the button would do.
+    LaunchedEffect(loaded) {
+        if (loaded && core.takeOpened()) connect(if (core.way.value == Way.SERVER) "auto" else core.picked.value)
+    }
     val notes by core.notes.collectAsStateWithLifecycle()
     val notesSeen by core.notesSeen.collectAsStateWithLifecycle()
     // The camera, for the code on a television's screen.

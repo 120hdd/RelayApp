@@ -309,6 +309,10 @@ def app_version():
         return 'dev'
 
 
+# The flags of a copy a check is driving: there is nobody at its window.
+DRIVEN = ('--ui-check', '--ui-drive', '--ui-layout', '--ui-perf')
+
+
 def guard_wanted(settings):
     """Leak protection, as saved - and where nobody has ever set it, on
     whenever Iranian sites is: that switch starts on, and without the
@@ -783,6 +787,8 @@ class Api:
         if self._settings.get('picked') in (None, '', 'auto'):
             self._settings['picked'] = DEFAULT_PICK
             save_settings(self._settings)
+        # Until the page has loaded once: _connect_now.
+        self._just_opened = True
         self._since = None
         self._real_ip = None
         self._stop = threading.Event()
@@ -1067,6 +1073,7 @@ class Api:
                     self._settings.get('ssPerHost', quickpin.PER_HOST)),
                 'connected': bool(self._engine.running()),
                 'keepOnClose': bool(self._settings.get('keepOnClose')),
+                'connectOnOpen': bool(self._settings.get('connectOnOpen')),
                 'window': self._window_options(),
                 'orbColors': self._settings.get('orbColors', 'signal'),
                 'orbMotion': self._orb_motion(),
@@ -1146,7 +1153,19 @@ class Api:
         out.update({'status': status, 'recovered': recovered,
                     'recoveredTun': recovered_tun,
                     'hasCredentials': self._has_credentials()})
+        out['connectNow'] = self._connect_now(status, out['hasCredentials'])
         return out
+
+    def _connect_now(self, status, signed_in):
+        """Whether the page is to connect by itself: once per start of the
+        app, so that a page loaded again does not undo a Disconnect, and
+        never over a line the kill switch is holding."""
+        first, self._just_opened = self._just_opened, False
+        return bool(first and signed_in
+                    and self._settings.get('connectOnOpen')
+                    and status.get('state') != 'on'
+                    and not status.get('blocked')
+                    and not any(flag in sys.argv for flag in DRIVEN))
 
     def whoami(self):
         """Ask once, now."""
@@ -4996,6 +5015,12 @@ class Api:
         self._settings['keepOnClose'] = bool(on)
         save_settings(self._settings)
         return {'ok': True, 'keepOnClose': bool(on)}
+
+    def setConnectOnOpen(self, on=False):
+        """Connect to the last pick as Relay opens. Off unless asked for."""
+        self._settings['connectOnOpen'] = bool(on)
+        save_settings(self._settings)
+        return {'ok': True, 'connectOnOpen': bool(on)}
 
     def remember(self, code):
         self._settings['picked'] = code

@@ -204,6 +204,10 @@ private fun Menu(
         SRow("Link a TV", "send your accounts to Relay on a television", Glyph.tv, onClick = onLinkTv)
         RowLine()
         PrivacyRows(core)
+        RowLine()
+        val onOpen by core.connectOnOpen.collectAsStateWithLifecycle()
+        SRow("Connect when Relay opens", "to the last place you picked", Glyph.bolt,
+            end = { Toggle(onOpen, { core.setConnectOnOpen(it) }) })
     }
     SetCap("Servers")
     SetGroup {

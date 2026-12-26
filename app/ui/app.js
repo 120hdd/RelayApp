@@ -1430,6 +1430,14 @@ $('keepOnClose').addEventListener('click', async () => {
   if (r) sw.setAttribute('aria-checked', String(!!r.keepOnClose));
 });
 
+$('connectOnOpen').addEventListener('click', async () => {
+  const sw = $('connectOnOpen');
+  const on = sw.getAttribute('aria-checked') !== 'true';
+  sw.setAttribute('aria-checked', String(on));
+  const r = await window.pywebview.api.setConnectOnOpen(on);
+  if (r) sw.setAttribute('aria-checked', String(!!r.connectOnOpen));
+});
+
 /* The tray menu asks through here instead of calling the API itself, so that
    connecting from it walks the same steps as the button - the busy state,
    the stages, switching away from a connection already up - and the window
@@ -3718,6 +3726,7 @@ function paintPrefs(info) {
   paintOnClose();
   if (info.window) paintWindowOptions(info.window);
   $('keepOnClose').setAttribute('aria-checked', String(!!info.keepOnClose));
+  $('connectOnOpen').setAttribute('aria-checked', String(!!info.connectOnOpen));
   if (info.port) state.port = info.port;
   paintPort();
   $('folderPath').textContent = info.folder || '—';
@@ -4688,7 +4697,15 @@ async function bootSteps() {
   }
   // Signed in, but an account with no servers yet: get them ready now.
   const lacking = providersWithoutServers(info);
-  if (lacking.length && s.state !== 'on') prepareServers(lacking[0]);
+  const prepared = lacking.length && s.state !== 'on' ? prepareServers(lacking[0]) : null;
+  // "Connect when Relay opens": the same press as the button's, after any
+  // servers being fetched, because those are looked up on the plain line.
+  // Not over something the person started meanwhile.
+  if (info.connectNow) {
+    Promise.resolve(prepared).catch(() => {}).then(() => {
+      if (state.mode === 'off' && !state.blocked && state.serverCount) onAct();
+    });
+  }
   // Asked for once the window is already usable: it is a network round trip
   // and nothing on screen depends on it arriving.
   window.pywebview.api.whoami();

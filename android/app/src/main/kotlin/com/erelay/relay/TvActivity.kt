@@ -38,6 +38,8 @@ class TvActivity : ComponentActivity() {
         Tone.signal = core.feel.value.orbColors != "desktop"
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
         takeHome(intent)
+        if (MainActivity.launched(savedInstanceState, intent) || (savedInstanceState == null &&
+                intent?.getBooleanExtra(MainActivity.EXTRA_OPENED, false) == true)) core.opened()
         setContent {
             val bg = Tone.bg
             androidx.compose.runtime.SideEffect {
