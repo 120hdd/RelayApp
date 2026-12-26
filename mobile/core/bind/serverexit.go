@@ -73,8 +73,8 @@ const goodUpload = 64 << 10
 // exit that moves no bytes is "Connected" over nothing.
 //
 // Each exit is signed in to with its own provider's account - NordVPN's on
-// its port 89. Firefox VPN is left out: its pass is a bearer token renewed
-// every few minutes, which the server's chain cannot be given.
+// its port 89. Firefox VPN and Proton VPN are left out: what they sign in with
+// is renewed every few minutes, which the server's chain cannot be given.
 //
 // A pick of one server is that server, measured - and kept when it carries.
 // One that answers the server and carries nothing up is replaced by its
@@ -103,7 +103,7 @@ func (c *Client) BestServerExit(cfg *ServerConfig, apiPassword, code, ssUser, ss
 			return wsUser, wsPassword
 		case "nordvpn":
 			return nordUser, nordPassword
-		case "firefox":
+		case "firefox", "proton":
 			return "", ""
 		}
 		return ssUser, ssPassword
@@ -143,14 +143,16 @@ func (e *throttledErr) Error() string {
 	return fmt.Sprintf("no exit your server reached carried an upload through it (%v)", e.last)
 }
 
-// signable is the pool less what the server cannot be given: Firefox's
-// exits, and any provider without an account here.
+// signable is the pool less what the server cannot be given: Firefox's and
+// Proton's exits, and any provider without an account here.
 func (r serverExitRun) signable(pool []core.Server, code string) ([]core.Server, error) {
-	var firefox, unsigned int
+	var brief, unsigned int
+	title := ""
 	var cands []core.Server
 	for _, s := range pool {
-		if s.Provider == "firefox" {
-			firefox++
+		if s.Provider == "firefox" || s.Provider == "proton" {
+			brief++
+			title = core.ProviderTitle(s.Provider)
 			continue
 		}
 		if u, _ := r.login(s.Provider); u == "" {
@@ -160,8 +162,8 @@ func (r serverExitRun) signable(pool []core.Server, code string) ([]core.Server,
 		cands = append(cands, s)
 	}
 	if len(cands) == 0 {
-		if firefox > 0 && unsigned == 0 {
-			return nil, errors.New("Firefox VPN can't be your server's exit - its pass is renewed " +
+		if brief > 0 && unsigned == 0 {
+			return nil, errors.New(title + " can't be your server's exit - its login is renewed " +
 				"every few minutes, and the server has to hold a password. Pick a location " +
 				"another provider has")
 		}
@@ -172,7 +174,7 @@ func (r serverExitRun) signable(pool []core.Server, code string) ([]core.Server,
 
 func (r serverExitRun) setOn(s core.Server) error {
 	user, pass := r.login(s.Provider)
-	addr := net.JoinHostPort(s.Addr, strconv.Itoa(core.ProxyPortFor(s.Provider)))
+	addr := net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort()))
 	// s.Name too: a Windscribe exit is dialled from the server by its
 	// name, which there is what carries (core exitChainTLS).
 	return core.SetExit(r.cfg.Domain, r.cfg.Port, r.apiPassword, r.cfg.Pin, addr, user, pass, s.File, s.Name, 15*time.Second)

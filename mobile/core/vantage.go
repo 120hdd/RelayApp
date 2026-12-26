@@ -86,15 +86,15 @@ func LoadReachHere() map[string]ReachRec { return loadReachAt(ReachHerePath()) }
 // all, and a CONNECT's 200 comes from the proxy before the exit is reached -
 // so the first thing that can only have come from the exit is its hello. As
 // engine.tcp_ping does through a via.
-func helloThrough(via Way, addr string, timeout time.Duration) error {
-	conn, early, err := via.Open(net.JoinHostPort(addr, "443"), timeout)
+func helloThrough(via Way, at, name string, timeout time.Duration) error {
+	conn, early, err := via.Open(at, timeout)
 	if err != nil {
 		return fmt.Errorf("your relay did not open the way: %w", err)
 	}
 	if len(early) > 0 {
 		conn = &earlyConn{Conn: conn, early: early}
 	}
-	c := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+	c := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, ServerName: name})
 	_ = c.SetDeadline(time.Now().Add(timeout))
 	err = c.Handshake()
 	c.Close()

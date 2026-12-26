@@ -72,20 +72,41 @@ const val DEFAULT_PICK = "de"
 /** A name the core matches to no file: "offer nothing", where "" would mean everything. */
 private const val NOTHING = "\u0000none"
 
-/** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.". */
+/** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.", Proton's ".pv.". */
 fun providerOfFile(name: String): String = when {
     name.contains(".ws.") -> com.erelay.relay.Accounts.WINDSCRIBE
     name.contains(".nv.") -> com.erelay.relay.Accounts.NORDVPN
     name.contains(".fx.") -> com.erelay.relay.Accounts.FIREFOX
+    name.contains(".pv.") -> com.erelay.relay.Accounts.PROTON
     else -> com.erelay.relay.Accounts.SURFSHARK
 }
 
-/** The four providers, in the order every list shows them. */
+/**
+ * Where an exit takes the proxy: NordVPN's on 89, Firefox's on 2499, and each
+ * of Proton's on its own port, which is in its config's name (core ExitPort).
+ */
+fun exitPort(file: String): Int = when (providerOfFile(file)) {
+    com.erelay.relay.Accounts.NORDVPN -> 89
+    com.erelay.relay.Accounts.FIREFOX -> 2499
+    com.erelay.relay.Accounts.PROTON ->
+        Regex("""\.pv\.(\d{2,5})\.""").find(file)?.groupValues?.get(1)?.toIntOrNull() ?: 4443
+    else -> 443
+}
+
+/** The five providers, in the order every list shows them. */
 val PROVIDERS = listOf(
     com.erelay.relay.Accounts.SURFSHARK,
     com.erelay.relay.Accounts.WINDSCRIBE,
     com.erelay.relay.Accounts.NORDVPN,
     com.erelay.relay.Accounts.FIREFOX,
+    com.erelay.relay.Accounts.PROTON,
+)
+
+/** The ones whose list carries each server's address: written pinned, with no pin step. */
+val LISTED_PINNED = setOf(
+    com.erelay.relay.Accounts.NORDVPN,
+    com.erelay.relay.Accounts.FIREFOX,
+    com.erelay.relay.Accounts.PROTON,
 )
 
 const val WS_NEED_2FA = 1340
@@ -346,6 +367,13 @@ class RelayCore(private val app: Application) {
         return true
     }
 
+    /** The list of a provider that publishes each server's own address. */
+    suspend fun pinnedServers(provider: String): Said = when (provider) {
+        Accounts.FIREFOX -> firefoxServers()
+        Accounts.PROTON -> protonServers()
+        else -> nordServers()
+    }
+
     private suspend fun getServersReady(only: String?, route: String?, fetch: Boolean): Said {
         val todo = PROVIDERS.filter { p ->
             if (only != null) p == only
@@ -355,10 +383,10 @@ class RelayCore(private val app: Application) {
             // NordVPN's list carries each server's own address, so its configs
             // are written already pinned - the fetch is the whole of it, and
             // there is no pin step to run after.
-            if (p == Accounts.NORDVPN || p == Accounts.FIREFOX) {
+            if (p in LISTED_PINNED) {
                 if (fetch) {
                     _setup.value = Setup(running = true, step = "servers", provider = p)
-                    val got = if (p == Accounts.FIREFOX) firefoxServers() else nordServers()
+                    val got = pinnedServers(p)
                     if (!got.ok) {
                         _setup.value = Setup(step = "failed", provider = p, error = got.text, failedAt = "servers")
                         return got
@@ -699,7 +727,7 @@ class RelayCore(private val app: Application) {
                 // because a server is not a provider exit to rebuild.
                 if (RelayVpnService.exitProvider.isEmpty()) Relay.seenAsLiveJSON(20000L)
                 else if (creds == null) "{}"
-                else Relay.seenAsForJSON(exitProvider, addr, name, creds.first, creds.second, 20000L)
+                else Relay.seenAsForJSON(exitProvider, RelayVpnService.exitFile, addr, name, creds.first, creds.second, 20000L)
             } catch (e: Exception) {
                 "{}"
             }
@@ -954,15 +982,15 @@ class RelayCore(private val app: Application) {
         val exits = JSONArray()
         for (f in files.distinct()) {
             val p = pool[f] ?: return@withContext null to "$f is no longer in the list. Open the screen again."
-            if (p.exit.provider == Accounts.FIREFOX) {
-                // Its pass is a bearer token renewed every few minutes; a
-                // phone's file can only hold a login sent as Basic.
-                return@withContext null to "${p.exit.host} is Firefox VPN, which can't be put in a phone's " +
-                    "file: its pass runs out in minutes. Leave it out."
+            if (p.exit.provider == Accounts.FIREFOX || p.exit.provider == Accounts.PROTON) {
+                // What they sign in with is renewed every few minutes, and a
+                // phone's file is written once.
+                return@withContext null to "${p.exit.host} is ${Accounts.title(p.exit.provider)}, which can't be " +
+                    "put in a phone's file: its login runs out in minutes. Leave it out."
             }
             val (user, password) = credentials(p.exit.provider)
                 ?: return@withContext null to "Sign in to ${Accounts.title(p.exit.provider)} first, in Accounts."
-            servers += PhoneExport.Server(p.exit.ip, p.exit.host, user, password, proxyPortFor(p.exit.provider))
+            servers += PhoneExport.Server(p.exit.ip, p.exit.host, user, password, exitPort(f))
             exits.put(JSONObject().put("file", f).put("provider", p.exit.provider).put("ip", p.exit.ip)
                 .put("name", p.exit.host).put("user", user).put("password", password))
         }
@@ -1004,13 +1032,6 @@ class RelayCore(private val app: Application) {
         } catch (e: PhoneExport.Invalid) {
             null to (e.message ?: "Nothing was written.")
         }
-    }
-
-    /** Where a provider's exits take the proxy: NordVPN's on 89, Firefox's on 2499. */
-    private fun proxyPortFor(provider: String) = when (provider) {
-        Accounts.NORDVPN -> 89
-        Accounts.FIREFOX -> 2499
-        else -> 443
     }
 
     // -- multi connection ------------------------------------------------------------
@@ -1113,6 +1134,9 @@ class RelayCore(private val app: Application) {
         val why = when {
             server == null -> "This server is no longer in the list. Remove the row."
             else -> {
+                // These two's run out in minutes: the port opens with a live
+                // one, and keepPortLogins renews it while the port is open.
+                freshLogin(server.provider)
                 val login = credentials(server.provider)
                 if (login == null) {
                     "Sign in to ${Accounts.title(server.provider)} first, in Accounts."
@@ -1122,11 +1146,11 @@ class RelayCore(private val app: Application) {
                         if (cfg == null) {
                             "Add your relay key first, in Settings → Upstream relay server."
                         } else {
-                            Relay.startPortProxyThrough(port.toLong(), server.ip, server.host, login.first, login.second, cfg)
+                            Relay.startPortProxyThrough(port.toLong(), server.provider, server.file, server.ip, server.host, login.first, login.second, cfg)
                             null
                         }
                     } else {
-                        Relay.startPortProxy(port.toLong(), server.ip, server.host, login.first, login.second)
+                        Relay.startPortProxy(port.toLong(), server.provider, server.file, server.ip, server.host, login.first, login.second)
                         null
                     }
                 } catch (e: Exception) {
@@ -1174,9 +1198,52 @@ class RelayCore(private val app: Application) {
             keptFor = open.size
             com.erelay.relay.PortsService.keep(app, open.size)
         }
+        keepPortLogins()
     }
 
     @Volatile private var keptFor = 0
+
+    /** Renew the login of a provider whose own runs out in minutes, if it is due. */
+    private fun freshLogin(provider: String) {
+        try {
+            when (provider) {
+                Accounts.FIREFOX -> Providers.firefoxPass(app)
+                Accounts.PROTON -> Providers.protonPass(app)
+            }
+        } catch (e: Exception) {
+            Log.w(RelayVpnService.TAG, "$provider login not renewed: ${e.message}")
+        }
+    }
+
+    private var portLogins: kotlinx.coroutines.Job? = null
+
+    /**
+     * While a port is open through Firefox VPN or Proton VPN, the login its
+     * exit signs in with is kept a live one. Ends with the last such port,
+     * however it was closed.
+     */
+    @Synchronized
+    private fun keepPortLogins() {
+        fun due(): Set<String> {
+            val open = try {
+                val a = JSONArray(Relay.portProxiesJSON())
+                List(a.length()) { a.getJSONObject(it).getInt("port") }.toSet()
+            } catch (e: Exception) {
+                emptySet()
+            }
+            return _multi.value.filter { it.port in open }.map { providerOfFile(it.file) }
+                .filter { it == Accounts.FIREFOX || it == Accounts.PROTON }.toSet()
+        }
+        if (portLogins?.isActive == true || due().isEmpty()) return
+        portLogins = scope.launch(io) {
+            while (true) {
+                val now = due()
+                if (now.isEmpty()) break
+                now.forEach(::freshLogin)
+                kotlinx.coroutines.delay(30_000)
+            }
+        }
+    }
 
     /** Written to where Android's file picker said. */
     suspend fun writeExport(uri: android.net.Uri, text: String): Said = withContext(io) {
@@ -1205,12 +1272,14 @@ class RelayCore(private val app: Application) {
         var windscribe = 0
         var nordvpn = 0
         var firefox = 0
+        var proton = 0
         for (name in AppFiles.pinned(app).list() ?: emptyArray()) {
             if (!name.endsWith(".ovpn")) continue
             when {
                 name.contains(".ws.") -> windscribe++
                 name.contains(".nv.") -> nordvpn++
                 name.contains(".fx.") -> firefox++
+                name.contains(".pv.") -> proton++
                 else -> surfshark++
             }
         }
@@ -1237,6 +1306,12 @@ class RelayCore(private val app: Application) {
             Accounts.FIREFOX to ProviderCard(
                 servers = firefox,
                 account = roster.any { it.provider == Accounts.FIREFOX && it.signedIn },
+                waiting = 0,
+            ),
+            // And Proton's: its list gives each server's address.
+            Accounts.PROTON to ProviderCard(
+                servers = proton,
+                account = roster.any { it.provider == Accounts.PROTON && it.signedIn },
                 waiting = 0,
             ),
         )
@@ -1338,7 +1413,8 @@ class RelayCore(private val app: Application) {
             val windscribe = usable(Accounts.WINDSCRIBE)
             val nordvpn = usable(Accounts.NORDVPN)
             val firefox = usable(Accounts.FIREFOX)
-            if (surfshark == null && windscribe == null && nordvpn == null && firefox == null) {
+            val proton = usable(Accounts.PROTON)
+            if (surfshark == null && windscribe == null && nordvpn == null && firefox == null && proton == null) {
                 return Said.no("No account yet. Add one under Settings → Accounts.")
             }
             // The exact configs behind the row that was tapped, read off the
@@ -1389,6 +1465,11 @@ class RelayCore(private val app: Application) {
             firefox?.let { (user, password) ->
                 intent.putExtra(RelayVpnService.EXTRA_FX_USER, user)
                     .putExtra(RelayVpnService.EXTRA_FX_PASSWORD, password)
+            }
+            // The same for Proton VPN, whose login lasts as long.
+            proton?.let { (user, password) ->
+                intent.putExtra(RelayVpnService.EXTRA_PV_USER, user)
+                    .putExtra(RelayVpnService.EXTRA_PV_PASSWORD, password)
             }
             if (only.isNotBlank()) intent.putExtra(RelayVpnService.EXTRA_ONLY, only)
         } else {
@@ -1470,6 +1551,7 @@ class RelayCore(private val app: Application) {
             // The real ping signs in, so a Firefox pass must be a live one.
             if (check == "login") {
                 try { Providers.firefoxPass(app) } catch (e: Exception) { /* Firefox exits will say no */ }
+                if (pool.contains(".pv.")) freshLogin(Accounts.PROTON)
             }
             var againFrom = 0
             val answer = try {
@@ -1943,6 +2025,84 @@ class RelayCore(private val app: Application) {
             ".")
     }
 
+    // -- Proton VPN ----------------------------------------------------------------
+
+    /** The sign-in under way, between its steps. */
+    private var proton: relay.ProtonLogin? = null
+    private var protonLabel = ""
+
+    /** What came of one step, and what Proton wants next. */
+    private suspend fun protonStep(ask: (relay.ProtonLogin) -> String): ProtonStep = withContext(io) {
+        val login = proton ?: return@withContext ProtonStep(Said.no("Start the sign-in again."))
+        val got = JSONObject(ask(login))
+        if (proton !== login) return@withContext ProtonStep(Said.no("")) // stopped meanwhile
+        if (!got.optBoolean("ok")) {
+            return@withContext ProtonStep(Said(false, got.optString("error").ifEmpty { "Proton said no." },
+                got.optInt("code")))
+        }
+        when (val next = got.optString("next")) {
+            "captcha" -> ProtonStep(Said.OK, next, got.optString("captcha"))
+            "code" -> ProtonStep(Said.OK, next)
+            else -> {
+                proton = null
+                val out = Providers.protonComplete(app, login, protonLabel)
+                if (!out.optBoolean("ok")) {
+                    refreshAccounts()
+                    return@withContext ProtonStep(Said.no(out.optString("error").ifEmpty { "Proton said no." }))
+                }
+                forget()
+                refreshAccounts()
+                ProtonStep(Said(true, "Signed in to Proton VPN."), "done")
+            }
+        }
+    }
+
+    /**
+     * Sign in to Proton VPN with a username and password. Only a proof of the
+     * password is sent. What comes back says what Proton wants next: its
+     * captcha solved, a two-factor code, or nothing more.
+     */
+    suspend fun beginProton(label: String, user: String, password: String): ProtonStep {
+        cancelProton()
+        proton = Relay.newProtonLogin(user.trim(), password)
+        protonLabel = label.trim()
+        return protonStep { it.submitJSON("", 45000L) }
+    }
+
+    /** The captcha's answer. A sign-in the captcha was refused for asks for another. */
+    suspend fun solvedProton(token: String): ProtonStep = protonStep { it.submitJSON(token, 45000L) }
+
+    /** The two-factor code; one that is not taken can be typed again. */
+    suspend fun codeProton(code: String): ProtonStep =
+        protonStep { it.codeJSON(code.filterNot { c -> c.isWhitespace() }, 45000L) }
+
+    /** Lets a sign-in that is not finished go. */
+    fun cancelProton() {
+        val login = proton ?: return
+        proton = null
+        login.drop()
+    }
+
+    /**
+     * Proton's fleet for the account in use, each server written already
+     * pinned. A server Proton no longer lists is taken away.
+     */
+    suspend fun protonServers(): Said = withContext(io) {
+        val o = Providers.proton(app)
+        if (o.optBoolean("over")) refreshAccounts()
+        if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "Proton did not answer."))
+        refreshList()
+        refreshPinPlan()
+        val written = o.optInt("written")
+        val removed = o.optInt("removed")
+        val lost = o.optInt("unresolved")
+        Said(true, "${o.optInt("total")} servers in ${o.optInt("countries")} countries ready" +
+            (if (written > 0) ", $written new" else "") +
+            (if (removed > 0) "; $removed no longer listed were taken away" else "") +
+            (if (lost > 0) "; $lost could not be looked up from here" else "") + "." +
+            (if (o.optInt("tier") == 0) " A free account opens only Proton's free servers." else ""))
+    }
+
     suspend fun useAccount(id: String): Said = withContext(io) {
         val a = Accounts.activate(app, id) ?: return@withContext Said.no("No such account.")
         forget()
@@ -1960,7 +2120,12 @@ class RelayCore(private val app: Application) {
 
     /** The configs stay: they cost nothing and are worth having if it comes back. */
     suspend fun removeAccount(id: String): Said = withContext(io) {
-        Accounts.remove(app, id) ?: return@withContext Said.no("No such account.")
+        val session = com.erelay.relay.Secrets.get(app, "session:$id")
+        val gone = Accounts.remove(app, id) ?: return@withContext Said.no("No such account.")
+        // Left alive, it would stay in the account's list of sessions at Proton.
+        if (gone.optString("provider") == Accounts.PROTON && !session.isNullOrEmpty()) {
+            scope.launch(io) { Relay.protonEnd(session, 20000L) }
+        }
         forget()
         refreshAccounts()
         Said.OK

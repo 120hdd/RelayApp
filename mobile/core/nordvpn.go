@@ -77,14 +77,17 @@ var (
 	nordExchange = regexp.MustCompile(`exchange_token=([^&#\s]+)`)
 )
 
-// ProxyPortFor is the port a provider's proxy answers on: 89 for NordVPN, 443
-// for everyone else. The one place the two differ at dial time.
+// ProxyPortFor is the port a provider's proxy answers on: 89 for NordVPN, 2499
+// for Firefox, 443 for the rest. Proton's is each exit's own: dial an exit on
+// ExitPort, not this.
 func ProxyPortFor(provider string) int {
 	switch provider {
 	case "nordvpn":
 		return NordProxyPort
 	case "firefox":
 		return FirefoxProxyPort
+	case "proton":
+		return ProtonProxyPort
 	}
 	return ProxyPort
 }

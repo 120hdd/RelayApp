@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,16 +99,22 @@ var (
 	// (only asked with one as the vantage): the desktop's carry_exit.
 	carryOne = func(s Server, l Login, timeout time.Duration) (float64, error) {
 		e := NewExit(s.Addr, s.Name, l.User, l.Password)
-		e.Port = ProxyPortFor(s.Provider)
+		e.Port = s.ProxyPort()
 		e.Via = reachVia()
 		return UploadRate(e, CarrySize, timeout)
 	}
-	ping1 = func(addr string, timeout time.Duration) error {
+	ping1 = func(s Server, timeout time.Duration) error {
+		// Proton's machines are asked where their proxy is, by name: they
+		// hang up on a handshake without one.
+		at, name := net.JoinHostPort(s.Addr, "443"), ""
+		if s.Provider == "proton" {
+			at, name = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort())), s.Name
+		}
 		if via := reachVia(); via != nil {
-			return helloThrough(via, addr, timeout)
+			return helloThrough(via, at, name, timeout)
 		}
 		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(
-			context.Background(), "tcp", net.JoinHostPort(addr, "443"))
+			context.Background(), "tcp", at)
 		if err == nil {
 			conn.Close()
 		}
@@ -130,7 +137,7 @@ func TLSCheckThrough(s Server, timeout time.Duration, via Way) (time.Duration, e
 
 func tlsCheckThrough(s Server, timeout time.Duration, via Way) (time.Duration, error) {
 	e := NewExit(s.Addr, s.Name, "", "")
-	e.Port = ProxyPortFor(s.Provider)
+	e.Port = s.ProxyPort()
 	e.Via = via
 	started := time.Now()
 	conn, err := e.Dial(timeout)
@@ -546,7 +553,7 @@ func secondLook(
 				return
 			}
 			began := time.Now()
-			err := ping1(s.Addr, wait)
+			err := ping1(s, wait)
 			remaining := int(atomic.AddInt64(&left, -1))
 			if err != nil {
 				say(reachEvent{Phase: "pinging", Done: total, Total: total,
@@ -600,7 +607,7 @@ func ping(
 			}
 
 			began := time.Now()
-			err := ping1(s.Addr, timeout)
+			err := ping1(s, timeout)
 			var rec ReachRec
 			if err == nil {
 				took := int(time.Since(began).Milliseconds())

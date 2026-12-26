@@ -614,6 +614,9 @@ func LoadNotes() map[string]WsNote {
 	for k, v := range LoadFirefoxMeta() {
 		notes[k] = v
 	}
+	for k, v := range LoadProtonMeta() {
+		notes[k] = v
+	}
 	return notes
 }
 

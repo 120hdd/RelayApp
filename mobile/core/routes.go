@@ -192,6 +192,15 @@ func Fetch(
 	ctx context.Context, host, url, method string,
 	headers map[string]string, body []byte, timeout time.Duration,
 ) (status int, text []byte, err error) {
+	status, _, text, err = fetchAll(ctx, host, url, method, headers, body, timeout)
+	return status, text, err
+}
+
+// fetchAll is Fetch with the answer's headers.
+func fetchAll(
+	ctx context.Context, host, url, method string,
+	headers map[string]string, body []byte, timeout time.Duration,
+) (status int, answered http.Header, text []byte, err error) {
 
 	var last, viaTunnel error
 	next := Routes(ctx, host, timeout)
@@ -206,15 +215,15 @@ func Fetch(
 		}
 		req, mkErr := http.NewRequestWithContext(ctx, method, url, reader)
 		if mkErr != nil {
-			return 0, nil, mkErr
+			return 0, nil, nil, mkErr
 		}
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
 
-		status, got, tryErr := try(route.Client, req, host)
+		status, answered, got, tryErr := try(route.Client, req, host)
 		if tryErr == nil {
-			return status, got, nil
+			return status, answered, got, nil
 		}
 		last = tryErr
 		if route.How == "tunnel" {
@@ -225,37 +234,38 @@ func Fetch(
 	// the direct line failing is what this line always does, and reporting
 	// that alone reads as though the connection was never asked.
 	if viaTunnel != nil {
-		return 0, nil, fmt.Errorf("through the connection that is up: %w", viaTunnel)
+		return 0, nil, nil, fmt.Errorf("through the connection that is up: %w", viaTunnel)
 	}
 	if last == nil {
 		last = ErrNoRoute
 	}
-	return 0, nil, last
+	return 0, nil, nil, last
 }
 
 // try is one route asked once: its answer, or why it is not one.
-func try(client *http.Client, req *http.Request, host string) (int, []byte, error) {
+func try(client *http.Client, req *http.Request, host string) (int, http.Header, []byte, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	got, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// Proton's server list is the long one: past 4 MB.
+	got, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	resp.Body.Close()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	// Some calls that only do something answer with nothing at all. Taking
 	// that for a block page would send them again by the next route.
 	if len(got) == 0 && (resp.StatusCode == http.StatusNoContent ||
 		req.Method == http.MethodPost && resp.StatusCode/100 == 2) {
-		return resp.StatusCode, got, nil
+		return resp.StatusCode, resp.Header, got, nil
 	}
 	// A block page is HTML with a 200 on it, and it is not this site
 	// answering. Anything that parses as JSON is, whatever its status.
 	if !looksJSON(got) {
-		return 0, nil, errors.New("a block page came back rather than " + host)
+		return 0, nil, nil, errors.New("a block page came back rather than " + host)
 	}
-	return resp.StatusCode, got, nil
+	return resp.StatusCode, resp.Header, got, nil
 }
 
 func looksJSON(body []byte) bool {

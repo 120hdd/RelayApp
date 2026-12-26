@@ -67,6 +67,11 @@ func (e *Exit) authz() string {
 		}
 		return "Bearer " + e.token
 	}
+	if e.isProton() {
+		if v := protonLogin.Load(); v != nil {
+			return "Basic " + *v
+		}
+	}
 	return "Basic " + e.auth
 }
 
@@ -75,6 +80,12 @@ func (e *Exit) authz() string {
 // these - announce the name and ask for HTTP/1.1.
 func (e *Exit) behindFastly() bool {
 	return strings.HasSuffix(strings.ToLower(e.Name), fastlySuffix)
+}
+
+// isProton is an exit of Proton VPN's: it hangs up on a handshake with no name
+// in it, and its credential is replaced every few minutes (SetProtonLogin).
+func (e *Exit) isProton() bool {
+	return strings.HasSuffix(strings.ToLower(e.Name), protonSuffix)
 }
 
 // ErrFiltered is the third outcome, and worth telling apart from the other
@@ -140,6 +151,9 @@ func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
 	if e.behindFastly() {
 		cfg.ServerName = e.Name
 		cfg.NextProtos = []string{"http/1.1"}
+	}
+	if e.isProton() {
+		cfg.ServerName = e.Name
 	}
 	conn := tls.Client(raw, cfg)
 	_ = conn.SetDeadline(deadline)

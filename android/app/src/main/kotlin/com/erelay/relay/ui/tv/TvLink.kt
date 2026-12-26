@@ -230,7 +230,8 @@ fun TvTyping(core: RelayCore, onDone: () -> Unit, onBack: () -> Unit) {
             Spacer(Modifier.height(18.dp))
             TvRow("A Surfshark account", Modifier.focusRequester(first), lit = !server) { server = false; said = null }
             TvRow("A relay server key", lit = server) { server = true; said = null }
-            TvSaid("Windscribe, NordVPN and Firefox VPN sign in on a page of their own, so they come from the phone.")
+            TvSaid("Windscribe, NordVPN and Firefox VPN sign in on a page of their own, so they come from the phone. " +
+                "Proton VPN works on phones only: its sign-in cannot be shared with a TV.")
         }
         Spacer(Modifier.width(56.dp))
         Column(Modifier.weight(1f)) {

@@ -263,6 +263,11 @@ class Login:
             if e.code in (HUMAN_NEEDED, HUMAN_REFUSED):
                 methods = e.details.get('HumanVerificationMethods') or []
                 self.captcha = _captcha_page(e.details)
+                # An answer that was not taken - it lasts minutes - is
+                # refused with no new captcha beside it: one is given to the
+                # proof sent without an answer (2026-12-26).
+                if not self.captcha and solved:
+                    return self.submit()
                 if self.captcha and 'captcha' in methods:
                     return 'captcha'
                 raise ApiError('Proton wants to check this sign-in in a way '

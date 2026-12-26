@@ -54,7 +54,10 @@ fun LinkTvSheet(
     LaunchedEffect(to) {
         if (to != null) { off = emptySet(); relay = true; sites = true; busy = false; said = null }
     }
-    val usable = accounts.filter { it.signedIn }
+    // Proton replaces a sign-in's tokens each time they are used, so a copy on
+    // the television and this phone's would put each other out.
+    val stays = accounts.any { it.signedIn && it.provider == com.erelay.relay.Accounts.PROTON }
+    val usable = accounts.filter { it.signedIn && it.provider != com.erelay.relay.Accounts.PROTON }
     val chosen = usable.map { it.id }.toSet() - off
     val tv = last?.name?.ifEmpty { null } ?: "your TV"
     val done = said?.ok == true
@@ -87,6 +90,7 @@ fun LinkTvSheet(
                 if (!busy) onAdd()
             }
         }
+        if (stays) SaidLine("Proton VPN stays on this phone: its sign-in works on one device at a time.")
         SetCap("With them")
         SetGroup {
             if (relayHost.isNotEmpty()) {

@@ -38,7 +38,7 @@ Any one of these is enough.
 - **Surfshark:** a window opens with Surfshark's own page. Sign in there and it closes by itself. If the page will not open, press **Paste the service login instead** (on Android, **Type the service login instead**) and use the Service credentials from Manual setup on Surfshark's website, not your email and password.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
-- **Proton VPN** (Windows app only): your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets the free servers.
+- **Proton VPN** (Windows and Android, not on a TV): your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets the free servers.
 
 **Careful:** don't sign in over and over, and don't keep testing servers for no reason. Each one counts as a login, and a provider may lock an account that logs in too often.
 

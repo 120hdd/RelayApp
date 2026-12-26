@@ -407,7 +407,7 @@ private fun statusOf(s: HomeState): Status {
                 s.way != Way.PROVIDER -> "Your server"
                 else -> countryName(c.exitName.take(2))
             }
-            Status(place, c.exitAddress.let { if (it.isNotEmpty() && s.way == Way.PROVIDER) "$it:443" else it })
+            Status(place, c.exitAddress.let { if (it.isNotEmpty() && s.way == Way.PROVIDER) "$it:${com.erelay.relay.data.exitPort(com.erelay.relay.RelayVpnService.exitFile)}" else it })
         }
         Mode.FAIL -> Status("Could not connect", "")
     }

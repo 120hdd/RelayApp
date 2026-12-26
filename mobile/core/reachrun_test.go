@@ -25,8 +25,8 @@ func (w *reachWorld) install(t *testing.T, dead map[string]bool, noPing map[stri
 	t.Helper()
 	oldAsk, oldTLS, oldPing := askOne, tlsCheck, ping1
 	t.Cleanup(func() { askOne, tlsCheck, ping1 = oldAsk, oldTLS, oldPing })
-	ping1 = func(addr string, _ time.Duration) error {
-		if noPing[addr] {
+	ping1 = func(s Server, _ time.Duration) error {
+		if noPing[s.Addr] {
 			return errors.New("no answer")
 		}
 		return nil

@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.erelay.relay.data.Captcha
+import com.erelay.relay.data.ProtonStep
 import com.erelay.relay.data.Said
 import com.erelay.relay.ui.theme.Shape
 import com.erelay.relay.ui.theme.Tone
@@ -64,8 +65,20 @@ private enum class Who(val key: String, val label: String) {
     SURFSHARK("surfshark", "Surfshark"),
     WINDSCRIBE("windscribe", "Windscribe"),
     NORDVPN("nordvpn", "NordVPN"),
-    FIREFOX("firefox", "Firefox VPN")
+    FIREFOX("firefox", "Firefox VPN"),
+    PROTON("proton", "Proton VPN")
 }
+
+/** Proton VPN's sign-in, step by step - see RelayCore.beginProton. */
+class ProtonSignIn(
+    val begin: suspend (String, String, String) -> ProtonStep,
+    val solved: suspend (String) -> ProtonStep,
+    val code: suspend (String) -> ProtonStep,
+    val cancel: () -> Unit,
+    /** The connection that is up, for the captcha's page (PageProxy). */
+    val lend: suspend () -> Boolean,
+    val giveBack: () -> Unit,
+)
 
 /**
  * Adding an account. Surfshark is a service username and password, checked
@@ -91,6 +104,7 @@ fun AddAccount(
     restartWindscribe: suspend () -> Pair<Said, Pair<String, Captcha?>?>,
     cancelWindscribe: () -> Unit,
     finishWindscribe: suspend (String, String, List<Int>, List<Int>, String) -> Said,
+    proton: ProtonSignIn,
     /**
      * Surfshark's own page, in a sheet, the same way. The service login can
      * still be typed here instead ([addSurfshark]).
@@ -120,12 +134,16 @@ fun AddAccount(
     // Windscribe answered that this account has two-factor on: the name and
     // password are held by the core, and Continue starts again with the code.
     var need2fa by remember { mutableStateOf(false) }
+    // The page of the captcha Proton wants solved, "" for none.
+    var protonPage by remember { mutableStateOf("") }
     // Surfshark's service login typed in here, rather than its own page.
     var paste by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun drop2fa() {
-        if (need2fa) { need2fa = false; cancelWindscribe() }
+        if (!need2fa) return
+        need2fa = false
+        if (who == Who.PROTON) proton.cancel() else cancelWindscribe()
     }
 
     // From the list's Add account nothing is chosen yet: the three companies
@@ -141,6 +159,8 @@ fun AddAccount(
     LaunchedEffect(open) {
         if (!open) {
             drop2fa()
+            if (who == Who.PROTON) proton.cancel()
+            protonPage = ""
             user = ""; password = ""; twoFa = ""; label = ""; said = null; busy = false; puzzle = null
             paste = false
         }
@@ -180,6 +200,25 @@ fun AddAccount(
         val (token, captcha) = got
         if (captcha != null) puzzle = token to captcha
         else finish(token, "", emptyList(), emptyList())
+    }
+
+    /** What Proton answered, and on to what it wants next. */
+    fun stepped(r: ProtonStep) {
+        protonPage = if (r.said.ok) r.captcha else ""
+        // Kept busy under the captcha: the form is not to be sent twice.
+        busy = protonPage.isNotEmpty()
+        when {
+            !r.said.ok -> said = r.said     // a wrong code can be typed again
+            r.next == "code" -> {
+                need2fa = true
+                twoFa = ""
+                said = Said(true, "Signed in. Now the code from your authenticator app.")
+            }
+            r.next == "done" -> {
+                need2fa = false
+                onDone(r.said.text, Who.PROTON.key)
+            }
+        }
     }
 
     // Opened from a provider's page it is for that provider, with nothing to
@@ -259,11 +298,13 @@ fun AddAccount(
         Eyebrow(if (who == Who.SURFSHARK) "Service username" else "Username")
         // Another name or password is another sign-in: one held for its code
         // is let go rather than finished under the wrong name.
-        Field(user, { user = it; drop2fa() }, if (who == Who.SURFSHARK) "From the manual-setup page" else "Your Windscribe username")
+        Field(user, { user = it; drop2fa() }, if (who == Who.SURFSHARK) "From the manual-setup page"
+            else if (who == Who.PROTON) "Your Proton username or email" else "Your Windscribe username")
         Spacer(Modifier.height(12.dp))
         Eyebrow("Password")
         Field(password, { password = it; drop2fa() }, "Password", secret = true)
-        if (who == Who.WINDSCRIBE) {
+        // Proton says whether it wants one, once the password is through.
+        if (who == Who.WINDSCRIBE || (who == Who.PROTON && need2fa)) {
             Spacer(Modifier.height(12.dp))
             Eyebrow("Two-factor code", hint = if (need2fa) "needed for this account" else "optional")
             Field(twoFa, { twoFa = it }, if (need2fa) "From your authenticator app" else "Only if it is on",
@@ -282,7 +323,9 @@ fun AddAccount(
         ) {
             Icon(Glyph.key, null, Modifier.size(16.dp), tint = Tone.ok)
             Spacer(Modifier.width(10.dp))
-            Text("Kept on this ${com.erelay.relay.Device.word}, encrypted with a key the Android keystore holds. " +
+            Text(if (who == Who.PROTON) "The password is not sent or kept: Proton gets a proof of it, and this " +
+                "${com.erelay.relay.Device.word} keeps the sign-in, encrypted."
+            else "Kept on this ${com.erelay.relay.Device.word}, encrypted with a key the Android keystore holds. " +
                 "Sent only to ${who.label}.", style = Type.small)
         }
 
@@ -291,10 +334,11 @@ fun AddAccount(
             when {
                 busy -> "Working…"
                 need2fa -> "Continue with the code"
+                who == Who.PROTON -> "Sign in"
                 else -> "Save account"
             },
             {
-                if (who == Who.WINDSCRIBE && need2fa && twoFa.isBlank()) {
+                if (need2fa && twoFa.isBlank()) {
                     said = Said(false, "Type the code from your authenticator app.")
                     return@Btn
                 }
@@ -305,6 +349,8 @@ fun AddAccount(
                         val r = addSurfshark(label, user, password)
                         busy = false
                         if (r.ok) onDone("Surfshark account saved. Now get its servers.", who.key) else said = r
+                    } else if (who == Who.PROTON) {
+                        stepped(if (need2fa) proton.code(twoFa) else proton.begin(label, user, password))
                     } else if (need2fa) {
                         val (r, got) = restartWindscribe()
                         begun(r, got)
@@ -330,6 +376,22 @@ fun AddAccount(
         said?.let { SaidLine(it.text, bad = !it.ok) }
         }
     }
+
+    ProtonCaptchaSheet(
+        url = protonPage,
+        lend = proton.lend,
+        giveBack = proton.giveBack,
+        onSolved = { token ->
+            protonPage = ""
+            scope.launch { stepped(proton.solved(token)) }
+        },
+        onClose = {
+            protonPage = ""
+            busy = false
+            proton.cancel()
+            said = Said(false, "Sign-in stopped. Nothing was signed in.")
+        },
+    )
 
     CaptchaSheet(
         puzzle = puzzle,
@@ -363,6 +425,7 @@ private fun PickRow(w: Who, count: Int, onPick: () -> Unit) {
         Who.WINDSCRIBE -> "your login, then a short puzzle once"
         Who.NORDVPN -> "your login, on NordVPN's own page"
         Who.FIREFOX -> "your Firefox account, on Mozilla's own page"
+        Who.PROTON -> "your login, then Proton's captcha"
     }
     Box(
         Modifier.fillMaxWidth().heightIn(min = 84.dp)
@@ -438,6 +501,7 @@ private fun ProviderHero(w: Who) {
         Who.WINDSCRIBE -> "Your Windscribe login. A short puzzle comes next, asked once."
         Who.NORDVPN -> "Sign in on NordVPN's own page, which opens next."
         Who.FIREFOX -> "Sign in to your Firefox account on Mozilla's own page, which opens next."
+        Who.PROTON -> "Your Proton login. Proton's captcha comes next, inside Relay."
     }
     val tip = when (w) {
         Who.SURFSHARK -> "Surfshark's login has a check that only works on its own page, so you " +
@@ -449,6 +513,8 @@ private fun ProviderHero(w: Who) {
             "on its own page. Relay reads the token that comes back, never your password."
         Who.FIREFOX -> "Mozilla's sign-in is a web page - password, captcha and any emailed code " +
             "go into it and no further. Relay reads the account it leaves behind, never your password."
+        Who.PROTON -> "Your Proton username or email, and password. Relay signs in as a program of its own and " +
+            "keeps that sign-in for getting servers; removing the account here ends it at Proton too."
     }
     val shape = RoundedCornerShape(Shape.card)
     Row(

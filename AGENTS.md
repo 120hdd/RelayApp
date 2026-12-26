@@ -36,6 +36,18 @@ Details and history: `note.md`, "Exit certificates".
   the window hangs on "Signed in as".
 - `vpn.mozilla.org` and the server list do answer Go.
 
+## Proton VPN
+
+- The port is part of the exit (`.pv.<port>.` in the config's name). In Go
+  dial with `Server.ProxyPort()` or `ExitPort(provider, file)`, never
+  `ProxyPortFor("proton")`. The name must be sent: no SNI, no handshake.
+- The proxy login lasts ten minutes and Proton replaces both session tokens at
+  every refresh. Keep the new session before using it, and never copy one
+  session to a second device: that is why TV linking leaves Proton out.
+- Sign-in goes as `Other`; only the request for the proxy login goes as the
+  browser extension (`APP_VERSION` in `app/proton.py`, `protonExtension` in
+  `mobile/core/proton.go`: change both together). The user agreed to that one.
+
 ## Releasing Android
 
 Pushing an `android-v*` tag builds, signs and publishes the APK in CI

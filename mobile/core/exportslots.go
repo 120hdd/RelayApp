@@ -106,6 +106,9 @@ func ExportSlots(host string, port int, apiPassword, pin string,
 		if e.Provider == "firefox" {
 			return "", fmt.Errorf("%s is Firefox VPN, which can't be put in a phone's file: its pass runs out in minutes. Leave it out", short(e.File))
 		}
+		if e.Provider == "proton" {
+			return "", fmt.Errorf("%s is Proton VPN, which can't be put in a phone's file: its login runs out in minutes. Leave it out", short(e.File))
+		}
 	}
 
 	// From the server, with the account.
@@ -120,7 +123,7 @@ func ExportSlots(host string, port int, apiPassword, pin string,
 			gate <- struct{}{}
 			defer func() { <-gate }()
 			e := NewExit(x.IP, x.Name, x.User, x.Password)
-			e.Port = ProxyPortFor(x.Provider)
+			e.Port = ExitPort(x.Provider, x.File)
 			e.Via = way
 			errs[i] = exportAsk(e, timeout)
 		}(i, x)
@@ -176,7 +179,7 @@ func ExportSlots(host string, port int, apiPassword, pin string,
 			have[x.File] = k
 		}
 		chain := "loc-" + strconv.Itoa(k)
-		addr := net.JoinHostPort(x.IP, strconv.Itoa(ProxyPortFor(x.Provider)))
+		addr := net.JoinHostPort(x.IP, strconv.Itoa(ExitPort(x.Provider, x.File)))
 		if err := putOrPost(host, port, apiPassword, pin, "chains", chain,
 			chainBody(chain, addr, x.User, x.Password, x.File, x.Name), timeout); err != nil {
 			return "", fmt.Errorf("your relay would not take %s: %w", short(x.File), err)

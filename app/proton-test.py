@@ -103,6 +103,10 @@ class Proton:
                             'ServerEphemeral': base64.b64encode(
                                 srp._raw(self.big_b)).decode()})
         if name == 'auth' and method == 'POST':
+            if self.last.get('x-pm-human-verification-token') == 'old':
+                # As Proton refused one: with no new captcha beside it.
+                return 422, {}, json.dumps({'Code': 12087, 'Details': {},
+                                            'Error': 'Invalid token'}).encode()
             if self.human and self.last.get('x-pm-human-verification-token') != 'solved':
                 return 422, {}, json.dumps({'Code': 9001, 'Error': 'CAPTCHA', 'Details': {
                     'HumanVerificationToken': 'hv', 'HumanVerificationMethods': ['captcha'],

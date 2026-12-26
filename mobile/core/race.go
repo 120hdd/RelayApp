@@ -85,6 +85,9 @@ func (e *RefusedError) Providers() []string {
 	return out
 }
 
+// ProviderTitle is a provider's name as the app says it.
+func ProviderTitle(p string) string { return providerTitle(p) }
+
 func providerTitle(p string) string {
 	switch p {
 	case "windscribe":
@@ -93,6 +96,8 @@ func providerTitle(p string) string {
 		return "NordVPN"
 	case "firefox":
 		return "Firefox VPN"
+	case "proton":
+		return "Proton VPN"
 	case "", "surfshark":
 		return "Surfshark"
 	}

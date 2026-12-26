@@ -74,7 +74,8 @@ class RelayVpnService : VpnService() {
     // The watchdog over a tunnel that is up. See watch().
     private var watcher: Job? = null
     // Buys Mozilla's next pass while a tunnel is up: it lasts ten minutes.
-    private var fxKeeper: Job? = null
+    private var keeper: Job? = null
+    private var protonAccount = false
 
     // The sentence the tunnel came up with, said again when a stall clears
     // without the exit having changed.
@@ -118,6 +119,10 @@ class RelayVpnService : VpnService() {
         // minutes old.
         const val EXTRA_FX_USER = "fxUser"
         const val EXTRA_FX_PASSWORD = "fxPassword"
+
+        // Proton VPN's, the same: a login that lasts ten minutes.
+        const val EXTRA_PV_USER = "pvUser"
+        const val EXTRA_PV_PASSWORD = "pvPassword"
         const val EXTRA_CONFIG_DIR = "configDir"
         const val EXTRA_COUNTRY = "country"
 
@@ -338,6 +343,8 @@ class RelayVpnService : VpnService() {
         val nordPassword = intent?.getStringExtra(EXTRA_NORD_PASSWORD).orEmpty()
         val fxUser = intent?.getStringExtra(EXTRA_FX_USER).orEmpty()
         val fxPassword = intent?.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
+        val pvUser = intent?.getStringExtra(EXTRA_PV_USER).orEmpty()
+        val pvPassword = intent?.getStringExtra(EXTRA_PV_PASSWORD).orEmpty()
         val configDir = intent?.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
         val country = intent?.getStringExtra(EXTRA_COUNTRY) ?: "auto"
         val only = intent?.getStringExtra(EXTRA_ONLY).orEmpty()
@@ -352,7 +359,7 @@ class RelayVpnService : VpnService() {
             stopTunnel()
             if (provider == "surfshark") {
                 connect(user, password, wsUser, wsPassword, nordUser, nordPassword,
-                    fxUser, fxPassword, configDir, country, only)
+                    fxUser, fxPassword, pvUser, pvPassword, configDir, country, only)
             } else {
                 // Each exit is signed in to with its own provider's account,
                 // NordVPN's on its port 89 (BestServerExit).
@@ -893,6 +900,7 @@ class RelayVpnService : VpnService() {
         user: String, password: String, wsUser: String, wsPassword: String,
         nordUser: String, nordPassword: String,
         fxUser: String, fxPassword: String,
+        pvUser: String, pvPassword: String,
         configDir: String, country: String, only: String,
     ) {
         try {
@@ -931,6 +939,18 @@ class RelayVpnService : VpnService() {
                 else Log.i(TAG, "no fresh Firefox pass: ${got?.optString("error")}")
             }
             c.setCredentials("firefox", fxUser, fxNow)
+            // Proton VPN's, the fifth, and as short-lived. With none to be had
+            // its exits are left out: they would only turn the old one away.
+            var pvWhy = ""
+            if (pvUser.isNotEmpty()) {
+                if (Providers.protonLeft(applicationContext) < Relay.protonPassMarginSeconds()) say("signing in to Proton VPN")
+                val got = try { Providers.protonPass(applicationContext) } catch (e: Exception) {
+                    org.json.JSONObject().put("error", e.message.orEmpty())
+                }
+                if (got.optBoolean("ok")) c.setCredentials("proton", got.optString("user"), got.optString("pass"))
+                else pvWhy = got.optString("error").ifEmpty { "Proton VPN did not answer." }
+                if (pvWhy.isNotEmpty()) Log.i(TAG, "no Proton login: $pvWhy")
+            }
             client = c
             live = c
 
@@ -948,6 +968,10 @@ class RelayVpnService : VpnService() {
             if (narrowed) c.setOnly(only)
             if (c.count() == 0L) {
                 fail(if (narrowed) "pick-gone" else "no pinned configs in $configDir")
+                return
+            }
+            if (pvWhy.isNotEmpty() && narrowed && only.lines().all { it.isBlank() || it.contains(".pv.") }) {
+                fail(pvWhy)
                 return
             }
             // A start with no list - an old intent, or Android restarting the
@@ -974,7 +998,7 @@ class RelayVpnService : VpnService() {
             val fd = pfd.detachFd()
             try {
                 c.startTunnel(fd.toLong(), Relay.tunMTU(), winner.addr, winner.name,
-                    winner.provider)
+                    winner.provider, winner.file)
             } catch (e: Exception) {
                 // Nobody owns it now, so adopt it back only to close it.
                 ParcelFileDescriptor.adoptFd(fd).close()
@@ -993,7 +1017,7 @@ class RelayVpnService : VpnService() {
             shareOnLan(c)
             // A replacement comes from the same pick: the narrowed list again.
             watch(c) { switchExit(c, pool) }
-            keepFirefoxPass(fxUser.isNotEmpty())
+            keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty())
         } catch (e: Exception) {
             Log.e(TAG, "connect failed", e)
             fail(e.message ?: e.toString())
@@ -1052,25 +1076,38 @@ class RelayVpnService : VpnService() {
      * vanishes, and nothing leaves by the bare line meanwhile.
      */
     /**
-     * Mozilla's pass lasts ten minutes, so a tunnel through one of its exits
-     * needs a new one every ten minutes for as long as it is up - whether or
-     * not anything has asked. The core sends whichever pass it was last given,
-     * so this only has to buy the next one a little early. Idle when the exit
-     * in use is anyone else's: asking Mozilla every few minutes for a pass
-     * nothing is using would be a request made for no one.
+     * Mozilla's pass and Proton's login last ten minutes, so a tunnel through
+     * one of their exits needs a new one every ten minutes for as long as it is
+     * up - whether or not anything has asked. The core sends whichever it was
+     * last given, so this only has to buy the next one a little early. Idle
+     * when the exit in use is anyone else's: asking every few minutes for a
+     * pass nothing is using would be a request made for no one.
      */
-    private fun keepFirefoxPass(hasAccount: Boolean) {
-        fxKeeper?.cancel()
-        if (!hasAccount) return
-        fxKeeper = scope.launch {
+    private fun keepLogins(c: Client, firefox: Boolean, proton: Boolean) {
+        keeper?.cancel()
+        protonAccount = proton
+        if (!firefox && !proton) return
+        keeper = scope.launch {
             while (isActive) {
                 if (exitProvider == "firefox") {
                     val got = try { Providers.firefoxPass(applicationContext) } catch (e: Exception) { null }
                     if (got?.optBoolean("ok") != true) Log.w(TAG, "Firefox pass not renewed: ${got?.optString("error")}")
                 }
+                if (exitProvider == "proton") renewProton(c)
                 delay(30_000)
             }
         }
+    }
+
+    /** A live Proton login, in the core and in the races still to come. */
+    private fun renewProton(c: Client): Boolean {
+        val got = try { Providers.protonPass(applicationContext) } catch (e: Exception) { null }
+        if (got?.optBoolean("ok") == true) {
+            c.setCredentials("proton", got.optString("user"), got.optString("pass"))
+            return true
+        }
+        Log.w(TAG, "Proton login not renewed: ${got?.optString("error")}")
+        return false
     }
 
     private fun watch(c: Client, recover: suspend () -> Boolean) {
@@ -1161,7 +1198,7 @@ class RelayVpnService : VpnService() {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         if (!java.io.File(filesDir, "debug-stall").delete()) return
         Log.w(TAG, "debug: pointing the tunnel at 192.0.2.1, which answers nothing")
-        c.switchExit("192.0.2.1", exitName, exitProvider)
+        c.switchExit("192.0.2.1", exitName, exitProvider, exitFile)
     }
 
     /**
@@ -1175,6 +1212,13 @@ class RelayVpnService : VpnService() {
         // answers the race's quick question more often than not, which is how
         // it would win again and carry nothing again.
         c.avoid(dead)
+        // While another provider's exit carried, Proton's login was left to
+        // run out. Its exits sit this race out rather than hold it up, and the
+        // next one, if it comes to that, finds a new login.
+        if (protonAccount && exitProvider != "proton" && Providers.protonLeft(applicationContext) < 30) {
+            c.setCredentials("proton", "", "")
+            scope.launch { renewProton(c) }
+        }
         val winner = try {
             race(c, country)
         } catch (e: Exception) {
@@ -1183,7 +1227,7 @@ class RelayVpnService : VpnService() {
             return false
         }
         if (client !== c) return false
-        c.switchExit(winner.addr, winner.name, winner.provider)
+        c.switchExit(winner.addr, winner.name, winner.provider, winner.file)
         Log.i(TAG, "switched from $dead to ${winner.addr} (${winner.name})")
         exitAddress = winner.addr
         exitName = winner.name
@@ -1224,8 +1268,8 @@ class RelayVpnService : VpnService() {
     private fun stopTunnel() {
         watcher?.cancel()
         watcher = null
-        fxKeeper?.cancel()
-        fxKeeper = null
+        keeper?.cancel()
+        keeper = null
         speedJob?.cancel()
         speedJob = null
         speedLine = ""

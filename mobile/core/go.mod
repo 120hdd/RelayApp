@@ -8,6 +8,7 @@ require (
 	github.com/sagernet/sing-tun v0.9.0-beta.4
 	github.com/shadowsocks/go-shadowsocks2 v0.1.5
 	github.com/xtaci/smux v1.5.57
+	golang.org/x/crypto v0.55.0
 	rsc.io/qr v0.2.0
 )
 
@@ -27,7 +28,6 @@ require (
 	github.com/stretchr/testify v1.12.0 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
-	golang.org/x/crypto v0.55.0 // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/mobile v0.0.0-20260821190718-4776eadac327 // indirect
 	golang.org/x/mod v0.39.0 // indirect

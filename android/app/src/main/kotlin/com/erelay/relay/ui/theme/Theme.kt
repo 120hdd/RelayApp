@@ -146,6 +146,8 @@ object Tone {
     val nordvpn get() = if (light) Color(0xFF2F6BE8) else Color(0xFF4F8DFF)
     // --brand-ff: Firefox's orange, darkened on the light theme.
     val firefox get() = if (light) Color(0xFFC75A0A) else Color(0xFFFF9A47)
+    // --brand-pv: Proton VPN's green, darkened on the light theme.
+    val proton get() = if (light) Color(0xFF15845C) else Color(0xFF66DEB1)
 }
 
 /** The orb's colours per state: `--blob-a/b/c`, `--blob-glow`, `--state-accent`. */

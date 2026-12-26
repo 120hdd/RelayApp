@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.offset
+import com.erelay.relay.data.LISTED_PINNED
 import com.erelay.relay.data.PROVIDERS
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -184,7 +185,7 @@ private fun Menu(
     }
     SetCap("Connection")
     SetGroup {
-        SRow(Screen.ACCOUNTS.title, "Surfshark, Windscribe, NordVPN and Firefox VPN", Glyph.user,
+        SRow(Screen.ACCOUNTS.title, "Surfshark, Windscribe, NordVPN, Firefox and Proton VPN", Glyph.user,
             tag = if (accounts.isNotEmpty()) "${accounts.size}" else null, tagTeal = true) { go(Screen.ACCOUNTS) }
         RowLine()
         SRow(Screen.ROUTING.title, Screen.ROUTING.note, Glyph.route) { go(Screen.ROUTING) }
@@ -366,8 +367,7 @@ private fun AccountsList(
         scope.launch {
             said = when (action) {
                 "servers" -> when (provider) {
-                    Accounts.NORDVPN -> core.nordServers()
-                    Accounts.FIREFOX -> core.firefoxServers()
+                    in LISTED_PINNED -> core.pinnedServers(provider)
                     else -> core.quickServers(provider)
                 }
                 "refresh" -> core.windscribeRefresh()
@@ -512,8 +512,7 @@ private fun ProviderPage(
         scope.launch {
             said = when (action) {
                 "servers" -> when (provider) {
-                    Accounts.NORDVPN -> core.nordServers()
-                    Accounts.FIREFOX -> core.firefoxServers()
+                    in LISTED_PINNED -> core.pinnedServers(provider)
                     else -> core.quickServers(provider)
                 }
                 "pin" -> core.pinFor(provider).let { if (it.ok) core.startPin().takeIf { s -> !s.ok } else it }
@@ -583,7 +582,7 @@ private fun ProviderPage(
     SetGroup {
         SRow(if (card.servers == 0 && card.waiting == 0) "Get servers" else "Update servers",
             when {
-                busy != "servers" -> if (provider == Accounts.NORDVPN || provider == Accounts.FIREFOX)
+                busy != "servers" -> if (provider in LISTED_PINNED)
                     "download the newest list" else "download the newest list, pinned as it comes"
                 run.running -> "pinning ${run.done} of ${run.total}…"
                 else -> "downloading the list…"
@@ -624,7 +623,7 @@ private fun ProviderPage(
         // configs are written pinned as well.
         // Get servers pins as it fetches now, as NordVPN's do; this is only
         // for configs still waiting, from an import or a run that stopped.
-        if (provider != Accounts.NORDVPN && provider != Accounts.FIREFOX && card.waiting > 0) {
+        if (provider !in LISTED_PINNED && card.waiting > 0) {
             RowLine()
             SRow("Pin servers",
                 when {

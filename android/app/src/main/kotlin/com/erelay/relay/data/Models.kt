@@ -699,3 +699,9 @@ fun parsePinPlan(o: JSONObject): PinPlan = PinPlan(
         PinBlocker(it.optString("kind"), it.optString("say"))
     },
 )
+
+/**
+ * One step of a Proton VPN sign-in: how it went, and what Proton wants [next] -
+ * "captcha" (the page at [captcha]), "code" for a two-factor code, or "done".
+ */
+data class ProtonStep(val said: Said, val next: String = "", val captcha: String = "")

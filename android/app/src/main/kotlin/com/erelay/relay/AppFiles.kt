@@ -50,6 +50,9 @@ object AppFiles {
     /** Firefox VPN's pass: `bearer`, then the pass, which is replaced every ten minutes. */
     fun firefoxAuth(ctx: Context) = File(root(ctx), "auth-firefox")
 
+    /** Proton VPN's proxy login, which is replaced every ten minutes. */
+    fun protonAuth(ctx: Context) = File(root(ctx), "auth-proton")
+
     /**
      * Tell the core where everything is, and make the folders.
      *

@@ -101,7 +101,7 @@ func AskExit(s Server, l Login, timeout time.Duration) (time.Duration, error) {
 // user's server will be.
 func askExitThrough(s Server, l Login, timeout time.Duration, via Way) (time.Duration, error) {
 	e := NewExit(s.Addr, s.Name, l.User, l.Password)
-	e.Port = ProxyPortFor(s.Provider)
+	e.Port = s.ProxyPort()
 	e.Via = via
 	var took time.Duration
 	var err error

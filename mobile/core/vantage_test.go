@@ -74,19 +74,19 @@ func TestThePingGoesThroughTheServer(t *testing.T) {
 	}
 	conn.Close()
 
-	// helloThrough asks for :443; the test's server is elsewhere, so the way
+	// The ping asks for :443; the test's server is elsewhere, so the way
 	// is pointed at it whatever port is asked.
 	redirect := wayFunc(func(_ string, timeout time.Duration) (net.Conn, []byte, error) {
 		return w.Open(net.JoinHostPort(host, port), timeout)
 	})
 	t.Cleanup(func() { SetVantage("", nil) })
 	SetVantage("relay-x", redirect)
-	if err := ping1(host, 2*time.Second); err != nil {
+	if err := ping1(Server{Addr: host}, 2*time.Second); err != nil {
 		t.Fatalf("a TLS exit through the server did not answer the ping: %v", err)
 	}
 
 	SetVantage("relay-x", deadEndWay{})
-	err = ping1("192.0.2.1", time.Second)
+	err = ping1(Server{Addr: "192.0.2.1"}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "your server") {
 		t.Fatalf("an exit the server cannot reach said %v", err)
 	}

@@ -108,6 +108,10 @@ fun Welcome(
                     Btn("Firefox VPN", { onProvider(Accounts.FIREFOX) }, Modifier.weight(1f),
                         strong = true, icon = Glyph.firefox)
                 }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Btn("Proton VPN", { onProvider(Accounts.PROTON) }, Modifier.fillMaxWidth(),
+                        strong = true, icon = Glyph.proton)
+                }
             } }
             if (onServer != null) {
                 Spacer(Modifier.height(12.dp))

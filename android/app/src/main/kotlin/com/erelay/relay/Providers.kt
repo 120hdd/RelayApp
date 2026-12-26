@@ -328,6 +328,126 @@ object Providers {
         return got
     }
 
+    // -- Proton VPN -------------------------------------------------------------
+
+    /**
+     * One request made with an account's session, and again with new tokens
+     * when the old ones have run out. Proton replaces both tokens each time,
+     * so the new ones are kept before they are used, and one request at a time
+     * is let near them. A sign-in Proton has ended is let go of here.
+     */
+    @Synchronized
+    private fun protonSigned(ctx: Context, id: String, ask: (String) -> JSONObject): JSONObject {
+        val session = Secrets.get(ctx, "session:$id")
+        if (session.isNullOrEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN again.")
+        }
+        val got = ask(session)
+        if (got.optBoolean("over")) Accounts.signedOut(ctx, id)
+        if (!got.optBoolean("expired")) return got
+        val fresh = JSONObject(Relay.protonRefreshJSON(session, PATIENCE))
+        if (fresh.optBoolean("over")) Accounts.signedOut(ctx, id)
+        if (!fresh.optBoolean("ok")) return fresh
+        Secrets.put(ctx, "session:$id", fresh.optString("session"))
+        return ask(fresh.optString("session"))
+    }
+
+    /**
+     * Keep a finished Proton sign-in and buy its first login for the servers,
+     * which is also how a refusal is found now rather than at the first
+     * connect.
+     */
+    fun protonComplete(ctx: Context, login: relay.ProtonLogin, label: String): JSONObject {
+        val got = JSONObject(login.finishJSON(PATIENCE))
+        if (!got.optBoolean("ok")) return got
+        val session = got.optString("session")
+        val name = got.optString("name")
+        // The same account again: the session it had is replaced, and would
+        // otherwise stay open at Proton.
+        val before = Accounts.listing(ctx).let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
+            .firstOrNull { it.optString("provider") == Accounts.PROTON && it.optString("username").equals(name, true) }
+            ?.let { Secrets.get(ctx, "session:" + it.optString("id")) }
+        val id = Accounts.put(ctx, Accounts.PROTON, label.ifEmpty { name }, name, session = session).optString("id")
+        if (Secrets.get(ctx, "session:$id") != session) {
+            Accounts.remove(ctx, id)
+            Relay.protonEnd(session, PATIENCE)
+            return JSONObject().put("ok", false)
+                .put("error", "This phone could not keep the sign-in, so it was ended.")
+        }
+        if (!before.isNullOrEmpty()) Relay.protonEnd(before, PATIENCE)
+        val pass = protonPass(ctx, force = true)
+        if (!pass.optBoolean("ok")) {
+            protonForget(ctx, id)
+            return pass
+        }
+        return JSONObject().put("ok", true).put("tier", got.optInt("tier"))
+    }
+
+    /** An account removed here, and its session ended at Proton. */
+    fun protonForget(ctx: Context, id: String) {
+        val session = Secrets.get(ctx, "session:$id")
+        Accounts.remove(ctx, id)
+        if (!session.isNullOrEmpty()) Relay.protonEnd(session, PATIENCE)
+    }
+
+    /** Seconds left of the login the account in use last got, 0 for none. */
+    fun protonLeft(ctx: Context): Long {
+        val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id") ?: return 0
+        if (!AppFiles.protonAuth(ctx).isFile) return 0
+        val end = Secrets.get(ctx, "pvPassExp:$id")?.toLongOrNull() ?: 0L
+        return (end - System.currentTimeMillis() / 1000).coerceAtLeast(0)
+    }
+
+    /** Not before then: Proton said how long to wait. */
+    @Volatile private var protonHold = 0L
+
+    /**
+     * A login for Proton's servers that is good for a while longer, for the
+     * account in use; bought when the last one nears its end (or [force]).
+     * Hands it to the core, so every Proton exit - the one a tunnel is already
+     * carrying through included - sends the newest. Blocks: call off the main
+     * thread.
+     */
+    @Synchronized
+    fun protonPass(ctx: Context, force: Boolean = false): JSONObject {
+        val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
+            ?: return JSONObject().put("ok", false).put("error", "No Proton VPN account is signed in.")
+        val left = protonLeft(ctx)
+        fun kept(): JSONObject? = Accounts.credentials(ctx, Accounts.PROTON)?.let { (user, pass) ->
+            Relay.setProtonLogin(user, pass)
+            JSONObject().put("ok", true).put("user", user).put("pass", pass)
+        }
+        if (!force && left > Relay.protonPassMarginSeconds()) kept()?.let { return it }
+
+        val now = System.currentTimeMillis() / 1000
+        val got = if (now < protonHold) {
+            JSONObject().put("ok", false).put("error", "Proton asked to wait ${protonHold - now} s before asking again.")
+        } else protonSigned(ctx, id) { JSONObject(Relay.protonPassJSON(it, PATIENCE)) }
+        if (!got.optBoolean("ok")) {
+            val wait = got.optLong("retryAfter")
+            if (wait > 0) protonHold = now + wait
+            // One that failed to be replaced early is still good.
+            if (!force && left > 30 && !got.optBoolean("over")) kept()?.let { return it }
+            return got
+        }
+        // From its length, on this phone's clock, which may be wrong.
+        Secrets.put(ctx, "pvPassExp:$id", (System.currentTimeMillis() / 1000 + got.optLong("seconds")).toString())
+        Secrets.put(ctx, "proxyUser:$id", got.optString("user"))
+        Secrets.put(ctx, "proxyPass:$id", got.optString("password"))
+        Accounts.writeActive(ctx, Accounts.PROTON)
+        return kept() ?: JSONObject().put("ok", false).put("error", "This phone could not keep Proton's login.")
+    }
+
+    /**
+     * Proton's servers for the account in use, ten to a city, written already
+     * pinned: its list carries each one's own address.
+     */
+    fun proton(ctx: Context): JSONObject {
+        val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
+            ?: return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN first.")
+        return protonSigned(ctx, id) { JSONObject(Relay.protonServersJSON(it, PATIENCE)) }
+    }
+
     /**
      * The trail the puzzle piece was dragged along, as the core wants it.
      *

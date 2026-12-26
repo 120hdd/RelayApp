@@ -64,6 +64,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.erelay.relay.data.exitPort
 import com.erelay.relay.data.City
 import com.erelay.relay.data.Country
 import com.erelay.relay.data.Exit
@@ -675,6 +676,7 @@ fun ProviderTag(provider: String, tested: Boolean = false, ok: Boolean = false) 
             "surfshark" -> Icon(Glyph.surfshark, "Surfshark", Modifier.size(17.dp), tint = c)
             "nordvpn" -> Icon(Glyph.nordvpn, "NordVPN", Modifier.size(17.dp), tint = c)
             "firefox" -> Icon(Glyph.firefox, "Firefox VPN", Modifier.size(17.dp), tint = c)
+            "proton" -> Icon(Glyph.proton, "Proton VPN", Modifier.size(16.dp), tint = c)
             else -> Text(provider.take(1).uppercase(),
                 style = Type.mono.copy(fontSize = 10.sp, color = c, fontWeight = FontWeight.Medium))
         }
@@ -793,6 +795,8 @@ private fun ExitRow(e: Exit, picked: Boolean, onClick: () -> Unit) {
         // The city is the name; the server's number and address are what
         // tell two exits in it apart.
         val number = serverNumber(e.host.ifEmpty { e.file })
+        // One of Proton's machines has several exits, told apart by port.
+        val ip = if (e.provider == "proton") "${e.ip}:${exitPort(e.file)}" else e.ip
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(e.cityName.ifEmpty { e.host.ifEmpty { e.file } }, style = Type.strong.copy(fontSize = 14.sp),
@@ -803,7 +807,7 @@ private fun ExitRow(e: Exit, picked: Boolean, onClick: () -> Unit) {
                         overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text(listOfNotNull(number ?: e.host.ifEmpty { null }, e.ip.ifEmpty { null }).joinToString(" · "),
+            Text(listOfNotNull(number ?: e.host.ifEmpty { null }, ip.ifEmpty { null }).joinToString(" · "),
                 style = Type.mono.copy(color = Tone.textOff), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         when {

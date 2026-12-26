@@ -85,6 +85,8 @@ object LinkShare {
         val enough = when (provider) {
             Accounts.SURFSHARK -> secrets.has("pw")
             Accounts.FIREFOX -> secrets.has("session")
+            // One session, one device: Proton replaces its tokens at each use.
+            Accounts.PROTON -> false
             else -> secrets.has("proxyUser") && secrets.has("proxyPass")
         }
         if (!enough) return null
@@ -149,7 +151,7 @@ object LinkShare {
                 val p = a.optString("provider")
                 val user = a.optString("username")
                 val s = a.optJSONObject("secrets") ?: continue
-                if (p !in PROVIDERS || user.isEmpty()) continue
+                if (p !in PROVIDERS || p == Accounts.PROTON || user.isEmpty()) continue
                 val row = Accounts.put(ctx, p, a.optString("label"), user, password = s.optString("pw"),
                     session = s.optString("session"), proxyUser = s.optString("proxyUser"),
                     proxyPass = s.optString("proxyPass"), plan = a.optJSONObject("plan"))
