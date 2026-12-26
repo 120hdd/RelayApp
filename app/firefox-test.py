@@ -333,6 +333,40 @@ def main():
               and nordwindow.Window.FLAG == nordwindow.FLAG
               and firefoxwindow.Window.PREFIX != nordwindow.Window.PREFIX)
 
+        print('the page on the bare line')
+        import linepage
+        cdn = 'cdn.accounts.firefox.com'
+        known = linepage.HOSTS[cdn][0]
+        real = (linepage.by_system, linepage.by_doh, linepage.prove,
+                linepage.HEAD_START)
+        linepage.HEAD_START = 0.05
+
+        def lost(_host):
+            raise OSError('no answer')
+
+        def found(system, doh, good):
+            def prove(_host, ip):
+                if ip != good:
+                    raise OSError('not Mozilla')
+            linepage.by_system = system
+            linepage.by_doh, linepage.prove = doh, prove
+            return linepage.search(cdn)
+        try:
+            check('an honest resolver is used',
+                  found(lambda h: ['5.5.5.5'], lost, '5.5.5.5') == '5.5.5.5')
+            check('a forged private address is not',
+                  found(lambda h: ['10.10.34.35'], lost, known) == known)
+            check('nor a public block page',
+                  found(lambda h: ['6.6.6.6'], lost, known) == known)
+            check('no answer at all falls to the known address',
+                  found(lost, lost, known) == known)
+            check('and a moved one to DoH',
+                  found(lost, lambda h: ['7.7.7.7'], '7.7.7.7') == '7.7.7.7')
+            check('nothing proved is nothing', found(lost, lost, 'x') is None)
+        finally:
+            (linepage.by_system, linepage.by_doh, linepage.prove,
+             linepage.HEAD_START) = real
+
     print()
     print(f'{len(PASS)} passed, {len(FAIL)} failed')
     return 1 if FAIL else 0

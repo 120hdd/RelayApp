@@ -16,10 +16,10 @@ import (
 // Surfshark's published fleet, and configs written from it.
 //
 // There is no sign-in here, and that is not an omission. The cluster list is
-// public and unauthenticated; the "account" is a service username and
-// password that the exits themselves check, issued on the same page as the
-// config files and separate from the login email. Nothing in this file has a
-// credential in it.
+// public and unauthenticated; what the exits check is a service username and
+// password, issued on the same page as the config files and separate from the
+// login email. Signing in to fetch that one is surfsharklogin.go. Nothing in
+// this file has a credential in it.
 
 const (
 	surfsharkHost = "api.surfshark.com"

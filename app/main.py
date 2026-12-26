@@ -147,6 +147,12 @@ if '--proton-window' in sys.argv:
     protonwindow.run(sys.argv[sys.argv.index(protonwindow.FLAG) + 1:])
     raise SystemExit(0)
 
+# Surfshark's, the same way (app/surfsharkwindow.py).
+if '--surfshark-window' in sys.argv:
+    import surfsharkwindow
+    surfsharkwindow.run(sys.argv[sys.argv.index(surfsharkwindow.FLAG) + 1:])
+    raise SystemExit(0)
+
 # Firefox's, the same way (app/firefoxwindow.py).
 if '--firefox-window' in sys.argv:
     import firefoxwindow
@@ -654,6 +660,7 @@ if paths.DEMO:
 import windscribe                                            # noqa: E402
 import nordvpn                                               # noqa: E402
 import nordwindow                                            # noqa: E402
+import surfsharkwindow                                       # noqa: E402
 import firefox                                               # noqa: E402
 import firefoxwindow                                         # noqa: E402
 import proton                                                # noqa: E402
@@ -800,6 +807,10 @@ class Api:
         self._fx_window = None
         self._pv_window = None
         self._pv_pending = None
+        # A Surfshark one: whether its window is up, and the token waiting
+        # for a two-factor code when the account wants one.
+        self._ss_signing = False
+        self._ss_pending = None
         # One reachability test at a time. It is eight connections wide
         # already; two of them racing would measure each other.
         self._testing = False
@@ -2733,6 +2744,144 @@ class Api:
         self._settings['ssPerHost'] = n
         save_settings(self._settings)
         return {'ok': True, 'ssPerHost': n}
+
+    # -- Surfshark ---------------------------------------------------------
+    #
+    # Its page in a window of its own (app/surfsharkwindow.py), which hands
+    # back what collects the sign-in; the API is asked for the rest
+    # (app/surfshark.py). A login code runs beside it, for a browser when no
+    # window can be made and for a page that hands nothing back. The email
+    # and password are typed into Surfshark's page and never pass through
+    # this app. Pasting the service credential is accountAdd, as before.
+
+    def surfsharkSignIn(self, label=''):
+        """Open Surfshark's login in a window and wait for it to finish.
+        Blocks this call until the code is approved, the window is closed, or
+        fifteen minutes pass."""
+        if self._ss_signing:
+            return {'ok': False,
+                    'error': 'A Surfshark sign-in is already open.'}
+        self._ss_signing = True
+        self._ss_pending = None
+        try:
+            return self._ss_wait((label or '').strip())
+        except surfshark.ApiError as e:
+            return {'ok': False, 'error': str(e)}
+        finally:
+            self._ss_signing = False
+
+    def _ss_wait(self, label):
+        pending = surfshark.begin_login()
+        deadline = time.monotonic() + nordwindow.PATIENCE
+        win, answer, misses = None, None, 0
+        try:
+            try:
+                win = surfsharkwindow.Window(pending['url'],
+                                             self._relay_port())
+            except OSError:
+                self._ss_in_browser(pending)
+            while time.monotonic() < deadline:
+                # Read before asking: somebody who approves the code and
+                # closes the window at once has still signed in.
+                shut = win is not None and not win.is_open()
+                if shut and answer is None:
+                    answer = win.wait()
+                    if answer.get('hash'):
+                        # Signed in: this collects it, with no code approved.
+                        pending = {'hash': answer['hash'],
+                                   'expires': deadline}
+                try:
+                    got = surfshark.check_login(pending)
+                except surfshark.Refused:
+                    raise
+                except surfshark.ApiError:
+                    # A line that drops one request is not a sign-in that
+                    # failed - unless there is no window left to wait for,
+                    # and then it gets a few more looks.
+                    misses += 1
+                    if shut and misses >= 3:
+                        raise
+                    if shut:
+                        time.sleep(surfshark.POLL_EVERY)
+                        continue
+                    got = None
+                if got:
+                    if got['otp']:
+                        self._ss_pending = {'token': got['token'],
+                                            'label': label}
+                        return {'ok': False, 'need2fa': True,
+                                'error': 'Surfshark wants the code from your '
+                                         'authenticator app.'}
+                    return self._ss_finish(got['token'], label)
+                if shut:
+                    if answer.get('unavailable'):
+                        win = None
+                        self._ss_in_browser(pending)
+                        continue
+                    return {'ok': False, 'cancelled': True,
+                            'error': 'The Surfshark window was closed before '
+                                     'the sign-in finished.'}
+                if time.monotonic() >= pending['expires']:
+                    if win is None:
+                        # A browser tab cannot be handed a new code.
+                        return {'ok': False,
+                                'error': 'The login code ran out before it '
+                                         'was approved. Try again.'}
+                    try:
+                        pending = surfshark.begin_login()
+                        win.renew(pending['url'])
+                    except surfshark.ApiError:
+                        pass
+                time.sleep(surfshark.POLL_EVERY)
+            return {'ok': False, 'cancelled': True,
+                    'error': 'The sign-in was left open too long. Try again.'}
+        finally:
+            if win is not None and win.is_open():
+                win.close()
+                win.wait()
+
+    def _ss_in_browser(self, pending):
+        """No window to be had: the same page in the browser. Nothing has to
+        be pasted back - the code is approved there all the same."""
+        import webbrowser
+        webbrowser.open(pending['url'])
+
+    def surfsharkCode(self, code):
+        """The two-factor code, for an account that has one. A wrong one is
+        asked for again; the sign-in is kept."""
+        pending = self._ss_pending
+        if not pending:
+            return {'ok': False,
+                    'error': 'That sign-in expired. Start it again.'}
+        code = ''.join((code or '').split())
+        if not code:
+            return {'ok': False, 'need2fa': True, 'bad2fa': True,
+                    'error': 'Type the code from your authenticator app.'}
+        try:
+            if not surfshark.activate(pending['token'], code):
+                return {'ok': False, 'need2fa': True, 'bad2fa': True,
+                        'error': 'Surfshark did not take that code. Type the '
+                                 'one showing now.'}
+            self._ss_pending = None
+            return self._ss_finish(pending['token'], pending['label'])
+        except surfshark.ApiError as e:
+            self._ss_pending = None
+            return {'ok': False, 'error': str(e)}
+
+    def _ss_finish(self, token, label):
+        got = surfshark.complete(token)
+        # Filed under the service username, the same as a pasted one: that is
+        # what the exits are given, and signing in to an account that was
+        # pasted before corrects it rather than listing it twice.
+        account = accounts.put(
+            accounts.SURFSHARK, label or got['email'] or got['user'],
+            got['user'], password=got['password'])
+        in_use = accounts.is_active(account)
+        problem = self._write_active(account) if in_use else None
+        self._sync_providers()
+        if problem:
+            return {'ok': False, 'error': problem}
+        return {'ok': True, 'label': account['label'], 'spare': not in_use}
 
     # -- NordVPN -----------------------------------------------------------
     #
@@ -6384,6 +6533,7 @@ def ui_check(window):
                 new Error('Permission denied: accounts.json'));
             acctSetProvider('surfshark');
             acctShowForm(true);
+            sfManual(true);
             document.getElementById('acctUser').value = 'test-service-user';
             document.getElementById('acctPass').value = 'test-password';
             document.getElementById('acctSave').click();

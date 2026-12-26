@@ -1052,10 +1052,9 @@ function refusedSaid(err) {
         + 'or for a server the plan does not open. Disconnect Proton VPN '
         + 'elsewhere, or press Update servers on its page in Settings → Accounts.';
     }
-    return `${what}. So this is the account rather than the servers. Check the service `
-      + 'username and password on the provider\'s manual-setup page — they '
-      + 'are not the email you log in with, and they change when you reset '
-      + 'them there.';
+    return `${what}. So this is the account rather than the servers. Sign in to it `
+      + 'again in Settings → Accounts. A service login that was pasted stops '
+      + 'working when it is reset on the provider\'s manual-setup page.';
   }
   return waitOf(err)
     ? `${who} turned your account away for now. It usually passes in a few `
@@ -6410,7 +6409,7 @@ const acct = {
 };
 
 function acctBusy(on) {
-  for (const id of ['acctSave', 'acctCancel', 'acctUser',
+  for (const id of ['acctSave', 'acctCancel', 'acctOther', 'acctUser',
                     'acctPass', 'acctTwo', 'acctLabel', 'wsRefresh',
                     'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo', 'useProtonDo']) {
     const el = $(id);
@@ -6623,6 +6622,7 @@ async function paintDemoAccounts() {
     say.textContent = taken ? 'already added' : a.say;
     b.append(name, say);
     b.addEventListener('click', () => {
+      if (acct.provider === 'surfshark') sfManual(true);
       $('acctUser').value = a.user;
       $('acctPass').value = 'demo';
       $('acctLabel').value = a.label;
@@ -6679,8 +6679,11 @@ function acctTaken(provider) {
 const ACCT_HERO = {
   surfshark: {
     mark: '#i-ss',
-    say: 'The service login from Surfshark’s manual-setup page, not your email.',
-    user: 'Service username', hint: 'from the manual-setup page', go: 'Save account',
+    say: 'Sign in on Surfshark’s own page, in a window that opens next. It closes by itself. Your password never passes through Relay.',
+    user: 'Service username', hint: 'from the manual-setup page', go: 'Sign in with Surfshark',
+    // The same credential pasted by hand, for a page that will not open.
+    sayManual: 'The service login from Surfshark’s manual-setup page, not your email.',
+    goManual: 'Save account',
   },
   windscribe: {
     mark: '#i-ws',
@@ -6734,11 +6737,82 @@ function acctSetProvider(which) {
   // when the window could not be opened and the browser was used instead.
   nv.paste = false;
   // Firefox's has no link to fall back to, so its fields never come back.
-  const onTheirPage = ['nordvpn', 'firefox'].includes(which);
+  // Surfshark's come back for somebody who would rather paste the service
+  // login - see sfManual.
+  const onTheirPage = !['windscribe', 'proton'].includes(which);
+  sf.manual = false;
+  sf.need2fa = false;
+  $('acctOther').hidden = which !== 'surfshark';
+  $('acctOther').textContent = 'Paste the service login instead';
   $('acctUserWrap').hidden = onTheirPage;
   $('acctPassWrap').hidden = onTheirPage;
   $('acctSafeTo').closest('.addacct__safe').hidden = onTheirPage;
   said($('acctNewSaid'), '');
+}
+
+/* -- Surfshark ----------------------------------------------------------- */
+
+const sf = { manual: false, need2fa: false };
+
+/* Between Surfshark's own page and the service login typed in here. */
+function sfManual(on) {
+  const spec = ACCT_HERO.surfshark;
+  sf.manual = on;
+  sf.need2fa = false;
+  $('acctTwoWrap').hidden = true;
+  $('acctNewSay').textContent = on ? spec.sayManual : spec.say;
+  $('acctSave').textContent = on ? spec.goManual : spec.go;
+  $('acctOther').textContent = on ? 'Sign in on Surfshark’s page instead'
+    : 'Paste the service login instead';
+  $('acctUserWrap').hidden = !on;
+  $('acctPassWrap').hidden = !on;
+  $('acctSafeTo').closest('.addacct__safe').hidden = !on;
+  said($('acctNewSaid'), '');
+}
+
+$('acctOther').addEventListener('click', () => {
+  sfManual(!sf.manual);
+  if (sf.manual) $('acctUser').focus();
+});
+
+/* The window does the sign-in; this waits for it. An account with two-factor
+   on may still want its code here, and then Save sends that. */
+async function sfSignIn() {
+  const label = $('acctLabel').value.trim();
+  const code = $('acctTwo').value.replace(/\s+/g, '');
+  if (sf.need2fa && !code) {
+    said($('acctNewSaid'), 'Type the code from your authenticator app.', 'bad');
+    $('acctTwo').focus();
+    return;
+  }
+  busy($('acctSave'), true);
+  acctBusy(true);
+  said($('acctNewSaid'), sf.need2fa ? 'Finishing…'
+    : 'Sign in in the Surfshark window. It closes by itself.', 'work');
+  let r;
+  try {
+    r = sf.need2fa ? await window.pywebview.api.surfsharkCode(code)
+      : await window.pywebview.api.surfsharkSignIn(label);
+  } catch (e) {
+    r = { ok: false, error: `${e?.message || e}` };
+  }
+  acctBusy(false);
+  busy($('acctSave'), false);
+  if (!r || !r.ok) {
+    sf.need2fa = !!(r && r.need2fa);
+    $('acctTwoWrap').hidden = !sf.need2fa;
+    $('acctSave').textContent = sf.need2fa ? 'Continue with the code' : ACCT_HERO.surfshark.go;
+    said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
+      r && (r.cancelled || (r.need2fa && !r.bad2fa)) ? '' : 'bad');
+    $('acctTwo').value = '';
+    if (sf.need2fa) $('acctTwo').focus();
+    return;
+  }
+  acctShowForm(false);
+  said($('acctSaid'), r.spare ? `Added as a spare: ${r.label}.` : `Signed in and in use: ${r.label}.`, 'good');
+  await acctRefresh();
+  await refreshPrefs();
+  prepareServers('surfshark');
 }
 
 /* -- NordVPN ------------------------------------------------------------ */
@@ -6944,6 +7018,10 @@ $('acctSave').addEventListener('click', async () => {
   }
   if (acct.provider === 'proton') {
     await pvSignIn();
+    return;
+  }
+  if (acct.provider === 'surfshark' && !sf.manual) {
+    await sfSignIn();
     return;
   }
   // Waiting for a two-factor code: the password has already been sent and

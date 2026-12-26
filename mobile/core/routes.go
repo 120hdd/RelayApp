@@ -244,6 +244,12 @@ func try(client *http.Client, req *http.Request, host string) (int, []byte, erro
 	if err != nil {
 		return 0, nil, err
 	}
+	// Some calls that only do something answer with nothing at all. Taking
+	// that for a block page would send them again by the next route.
+	if len(got) == 0 && (resp.StatusCode == http.StatusNoContent ||
+		req.Method == http.MethodPost && resp.StatusCode/100 == 2) {
+		return resp.StatusCode, got, nil
+	}
 	// A block page is HTML with a 200 on it, and it is not this site
 	// answering. Anything that parses as JSON is, whatever its status.
 	if !looksJSON(got) {

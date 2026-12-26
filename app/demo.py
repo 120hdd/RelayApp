@@ -473,7 +473,14 @@ def install_api(Api, accounts):
                                 'email': username or 'demo-proton@example.test'},
                                label)
 
+    def surfsharkSignIn(self, label=''):
+        # The same: Surfshark's page has nothing to show in the demo.
+        time.sleep(0.8)
+        return self.accountAdd('surfshark', label or 'demo@example.test',
+                               'demo-surfshark', 'demo')
+
     Api.firefoxSignIn = firefoxSignIn
+    Api.surfsharkSignIn = surfsharkSignIn
     Api.protonSignIn = protonSignIn
     Api.fixLanShareFirewall = fixLanShareFirewall
     Api.demoAccounts = demoAccounts

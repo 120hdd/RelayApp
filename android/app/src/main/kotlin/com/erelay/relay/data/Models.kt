@@ -88,6 +88,23 @@ data class Place(val ip: String, val country: String)
  */
 data class NordLogin(val url: String, val attempt: String, val verifier: String)
 
+/**
+ * A Surfshark sign-in in progress: the page that approves [code], and the
+ * [hash] that collects the answer once it has been. The code is good until
+ * [expiresAt], by SystemClock.elapsedRealtime.
+ */
+data class SurfsharkLogin(val url: String, val code: String, val hash: String, val expiresAt: Long)
+
+/**
+ * What asking about a login code came to: still [waiting], or a [token] -
+ * which wants a two-factor code first when [otp] is set. [refused] is an
+ * answer that will not change by asking again.
+ */
+data class SurfsharkCheck(
+    val waiting: Boolean = true, val token: String = "", val otp: Boolean = false,
+    val refused: String = "",
+)
+
 /** The tunnel, as the service last published it. */
 data class Conn(
     val mode: Mode = Mode.OFF,

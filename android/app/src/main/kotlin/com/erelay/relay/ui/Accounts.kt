@@ -92,12 +92,17 @@ fun AddAccount(
     cancelWindscribe: () -> Unit,
     finishWindscribe: suspend (String, String, List<Int>, List<Int>, String) -> Said,
     /**
-     * NordVPN signs in on its own page, so this closes the sheet and opens a
-     * window for it rather than taking a password here. The sign-in finishes
-     * in that window.
+     * Surfshark's own page, in a sheet, the same way. The service login can
+     * still be typed here instead ([addSurfshark]).
+     */
+    onSurfsharkLogin: () -> Unit,
+    /**
+     * NordVPN signs in on its own page, so this closes the sheet and opens
+     * one with that page rather than taking a password here. The sign-in
+     * finishes there.
      */
     onNordLogin: () -> Unit,
-    /** The same for Firefox VPN: Mozilla's own page, in a window. */
+    /** The same for Firefox VPN: Mozilla's own page, in a sheet. */
     onFirefoxLogin: () -> Unit,
     /** The line to show, and which provider the new account is for. */
     onDone: (String, String) -> Unit,
@@ -115,6 +120,8 @@ fun AddAccount(
     // Windscribe answered that this account has two-factor on: the name and
     // password are held by the core, and Continue starts again with the code.
     var need2fa by remember { mutableStateOf(false) }
+    // Surfshark's service login typed in here, rather than its own page.
+    var paste by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun drop2fa() {
@@ -135,6 +142,7 @@ fun AddAccount(
         if (!open) {
             drop2fa()
             user = ""; password = ""; twoFa = ""; label = ""; said = null; busy = false; puzzle = null
+            paste = false
         }
     }
 
@@ -183,7 +191,7 @@ fun AddAccount(
             SetGroup {
                 Who.entries.forEachIndexed { i, w ->
                     if (i > 0) RowLine()
-                    PickRow(w, counts[w.key] ?: 0) { drop2fa(); who = w; said = null; chosen = true }
+                    PickRow(w, counts[w.key] ?: 0) { drop2fa(); who = w; said = null; paste = false; chosen = true }
                 }
             }
             return@Sheet
@@ -205,9 +213,9 @@ fun AddAccount(
         }
         ProviderHero(who)
 
-        if (who == Who.NORDVPN || who == Who.FIREFOX) {
+        if (who == Who.NORDVPN || who == Who.FIREFOX || (who == Who.SURFSHARK && !paste)) {
             // These take no password here: they sign in on their own page, in
-            // a window that opens next. This app only reads what it comes
+            // a sheet that opens next. This app only reads what it comes
             // back with - the password never passes through Relay.
             val name = who.label
             Spacer(Modifier.height(18.dp))
@@ -219,15 +227,26 @@ fun AddAccount(
             ) {
                 Icon(Glyph.shield, null, Modifier.size(16.dp), tint = brandColor(who.key))
                 Spacer(Modifier.width(10.dp))
-                Text(if (who == Who.FIREFOX)
-                    "A Mozilla window opens next. Sign in to your Firefox account there; it closes " +
+                Text(when (who) {
+                    Who.FIREFOX -> "Mozilla's page opens next. Sign in to your Firefox account there; it closes " +
                         "by itself. Your password never passes through Relay."
-                else "A NordVPN window opens next. Sign in there, then tap Done. " +
-                    "Your password never passes through Relay.", style = Type.small)
+                    Who.SURFSHARK -> "Surfshark's page opens next. Sign in there; it closes " +
+                        "by itself. Your password never passes through Relay."
+                    else -> "NordVPN's page opens next. Sign in there; tap Done if it does not close by itself. " +
+                        "Your password never passes through Relay."
+                }, style = Type.small)
             }
             Spacer(Modifier.height(16.dp))
-            Btn("Sign in with $name", { if (who == Who.FIREFOX) onFirefoxLogin() else onNordLogin() },
-                modifier = Modifier.fillMaxWidth().height(52.dp), strong = true, icon = Glyph.user)
+            Btn("Sign in with $name", {
+                when (who) {
+                    Who.FIREFOX -> onFirefoxLogin()
+                    Who.SURFSHARK -> onSurfsharkLogin()
+                    else -> onNordLogin()
+                }
+            }, modifier = Modifier.fillMaxWidth().height(52.dp), strong = true, icon = Glyph.user)
+            if (who == Who.SURFSHARK) QuietButton("Type the service login instead") {
+                said = null; paste = true
+            }
             Box(
                 Modifier.fillMaxWidth().padding(top = 6.dp).height(44.dp)
                     .press(shape = RoundedCornerShape(12.dp)) { onClose() },
@@ -299,6 +318,9 @@ fun AddAccount(
             enabled = !busy && user.isNotBlank() && password.isNotEmpty(),
             icon = Glyph.check,
         )
+        if (who == Who.SURFSHARK && !busy) QuietButton("Sign in on Surfshark's page instead") {
+            said = null; paste = false
+        }
         // The desktop's quiet Cancel under the button.
         Box(
             Modifier.fillMaxWidth().padding(top = 6.dp).height(44.dp)
@@ -337,7 +359,7 @@ fun AddAccount(
 private fun PickRow(w: Who, count: Int, onPick: () -> Unit) {
     val brand = brandColor(w.key)
     val note = when (w) {
-        Who.SURFSHARK -> "service login from the manual-setup page"
+        Who.SURFSHARK -> "your login, on Surfshark's own page"
         Who.WINDSCRIBE -> "your login, then a short puzzle once"
         Who.NORDVPN -> "your login, on NordVPN's own page"
         Who.FIREFOX -> "your Firefox account, on Mozilla's own page"
@@ -382,6 +404,16 @@ private fun PickRow(w: Who, count: Int, onPick: () -> Unit) {
     }
 }
 
+/** A second way on, under the main button and quieter than it. */
+@Composable
+private fun QuietButton(text: String, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().padding(top = 6.dp).height(44.dp)
+            .press(shape = RoundedCornerShape(12.dp), onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, style = Type.rowName.copy(color = Tone.textMuted)) }
+}
+
 /** A field's caption: small capitals over it, and a quiet word for optional. */
 @Composable
 private fun Eyebrow(text: String, hint: String? = null) {
@@ -402,18 +434,19 @@ private fun Eyebrow(text: String, hint: String? = null) {
 private fun ProviderHero(w: Who) {
     val brand = brandColor(w.key)
     val blurb = when (w) {
-        Who.SURFSHARK -> "The service login from Surfshark's manual-setup page, not your email."
+        Who.SURFSHARK -> "Sign in on Surfshark's own page, which opens next."
         Who.WINDSCRIBE -> "Your Windscribe login. A short puzzle comes next, asked once."
-        Who.NORDVPN -> "Sign in on NordVPN's own page, in a window that opens next."
-        Who.FIREFOX -> "Sign in to your Firefox account on Mozilla's own page, in a window that opens next."
+        Who.NORDVPN -> "Sign in on NordVPN's own page, which opens next."
+        Who.FIREFOX -> "Sign in to your Firefox account on Mozilla's own page, which opens next."
     }
     val tip = when (w) {
-        Who.SURFSHARK -> "The service username and password from Surfshark's manual-setup page - not " +
-            "the email you log in with. They change when you reset them there."
+        Who.SURFSHARK -> "Surfshark's login has a check that only works on its own page, so you " +
+            "sign in there. Relay gets the service login the servers take, never your password. That login " +
+            "can also be typed here, from Surfshark's manual-setup page."
         Who.WINDSCRIBE -> "Your Windscribe username and password. Windscribe asks you to solve a " +
             "puzzle; the sign-in is tried once, and never again behind your back."
         Who.NORDVPN -> "NordVPN only lets its own apps take an email and password, so you sign in " +
-            "on its page in a window. Relay reads the token that comes back, never your password."
+            "on its own page. Relay reads the token that comes back, never your password."
         Who.FIREFOX -> "Mozilla's sign-in is a web page - password, captcha and any emailed code " +
             "go into it and no further. Relay reads the account it leaves behind, never your password."
     }

@@ -724,6 +724,21 @@ def _add_nordvpn(p):
     p.do("acctSetProvider('nordvpn'); acctShowForm(true)", 0.8)
 
 
+def _add_surfshark(p):
+    """The add sheet for Surfshark, as it opens: its own page, like NordVPN's,
+    and a second way under the button. Opened in its own call: showModal and a
+    read in one would deadlock."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("acctSetProvider('surfshark'); acctShowForm(true)", 0.8)
+
+
+def _add_surfshark_typed(p):
+    """The same sheet with the service login typed in instead."""
+    _add_surfshark(p)
+    p.do("sfManual(true)", 0.4)
+
+
 def _add_firefox(p):
     """The add sheet for Firefox VPN: no fields of ours, the login is
     Mozilla's own page. Opened in its own call: showModal and a read in one
@@ -889,6 +904,8 @@ SCENES = [
     ('accounts-nordvpn', _accounts_nordvpn, _shut_accounts_plan),
     ('accounts-surfshark', _accounts_surfshark, _shut_accounts_plan),
     ('add-picker', _add_picker, _shut_accounts_plan),
+    ('add-surfshark', _add_surfshark, _shut_add_nordvpn),
+    ('add-surfshark-typed', _add_surfshark_typed, _shut_add_nordvpn),
     ('add-nordvpn', _add_nordvpn, _shut_add_nordvpn),
     ('accounts-firefox', _accounts_firefox, _shut_accounts_plan),
     ('add-firefox', _add_firefox, _shut_add_nordvpn),

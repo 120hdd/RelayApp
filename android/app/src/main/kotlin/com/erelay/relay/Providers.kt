@@ -157,6 +157,36 @@ object Providers {
                 (if (Accounts.isFree(plan)) "free" else "pro") != Relay.windscribeFleetTier())
     }
 
+    // -- Surfshark --------------------------------------------------------------
+
+    /**
+     * Start a Surfshark sign-in with the login code its own apps offer: the
+     * page to open, and the hash that collects the answer. The person signs in
+     * and approves the code on Surfshark's page, and no password is seen here.
+     */
+    fun surfsharkBegin(): JSONObject = JSONObject(Relay.surfsharkBeginJSON(PATIENCE))
+
+    /** Whether the code has been approved yet, and the token once it has. */
+    fun surfsharkCheck(hash: String): JSONObject = JSONObject(Relay.surfsharkCheckJSON(hash, PATIENCE))
+
+    /** The two-factor code, for a token that wants one: `right` or not. */
+    fun surfsharkActivate(token: String, code: String): JSONObject =
+        JSONObject(Relay.surfsharkActivateJSON(token, code, PATIENCE))
+
+    /**
+     * Finish a Surfshark sign-in and keep what came of it: the service
+     * credential, filed under its own username exactly as a pasted one is.
+     * The token is signed out inside the core.
+     */
+    fun surfsharkComplete(ctx: Context, token: String): JSONObject {
+        val cred = JSONObject(Relay.surfsharkCompleteJSON(token, PATIENCE))
+        if (!cred.optBoolean("ok")) return cred
+        val user = cred.optString("user")
+        Accounts.put(ctx, Accounts.SURFSHARK, cred.optString("email").ifEmpty { user }, user,
+            password = cred.optString("password"))
+        return JSONObject().put("ok", true)
+    }
+
     // -- NordVPN ----------------------------------------------------------------
 
     /**
