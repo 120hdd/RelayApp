@@ -17,7 +17,7 @@ import java.util.Locale
  */
 object Report {
 
-    private const val NEW_ISSUE = "https://github.com/120hdd/ovpn-pin/issues/new"
+    private const val NEW_ISSUE = "https://github.com/120hdd/RelayApp/issues/new"
     /** GitHub refuses an address much longer than this; the rest is cut. */
     private const val URL_MAX = 7000
 

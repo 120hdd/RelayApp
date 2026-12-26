@@ -12,7 +12,7 @@ class UpdatesTest {
 
     private fun rel(tag: String, draft: Boolean = false, pre: Boolean = false) = JSONObject()
         .put("tag_name", tag).put("draft", draft).put("prerelease", pre)
-        .put("html_url", "https://github.com/ERelay/ovpn-pin/releases/tag/$tag")
+        .put("html_url", "https://github.com/120hdd/RelayApp/releases/tag/$tag")
 
     @Test
     fun numbers() {

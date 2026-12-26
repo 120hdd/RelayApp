@@ -18,12 +18,12 @@ import java.net.URL
  */
 object Updates {
 
-    const val PAGE = "https://github.com/120hdd/ovpn-pin/releases"
+    const val PAGE = "https://github.com/120hdd/RelayApp/releases"
 
     /**
      * By the repository's number, not its name: the project has moved between
-     * owners (ERelay/ovpn-pin answers 301 to where it is now), and a copy
-     * that asks by name stops hearing of new versions the day the old name
+     * owners and names (ERelay/ovpn-pin and 120hdd/ovpn-pin answer 301 to
+     * where it is now), and a copy that asks by name stops hearing of new versions the day the old name
      * is taken by somebody else.
      */
     private const val RELEASES = "https://api.github.com/repositories/1338867525/releases?per_page=30"

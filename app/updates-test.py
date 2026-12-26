@@ -27,7 +27,7 @@ LIST = [
     {'tag_name': 'desktop-v1.10.0', 'draft': True},
     {'tag_name': 'desktop-v1.9.2', 'prerelease': True},
     {'tag_name': 'desktop-v1.4.0',
-     'html_url': 'https://github.com/ERelay/ovpn-pin/releases/tag/desktop-v1.4.0'},
+     'html_url': 'https://github.com/120hdd/RelayApp/releases/tag/desktop-v1.4.0'},
     {'tag_name': 'desktop-v1.3.12', 'html_url': 'https://evil.example/x'},
 ]
 
@@ -245,13 +245,14 @@ if os.name == 'nt':
         check('a swap that never ran is not reported as started', ok, False)
         check('and nothing is left pending', os.path.exists(os.path.join(work, updates.PENDING_NAME)), False)
 
-# The project has had two names; its pages are ours under either, and
-# nothing else is.
-check('the page under its new name', updates.is_ours('https://github.com/120hdd/ovpn-pin/releases/tag/x'), True)
-check('the page under its old name', updates.is_ours('https://github.com/ERelay/ovpn-pin/releases'), True)
+# The project has had three addresses; its pages are ours under any of them,
+# and nothing else is.
+check('the page under its new name', updates.is_ours('https://github.com/120hdd/RelayApp/releases/tag/x'), True)
+check('the page under its old name', updates.is_ours('https://github.com/120hdd/ovpn-pin/releases/tag/x'), True)
+check('the page under its first owner', updates.is_ours('https://github.com/ERelay/ovpn-pin/releases'), True)
 check('another repository is not',
-      updates.is_ours('https://github.com/120hdd/ovpn-pin-evil/releases'), False)
-check('nor another host', updates.is_ours('https://evil.example/https://github.com/120hdd/ovpn-pin'), False)
+      updates.is_ours('https://github.com/120hdd/RelayApp-evil/releases'), False)
+check('nor another host', updates.is_ours('https://evil.example/https://github.com/120hdd/RelayApp'), False)
 check('releases are asked for by the repository number',
       'repositories/1338867525/releases' in updates.RELEASES, True)
 

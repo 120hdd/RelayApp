@@ -1,4 +1,4 @@
-# Relay / ovpn-pin
+# Relay
 
 ![Relay network banner](docs/relay-banner.png)
 
@@ -57,7 +57,7 @@ So turn it on, sign in to Relay, and wait until your servers are ready. Then tur
 
 There is no installer. It is a ZIP that you extract and run.
 
-1. Open the [downloads page](https://github.com/120hdd/ovpn-pin/releases). Windows and Android are released separately, so find the newest entry with `desktop` in its name.
+1. Open the [downloads page](https://github.com/120hdd/RelayApp/releases). Windows and Android are released separately, so find the newest entry with `desktop` in its name.
 2. Under its **Assets**, download `Relay-windows-x64-….zip`. Don't take **Source code**: that is the raw code, not the app.
 3. Right-click the ZIP and choose **Extract All**. It will not work if you run it from inside the ZIP.
 4. In the extracted folder, run `Relay.exe`. Leave the files next to it where they are.
@@ -119,7 +119,7 @@ Your accounts and settings are kept in `%LOCALAPPDATA%\Relay`, so you can move t
 
 ### Install
 
-1. On your phone, open the [downloads page](https://github.com/120hdd/ovpn-pin/releases) and find the newest entry with `android` in its name.
+1. On your phone, open the [downloads page](https://github.com/120hdd/RelayApp/releases) and find the newest entry with `android` in its name.
 2. Download the file ending in `.apk` and open it.
 3. Your phone will say it is not allowed to install apps from here. That is normal for an app that is not from Google Play. Allow it, go back, and tap **Install**.
 
@@ -174,8 +174,8 @@ sudo apt install git curl openvpn iproute2 python3 nano
 Get the files and go into the folder:
 
 ```bash
-git clone https://github.com/120hdd/ovpn-pin.git
-cd ovpn-pin
+git clone https://github.com/120hdd/RelayApp.git
+cd RelayApp
 ```
 
 Put your username and password in a file called `.env`:

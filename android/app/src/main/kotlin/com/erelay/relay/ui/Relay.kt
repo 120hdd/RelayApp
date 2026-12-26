@@ -84,7 +84,7 @@ import kotlinx.coroutines.launch
 
 /** Where the server's installer is: attached to every release, desktop and Android. */
 const val RELAY_INSTALLER_URL =
-    "https://github.com/ERelay/ovpn-pin/releases/latest/download/install-server.sh"
+    "https://github.com/120hdd/RelayApp/releases/latest/download/install-server.sh"
 private const val RELAY_COMMAND =
     "curl -fsSL $RELAY_INSTALLER_URL | sudo bash -s -- YOUR.SERVER.IP"
 

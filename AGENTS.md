@@ -1,4 +1,4 @@
-# Relay (ovpn-pin): read before changing anything
+# Relay (RelayApp on GitHub, ovpn-pin on disk): read before changing anything
 
 Things that have already broken more than once. Each one has a fix in the
 code; break it again and the user sees the same bug again.

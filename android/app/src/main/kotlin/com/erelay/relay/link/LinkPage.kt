@@ -6,7 +6,7 @@ package com.erelay.relay.link
  */
 object LinkPage {
 
-    private const val DOWNLOAD = "https://github.com/120hdd/ovpn-pin/releases"
+    private const val DOWNLOAD = "https://github.com/120hdd/RelayApp/releases"
 
     private const val STYLE = "body{margin:0;background:#09090e;color:#f0f3f2;font:17px/1.5 system-ui,sans-serif;" +
         "padding:14vh 28px 40px;max-width:30em}h1{font-size:30px;line-height:1.15;margin:0 0 12px}" +

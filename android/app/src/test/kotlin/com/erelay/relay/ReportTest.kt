@@ -48,7 +48,7 @@ class ReportTest {
     @Test
     fun theAddressFits() {
         val url = Report.issueUrl("Problem report", "a & b\n#1")
-        assertTrue(url, url.startsWith("https://github.com/120hdd/ovpn-pin/issues/new?title=Problem+report"))
+        assertTrue(url, url.startsWith("https://github.com/120hdd/RelayApp/issues/new?title=Problem+report"))
         assertTrue(url, url.endsWith("body=a+%26+b%0A%231"))
         assertTrue(Report.issueUrl("t", "\u0633".repeat(20_000)).length <= 7000)
     }

@@ -75,7 +75,7 @@ url, paste = report.issue_url('Problem report', 'short\nand & odd? #1')
 got = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
 check('a short one goes in the address whole', (got['body'], paste),
       (['short\nand & odd? #1'], False))
-check('to this project', url.startswith('https://github.com/120hdd/ovpn-pin/issues/new?'))
+check('to this project', url.startswith('https://github.com/120hdd/RelayApp/issues/new?'))
 url, paste = report.issue_url('Problem report', 'x' * 5000)
 check('a long one is pasted, and the form says so',
       (paste, len(url) < report.URL_MAX, 'Ctrl%2BV' in url), (True, True, True))

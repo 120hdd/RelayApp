@@ -19,17 +19,19 @@ import json
 import re
 import urllib.request
 
-REPO = 'https://github.com/120hdd/ovpn-pin'
+REPO = 'https://github.com/120hdd/RelayApp'
 # By the repository's number rather than its name. The project has been
-# renamed and moved between owners (ERelay/ovpn-pin answers 301 to where it
-# is now), and a copy that asks by name stops hearing of new versions the day
-# the old name is taken by somebody else. The number does not change.
+# renamed and moved between owners (ERelay/ovpn-pin and 120hdd/ovpn-pin
+# answer 301 to where it is now), and a copy that asks by name stops hearing
+# of new versions the day the old name is taken by somebody else. The number
+# does not change.
 RELEASES = 'https://api.github.com/repositories/1338867525/releases?per_page=30'
 PAGE = REPO + '/releases'
 # Every address this project's pages have had. openReleases opens only one
 # of these: the address comes back from a web page, and a page is not trusted
 # to name what this machine opens.
-REPOS = ('https://github.com/120hdd/ovpn-pin', 'https://github.com/ERelay/ovpn-pin')
+REPOS = (REPO, 'https://github.com/120hdd/ovpn-pin',
+         'https://github.com/ERelay/ovpn-pin')
 
 
 def is_ours(url):
