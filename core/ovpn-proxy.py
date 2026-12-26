@@ -19,7 +19,8 @@ Two things have to stay off the wire for that to hold:
   the name      not sent as SNI. A handshake that names *.prod.surfshark.com
                 in the clear gets killed on the way out - which is worth
                 knowing, because it is the same inspection that makes the
-                tunnel unusable, just at a different layer.
+                tunnel unusable, just at a different layer. Windscribe is
+                the exception: see NAMED_EXITS.
 
 Dropping SNI would normally cost you authentication, so the certificate is
 checked by hand instead: the chain still has to verify against the system
@@ -548,8 +549,29 @@ ISRG_ROOTS = (
     '-----END CERTIFICATE-----\n'
 )
 
+# Exits that are called by their name, because without it they only half work.
+#
+# A Windscribe server dialled with no SNI answers, checks the password and
+# sends pages down at full speed, and then takes almost nothing the other way.
+# Measured 2026-12-26 from a home line in Iran on nl-024, nl-046, de-040 and
+# ch-025: a 128 KB upload never finished, and neither did a page over HTTP/2
+# past the first 80-170 KB, because the browser's "go on" is an upload too -
+# Wikipedia and Mozilla's sign-in page hung half loaded. With the name, on
+# nl-024, de-040 and ch-025, all of them finished in about a second. The name
+# is not cut on that line, and where it is, connect() leaves it out again.
+NAMED_EXITS = ('.totallyacdn.com',)
+# How long an exit whose name was cut is dialled without it before the name
+# is tried again.
+UNNAMED_FOR = 300
+
 # What Exit takes as its "user" to mean the password is a bearer pass.
 BEARER_USER = 'bearer'
+
+
+def needs_name(host):
+    """Whether this exit hangs up on a handshake with no name in it."""
+    return (host or '').lower().rstrip('.').endswith(
+        (FASTLY_SUFFIX, PROTON_SUFFIX))
 
 
 class Exit:
@@ -564,11 +586,15 @@ class Exit:
         self._asked = 0.0
         self._sign_in_as(user, password)
         # The proxies behind Fastly pick the certificate by name and speak
-        # h2 unless told otherwise, so these send the name and ask for
-        # HTTP/1.1. Proton's want the name too, and nothing else.
-        fastly = (host or '').lower().endswith(FASTLY_SUFFIX)
-        proton = (host or '').lower().endswith(PROTON_SUFFIX)
-        self.sni = fastly or proton
+        # h2 unless told otherwise, so these are sent the name and asked for
+        # HTTP/1.1. Proton's want the name too, and nothing else. Windscribe's
+        # are sent it as well, but can go on without (NAMED_EXITS).
+        name = (host or '').lower().rstrip('.')
+        fastly = name.endswith(FASTLY_SUFFIX)
+        proton = name.endswith(PROTON_SUFFIX)
+        self._needs_name = needs_name(host)
+        self.sni = self._needs_name or name.endswith(NAMED_EXITS)
+        self._unnamed_until = 0.0
         self.renewed = user == BEARER_USER or proton
         # And they take CONNECT and nothing else: a plain request handed on
         # as it is ("GET http://example.com/") is answered 405 method not
@@ -626,12 +652,30 @@ class Exit:
         return f'{self.scheme} {self.auth}' if self.auth else ''
 
     def connect(self, timeout=20):
+        if not self.sni:
+            return self._handshake(timeout, None)
+        if self._needs_name:
+            return self._handshake(timeout, self.host)
+        if time.monotonic() < self._unnamed_until:
+            return self._handshake(timeout, None)
+        try:
+            return self._handshake(timeout, self.host)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                ssl.SSLEOFError) as e:
+            # Hung up on at the first word, which is what a line that cuts
+            # this name looks like. Half a connection is better than none.
+            tls = self._handshake(timeout, None)
+            self._unnamed_until = time.monotonic() + UNNAMED_FOR
+            log('WARN', f'{self.host} is cut here when it is named ({e}) - '
+                        f'going on without the name')
+            return tls
+
+    def _handshake(self, timeout, name):
         raw = dial(self.ip, self.port, timeout, self.bind)
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            # No server_hostname - no SNI - except where the exit needs it.
-            tls = self.ctx.wrap_socket(
-                raw, server_hostname=self.host if self.sni else None)
+            # No server_hostname - no SNI - unless this exit is called by it.
+            tls = self.ctx.wrap_socket(raw, server_hostname=name)
         except (socket.timeout, TimeoutError):
             # A third thing, and worth telling apart from the other two: the
             # TCP handshake completes at the normal round trip and then the
@@ -1863,13 +1907,14 @@ _NAMES = {}
 # thirty threads through opened_by() in the same millisecond, and without
 # this every one of them finds the table stale and goes off to read it -
 # thirty passes over the machine's whole TCP table to answer one question.
+#
+# A port the table does not have is looked for again unless that reading began
+# after the connection was already open: then it is not there to be found. So
+# a burst still shares one reading or two, and nobody in it goes unnamed. This
+# used to be "at most every 0.7 seconds", and every connection opened that
+# soon after another had no program - which split tunnelling by program then
+# sent the wrong way. A reading takes 0.4 ms.
 _OWNERS_LOCK = threading.Lock()
-
-# How stale the table may be. A connection accepted within this of the last
-# read is looked up in what is already in hand; anything older reads it
-# again. Short enough that a program starting up is named correctly, long
-# enough that a burst of fifty connections reads the table once.
-OWNERS_FRESH = 0.7
 
 
 def _read_tcp_table():
@@ -1936,18 +1981,19 @@ def opened_by(source_port):
     """(program, pid) for whatever holds that local port, or (None, 0)."""
     if os.name != 'nt' or not source_port:
         return None, 0
+    asked = time.monotonic()
     pid = _OWNERS['ports'].get(source_port)
     if pid is None:
         with _OWNERS_LOCK:
             # Asked again inside the lock: whoever held it may have been
             # reading the table this call was about to read.
             pid = _OWNERS['ports'].get(source_port)
-            if pid is None and time.time() - _OWNERS['at'] > OWNERS_FRESH:
+            if pid is None and _OWNERS['at'] <= asked:
+                _OWNERS['at'] = time.monotonic()
                 try:
                     _OWNERS['ports'] = _read_tcp_table()
                 except Exception:
                     _OWNERS['ports'] = {}
-                _OWNERS['at'] = time.time()
                 pid = _OWNERS['ports'].get(source_port)
     if not pid:
         return None, 0
@@ -2073,6 +2119,21 @@ def with_our_auth(head, exit_):
         at = next((i for i, l in enumerate(lines) if l.strip()), 0) + 1
         lines.insert(at, b'Proxy-Authorization: ' + exit_.authz().encode())
     return b'\r\n'.join(lines) + HEAD_END
+
+
+# What the window's own check of the exit (Engine.verify) carries where a
+# client's credentials would be. It asks who the far side sees, and whether
+# the exit is still there at all, so split tunnelling must not take it around
+# the exit - which "Only these" did to everything that is not listed: the
+# window then said "seen as" the person's own address, and an exit that had
+# died always looked well. Never sent on: serve_http asks the exit in a
+# CONNECT of its own.
+OWN_CHECK = 'Relay check'
+
+
+def is_own_check(head):
+    want = b'proxy-authorization: ' + OWN_CHECK.lower().encode()
+    return any(l.strip().lower() == want for l in head.split(b'\r\n')[1:])
 
 
 def body_size(head):
@@ -2549,7 +2610,7 @@ def serve_http(client, exit_, quiet, first, note):
             client.close()
             return
         note.going_to(target)
-        if SPLIT.straight(host, note.app):
+        if not is_own_check(head) and SPLIT.straight(host, note.app):
             serve_straight(client, note, host, port, quiet, target,
                            b'HTTP/1.1 200 Connection established\r\n\r\n',
                            rest)
@@ -4116,7 +4177,7 @@ def serve(listen_host, listen_port, exit_, quiet):
         field('exit', f'{exit_.ip}:{exit_.port}   {exit_.host}')
         field('certificate',
               f'checked against {exit_.host}, and the name is '
-              + ('sent: it hangs up without' if exit_.sni else 'not sent'))
+              + ('sent' if getattr(exit_, 'sni', False) else 'not sent'))
     if exit_.bind:
         field('leaving via', exit_.bind)
     # Said plainly, because the whole point of a second port is that the
@@ -4905,9 +4966,9 @@ def tunnel_way_in(saved, force=False, quiet=False):
 
 # The exit hop's TLS, from the user's server to the provider's proxy.
 #
-# The opposite call from everywhere else in this file, and only for these
-# names. From this PC an exit is dialled with no SNI and its name proved by
-# hand (see the top of the file): a handshake that names *.prod.surfshark.com
+# Only for these names. From this PC an exit is dialled with no SNI and its
+# name proved by hand (see the top of the file; NAMED_EXITS is the exception
+# there, for the same reason as here): a handshake that names *.prod.surfshark.com
 # or *.proxy.nordvpn.com is killed on the user's line - measured 2026-12-18,
 # Nord de1154 with no SNI 2.9 MB/s down, with its name cut in 90 ms.
 #

@@ -821,8 +821,9 @@ class Api:
         self._settings = self._settings_early
         # With nothing chosen, Germany. "auto" (whichever answers first) is no
         # longer offered in the list, so a copy still set to it moves to the
-        # default rather than keeping a choice it cannot show.
-        if self._settings.get('picked') in (None, '', 'auto'):
+        # default rather than keeping a choice it cannot show. "file" alone is
+        # what changing the providers used to leave of a pick of one server.
+        if self._settings.get('picked') in (None, '', 'auto', 'file'):
             self._settings['picked'] = DEFAULT_PICK
             save_settings(self._settings)
         # Until the page has loaded once: _connect_now.
@@ -971,10 +972,11 @@ class Api:
         through a credential that is not there any more.
         """
         usable = self._usable_providers()
-        chosen = [p for p in (self._settings.get('providers') or usable)
-                  if p in usable]
-        if not chosen:
-            chosen = usable
+        # What decides is the list of the ones switched off. Going by the ones
+        # switched on, a second account never joined them: its servers were
+        # fetched and pinned, and not one of them was ever offered.
+        off = self._settings.get('providersOff') or []
+        chosen = [p for p in usable if p not in off] or usable
         # Nothing usable is not the same as "offer nothing". With no accounts
         # at all, an empty filter empties the country list too - and a person
         # looking at 533 pinned servers and a blank picker has been told
@@ -1642,7 +1644,8 @@ class Api:
         page keeps saying so."""
         try:
             if self._engine.tun.release_firewall():
-                self._emit('Dropped', {'status': self._engine.status()})
+                self._emit('Dropped', {'reason': 'lifted',
+                                       'status': self._engine.status()})
         except Exception:
             pass
 
@@ -2550,6 +2553,11 @@ class Api:
             # account comes back - but the provider stops being offered,
             # which is what _sync_providers does next.
             self._forget_provider(gone['provider'])
+            # Added again one day, it starts switched on like any new one.
+            self._settings['providersOff'] = [
+                p for p in self._settings.get('providersOff') or []
+                if p != gone['provider']]
+            save_settings(self._settings)
         self._sync_providers()
         return {'ok': True, 'label': gone.get('label') or '',
                 'provider': gone['provider'],
@@ -2833,7 +2841,17 @@ class Api:
         try:
             out = surfshark.write_configs()
         except surfshark.ApiError as e:
-            return {'ok': False, 'error': str(e)}
+            # The configs already in the folder can be pinned without the
+            # list, and on a filtered line the list is often the one thing
+            # that does not answer.
+            kept = self._unpinned_by_provider()[accounts.SURFSHARK]
+            if not kept:
+                return {'ok': False, 'error': str(e)}
+            _log_line('setup.log', f'surfshark: the list was not reached, '
+                                   f'going on with the {kept} here ({e})')
+            return {'ok': True, 'unreached': str(e), 'total': kept,
+                    'kept': kept, 'added': 0,
+                    'pin': self._quick_pin(accounts.SURFSHARK)}
         except OSError as e:
             return {'ok': False,
                     'error': f'Could not write into {surfshark.CONFIG_DIR}: {e}'}
@@ -3645,10 +3663,29 @@ class Api:
             return {'ok': False, 'error': (' and '.join(why) or 'nothing to '
                                            'connect through') + '.'}
 
+        # A pick naming a provider that is being switched off would ask for
+        # exits the engine has been told not to offer. Its country is still a
+        # good answer, so it falls back to that.
+        pick = self._settings.get('picked') or ''
+        one = self._pool_for(pick) if pick.startswith('file:') else []
+        was = self._settings.get('providersOff') or []
+
         self._engine.providers = set(usable)
         self._settings['providers'] = sorted(usable)
+        # One that cannot be used now has no tick to go by, so it stays as it
+        # was.
+        self._settings['providersOff'] = [
+            p for p in accounts.PROVIDERS
+            if (p not in usable if state[p]['usable'] else p in was)]
         save_settings(self._settings)
-        return {'ok': True, 'providers': sorted(usable),
+
+        where, _, via = pick.partition(':')
+        if where == 'file':
+            if one and not self._pool_for(pick):
+                pick = one[0].country
+        elif via and via not in usable:
+            pick = where
+        return {'ok': True, 'providers': sorted(usable), 'picked': pick,
                 'serverCount': len(self._engine.servers()),
                 'countries': self._engine.catalogue()}
 
@@ -5883,12 +5920,16 @@ class Api:
                 # happened: what to do about it differs between them.
                 by = (sorted(getattr(self._engine, 'refused_by', None) or {})
                       if kind in ('turned-away', 'credentials-refused') else [])
-                self._emit('Failed', {'kind': kind, 'detail': str(e),
+                self._emit('Failed', {'kind': kind,
+                                      'detail': tun.explain(e) or str(e),
                                       'port': self._engine.port,
                                       'refusedBy': by,
                                       'blocked': blocked, 'locked': locked})
             finally:
                 self._busy = False
+                # Again, now that it is over: the menu built above was built
+                # while busy, and went on offering "Cancel connecting".
+                self._retray()
 
         threading.Thread(target=work, daemon=True).start()
         return {'ok': True}
@@ -6309,8 +6350,12 @@ class Tray:
         if not code:
             code = DEFAULT_PICK
         if code.startswith('file:'):
-            base = os.path.basename(code[5:])
-            return base[:-5] if base.lower().endswith('.ovpn') else base
+            # "Netherlands · nl-024", as the page has it (nameOf in app.js).
+            base = re.sub(r'^\d+\.\d+s-', '', os.path.basename(code[5:]))
+            host = re.sub(r'^[a-z]{2}-[a-z0-9]{3}\.(?:prod|ws)\.', '', base,
+                          flags=re.I).split('.')[0]
+            country = countries.country_name(base[:2].lower())
+            return f'{country} · {host}' if country else host
         where, _, provider = code.partition(':')
         country, _, city = where.partition('/')
         name = countries.country_name(country)

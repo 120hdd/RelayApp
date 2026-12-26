@@ -287,7 +287,11 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
   content: ''; position: absolute; inset: 0 auto 0 0; width: 40%;
   background: var(--work);
   animation: sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  /* Held while there is nothing to wait for: it is not seen then, and the
+     page was drawn afresh for it all the same, behind every sheet too. */
+  animation-play-state: paused;
 }
+.card[data-busy='true'] .progress::after { animation-play-state: running; }
 @keyframes sweep {
   0%   { left: -40%; width: 40%; }
   55%  { left: 45%;  width: 55%; }
@@ -8709,7 +8713,7 @@ canvas.blob__body {
 #prefs .mc__name b { min-width: 0; }
 #prefs .mc__name .xp__logo { width: 13px; height: 13px; }
 #prefs .mc__why { grid-column: 2 / -1; margin: 0; font-size: 11.5px; line-height: 1.4; color: #ef6b6b; }
-#prefs .mc__none { padding: 14px 12px; margin: 0; }
+#prefs .scard.mc > .mc__none { padding: 14px 12px; margin: 0; }
 #prefs .mc__acts { padding-top: 10px; border-top: 1px solid rgb(var(--wash) / 0.06); justify-content: flex-end; gap: 14px; }
 #prefs .mc__sum { margin-right: auto; font-size: 11.5px; color: var(--text-off); }
 #prefs .mc__said { padding: 0 12px; margin: 0; }

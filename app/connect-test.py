@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The connect loop around the engine: what happens after a refusal.
+"""The connect loop around the engine: what happens after a refusal. And whose
+servers it is given to choose from.
 
-The engine is stubbed; everything here is main.Api's own retry logic.
+The engine is stubbed; everything here is main.Api's own logic.
 """
 
 import time
+import types
 
 import main
 
@@ -339,6 +341,82 @@ def test_connects_on_open_once_and_only_when_asked():
         main.save_settings, main.sys.argv = was
 
 
+def picker(signed, settings):
+    """An Api with two servers for each provider, and accounts for `signed`."""
+    main.save_settings = lambda data: None
+    api = main.Api()
+    api._settings = settings
+    every = [types.SimpleNamespace(file=f'{c}-{p}{c}.ovpn', country=c, provider=p)
+             for p in ('surfshark', 'windscribe', 'nordvpn', 'firefox',
+                       'proton')
+             for c in ('fr', 'jp')]
+    api._engine.servers = lambda: [
+        s for s in every
+        if api._engine.providers is None or s.provider in api._engine.providers]
+    api._engine.catalogue = lambda: []
+    api._provider_state = lambda: {
+        p: {'servers': 2, 'account': p in signed, 'waiting': 0,
+            'usable': p in signed} for p in main.accounts.PROVIDERS}
+    api._sync_providers()
+    return api
+
+
+def test_a_second_account_is_offered():
+    signed = {'windscribe'}
+    api = picker(signed, {'picked': 'de'})
+    assert api._settings['providers'] == ['windscribe'], api._settings
+    signed.add('surfshark')
+    assert api._sync_providers() == ['surfshark', 'windscribe'], api._settings
+    # And in a copy that kept only the first, from before this.
+    api = picker(signed, {'picked': 'de', 'providers': ['windscribe']})
+    assert api._engine.providers == {'surfshark', 'windscribe'}, api._settings
+
+
+def test_a_provider_switched_off_stays_off():
+    signed = {'windscribe', 'surfshark'}
+    api = picker(signed, {'picked': 'de'})
+    assert api.setProviders(['windscribe'])['providers'] == ['windscribe']
+    signed.add('nordvpn')
+    assert api._sync_providers() == ['nordvpn', 'windscribe'], api._settings
+    # Signed out of and in again, it is a new account like any other.
+    main.accounts.remove = lambda i: {'provider': 'surfshark', 'label': ''}
+    main.accounts.active = lambda provider: None
+    api._forget_provider = lambda provider: None
+    signed.discard('surfshark')
+    api.accountRemove('x')
+    signed.add('surfshark')
+    assert 'surfshark' in api._sync_providers(), api._settings
+
+
+def test_the_pick_when_its_provider_goes():
+    signed = {'windscribe', 'surfshark'}
+    for pick, left in (('file:fr-windscribefr.ovpn', 'file:fr-windscribefr.ovpn'),
+                       ('file:jp-surfsharkjp.ovpn', 'jp'),
+                       ('fr:surfshark', 'fr'), ('fr:windscribe', 'fr:windscribe'),
+                       ('fr/par', 'fr/par')):
+        r = picker(signed, {'picked': pick}).setProviders(['windscribe'])
+        assert r['ok'] and r['picked'] == left, (pick, r)
+
+
+def test_the_list_that_cannot_be_reached():
+    def refuse(*a, **k):
+        raise main.surfshark.ApiError('Connection reset by peer')
+    api = picker({'surfshark'}, {'picked': 'de'})
+    was, main.surfshark.write_configs = main.surfshark.write_configs, refuse
+    log, main._log_line = main._log_line, lambda *a: None
+    try:
+        api._unpinned_by_provider = lambda: {'surfshark': 142}
+        api._quick_pin = lambda provider: {'ok': True, 'for': provider}
+        r = api.surfsharkServers()
+        assert r['pin'] == {'ok': True, 'for': 'surfshark'}, r
+        assert r['ok'] and r['kept'] == 142 and 'reset' in r['unreached'], r
+        api._unpinned_by_provider = lambda: {'surfshark': 0}
+        r = api.surfsharkServers()
+        assert not r['ok'] and 'reset' in r['error'], r
+    finally:
+        main.surfshark.write_configs, main._log_line = was, log
+
+
 if __name__ == '__main__':
     test_connects_on_open_once_and_only_when_asked()
     print('ok test_connects_on_open_once_and_only_when_asked')
@@ -357,6 +435,12 @@ if __name__ == '__main__':
               test_a_relay_connection_is_not_watched):
         t()
         print(f'ok {t.__name__}')
+    for test in (test_a_second_account_is_offered,
+                 test_a_provider_switched_off_stays_off,
+                 test_the_pick_when_its_provider_goes,
+                 test_the_list_that_cannot_be_reached):
+        test()
+        print('ok', test.__name__)
     test_windscribe_refreshed_once_then_connects()
     print('ok test_windscribe_refreshed_once_then_connects')
     test_refresh_that_fails_is_not_retried()

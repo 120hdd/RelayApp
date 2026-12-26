@@ -46,6 +46,24 @@ def clean_port(value):
     return port
 
 
+def why(said):
+    """The reason in what a worker printed before it gave up, in words for a
+    row. It is the line after [fail] and the one under it; what follows is
+    advice for a terminal, and the last line of that used to be the whole
+    message."""
+    if 'no proxy for this account' in said:
+        return ('It did not come up: this server turned your account away '
+                'just now. Try another one.')
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        if line.startswith('[fail]'):
+            lines = [line[len('[fail]'):].strip(), *lines[i + 1:i + 2]]
+            break
+    else:
+        lines = lines[-1:]
+    return f'It did not come up. {" - ".join(lines)}'.strip()
+
+
 def bindable(port, host=paths.LOOPBACK_HOST):
     """Whether nothing is listening on the port right now."""
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -234,8 +252,7 @@ class Multi:
         if 'cannot listen on' in said:
             raise Refused(f'Something else is listening on {port}. '
                           'Choose another port.', 'port')
-        last = said.splitlines()[-1] if said else ''
-        raise Refused(f'It did not come up. {last}'.strip())
+        raise Refused(why(said))
 
     def running(self, port, slot=None):
         """The worker record on that port, when it is this slot's exit."""

@@ -319,8 +319,8 @@ function render() {
   const act = $('act');
   const visualState = state.mode === 'fail' ? 'fail'
     : (state.mode === 'off' && state.ended ? 'ended' : state.mode);
-  act.dataset.mode = state.blocked && state.mode !== 'busy' && state.mode !== 'on'
-    ? 'held' : state.mode === 'fail' ? 'off' : state.mode;
+  const held = state.blocked && state.mode !== 'busy' && state.mode !== 'on';
+  act.dataset.mode = held ? 'held' : state.mode === 'fail' ? 'off' : state.mode;
   // Owned here rather than switched off once in boot(). Adding an account is
   // a repaint and not a restart, so a button disabled at boot stayed disabled
   // for the rest of the session no matter what was signed in afterwards.
@@ -331,11 +331,12 @@ function render() {
   document.querySelector('.app').dataset.state = visualState;
   const orb = $('orb');
   orb.setAttribute('aria-disabled', String(!state.hasCredentials));
-  orb.setAttribute('aria-label', ({
+  orb.setAttribute('aria-label', held ? 'Disconnect' : ({
     off: 'Connect', ended: 'Connect', fail: 'Connect', busy: 'Cancel', on: 'Disconnect',
   })[visualState]);
   $('swap').dataset.state = visualState;
-  $('routeLabel').textContent = ({
+  // Held by the kill switch is not "secure relay", which is the idle word.
+  $('routeLabel').textContent = held ? 'BLOCKED' : ({
     // Said when there is something to press: the orb is the button.
     off: state.hasCredentials ? 'SECURE RELAY' : 'READY TO RELAY',
     busy: 'FINDING AN EXIT',
@@ -484,6 +485,30 @@ function favouritesFoot() {
   return foot;
 }
 
+/* The countries on offer and the search over them, changed together: with only
+   the first, a provider just switched on was in the list and could not be
+   found by its name. */
+function setCountries(list) {
+  state.countries = list;
+  state.fuse = new Fuse(list, {
+    keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
+  });
+}
+
+/* What was typed, as the start of a word in a country's name, its code or
+   other names, or one of its cities. Only when nothing has it, what merely
+   looks like it: "paris" used to answer with Spain and Paraguay, and never
+   with France, the cities not being searched at all. */
+function findCountries(q) {
+  const plain = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '');
+  const at = new RegExp('(^|[^\\p{L}\\p{N}])'
+    + plain(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+  const hits = state.countries.filter((c) => at.test(plain([
+    c.name, c.code, c.alias,
+    ...(c.cityList || []).flatMap((x) => [x.name, x.nick])].join('\n'))));
+  return hits.length ? hits : state.fuse.search(q).map((r) => r.item);
+}
+
 function drawList(query) {
   const list = $('list');
   const q = (query || '').trim();
@@ -517,7 +542,7 @@ function drawList(query) {
   paintTotals();
 
   let found = sortCountries(
-    q ? state.fuse.search(q).map((r) => r.item) : state.countries);
+    q ? findCountries(q) : state.countries);
   // A Testing servers run in progress: whatever has answered so far on top,
   // the latest first (see liftCountry), the rest in the order they were in.
   if (!q && state.landed && state.landed.length) {
@@ -774,6 +799,7 @@ function drawList(query) {
 
   const AT_ONCE = 14;
   found.slice(0, AT_ONCE).forEach((c, i) => list.append(...buildGroup(c, i)));
+  redrawExits();
   markCursor();
   // Restored after the first batch, and again once the tail lands: the list
   // is not tall enough to hold the old position until the rest of it is
@@ -802,6 +828,7 @@ function drawList(query) {
     rest.slice(at, at + AT_ONCE).forEach((c, i) =>
       batch.append(...buildGroup(c, AT_ONCE + at + i)));
     list.append(batch);
+    redrawExits();
     if (wasAt && list.scrollTop !== wasAt) list.scrollTop = wasAt;
     at += AT_ONCE;
     if (at < rest.length) later(more);
@@ -1300,6 +1327,7 @@ function showBlocked(why) {
   setIp($('exitIp'), '—', false);
   $('exitPlace').textContent = 'blocked';
   setStatus('BLOCKED', 'fail', why || 'The connection dropped. Nothing goes out until you reconnect', '');
+  $('statusWhere').dataset.why = '1';     // two lines, and the messages on a click
   render();
 }
 
@@ -1313,9 +1341,14 @@ window.onBlocked = (b) => {
 
 /* It went by itself and the kill switch is off: Windows is back as
    Disconnect would leave it, and the page says the connection is gone. */
-window.onDropped = () => {
+window.onDropped = (d) => {
   state.blocked = false;
   window.onDisconnected(null);
+  // Not a drop: a block the last window left behind, lifted by opening.
+  if (d && d.reason === 'lifted') {
+    setHint('Relay closed while the kill switch was blocking the internet. The block is lifted, and you are back on your own line.', true);
+    return;
+  }
   setStatus('DROPPED', 'fail', 'The connection went by itself', '');
   setHint('The connection dropped, and Windows went back to your own line (the kill switch is off).', true);
 };
@@ -3904,10 +3937,7 @@ function paintWork() {
 
 async function refreshPrefs() {
   const info = await window.pywebview.api.info();
-  state.countries = info.countries || state.countries;
-  state.fuse = new Fuse(state.countries, {
-    keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
-  });
+  setCountries(info.countries || state.countries);
   paintPrefs(info);
   state.favourites = info.favourites || state.favourites;
   state.sortBy = info.sortBy || state.sortBy;
@@ -4654,14 +4684,17 @@ function ready() {
 
 async function bootSteps() {
   const info = await window.pywebview.api.boot();
-  state.countries = info.countries || [];
+  setCountries(info.countries || []);
   state.picked = info.picked || 'de';
   state.way = info.mode || 'surfshark';
   state.systemProxy = info.systemProxy !== false;
   state.port = info.port || state.port;
-  state.fuse = new Fuse(state.countries, {
-    keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
-  });
+  // The stars and the order chosen before. Only Settings read them, so until
+  // it was opened no place had its star, and the lit sort was not the order
+  // the list was in.
+  state.favourites = info.favourites || [];
+  state.sortBy = info.sortBy || state.sortBy;
+  paintSort();
   paintPrefs(info);
 
   // Nothing to connect with, so the welcome goes up now - before the
@@ -4965,7 +4998,9 @@ $('netReset').addEventListener('click', async () => {
   if (wasOn && r && !r.cancelled) window.onDisconnected(null, false);
   if (r && r.ok) {
     said($('netResetSaid'), 'Done. Relay holds nothing now, and every program can go out again.', 'good');
-    if (state.mode !== 'on') setStatus(idleWord(), 'off', '', '');
+    // Held a moment ago: the home screen has to let go of it as well.
+    if (state.blocked) window.onDisconnected(null, false);
+    else if (state.mode !== 'on') setStatus(idleWord(), 'off', '', '');
   } else {
     said($('netResetSaid'), (r && r.error) || 'Nothing changed.', r && r.cancelled ? '' : 'bad');
   }
@@ -7239,7 +7274,9 @@ async function fetchSurfshark(btn) {
   acctBusy(false);
   busy(btn, false);
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
-  const [text, tone] = quickPinSaid(r.added
+  const [text, tone] = quickPinSaid(r.unreached
+    ? `Surfshark's list did not answer, so these are the ${r.kept} servers already here.`
+    : r.added
     ? `${r.added} new, ${r.total} in all.`
     : `All ${r.total} servers were already here.`, r.pin);
   said($('provSaid'), text, tone);
@@ -7717,7 +7754,9 @@ function backOne() {
 
 
 $('prefsMenu').addEventListener('click', (e) => {
-  const row = e.target.closest('.menu__row');
+  // Not the rows that hold a switch or a button of their own: they lead
+  // nowhere, and "nowhere" put the menu back to its top, off what they said.
+  const row = e.target.closest('.menu__row[data-goto]');
   if (row) showScreen(row.dataset.goto);
 });
 
@@ -7910,14 +7949,12 @@ async function commitUse() {
   // whose sign said NordVPN, until a search happened to redraw it.
   afterPoolChange({ countries: r.countries || state.countries });
 
-  // A pick naming a provider that has just been switched off would ask for
-  // exits the engine has been told not to offer, and come back "no servers
-  // in that folder for that country" - which is true, and no help at all.
-  // The country is still a good answer, so it falls back to that.
-  const [where, via] = String(state.picked || '').split(':');
-  if (via && !r.providers.includes(via)) {
-    state.picked = where;
-    await window.pywebview.api.remember(where);
+  // The pick, when it was of a provider that has just been switched off: its
+  // country instead. Worked out over there, because a pick of one server
+  // ("file:<config>") does not say here whose it is.
+  if (r.picked && r.picked !== state.picked) {
+    state.picked = r.picked;
+    await window.pywebview.api.remember(r.picked);
   }
   render();
 }
@@ -8480,7 +8517,7 @@ window.onReachDone = (r) => {
   paintQuick();
   $('reachBar').style.setProperty('--at', '0%');
   if (!r.ok) { said($('reachSaid'), r.error || 'Could not test.', 'bad'); return; }
-  state.countries = r.countries || state.countries;
+  setCountries(r.countries || state.countries);
   const wasOpen = state.openExits;
   state.exits = {};            // measured again, so the old detail is stale
   // Named, because a run is now about one place and the line under the list
@@ -8583,7 +8620,22 @@ function failReason(why) {
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
-async function toggleExits(code, after) {
+/* The servers that were open, under their row again after a full draw. Left
+   out, the row said "open" over nothing and took two presses to open. */
+function redrawExits() {
+  const code = state.openExits;
+  const holder = code && $('list').querySelector(`[data-exits="${CSS.escape(code)}"]`);
+  const row = holder && holder.closest('.row');
+  if (!row || hasExits(row)) return;
+  state.openExits = null;
+  toggleExits(code, row, true);
+}
+function hasExits(row) {
+  const next = row.nextElementSibling;
+  return !!next && next.classList.contains('exits');
+}
+
+async function toggleExits(code, after, still) {
   const open = state.openExits === code;
   state.openExits = open ? null : code;
   for (const el of document.querySelectorAll('.exits')) {
@@ -8613,7 +8665,8 @@ async function toggleExits(code, after) {
     list = (r && r.exits) || [];
     state.exits[code] = list;
   }
-  if (state.openExits !== code) return;   // toggled again while it loaded
+  // Toggled again while it loaded, or drawn by whoever asked first.
+  if (state.openExits !== code || hasExits(after)) return;
 
   const box = document.createElement('div');
   box.className = 'exits';
@@ -8687,7 +8740,7 @@ async function toggleExits(code, after) {
   const group = after.parentElement && after.parentElement.classList.contains('group')
     ? after.parentElement : null;
   if (group) group.classList.add('is-open');
-  slideOpen(box);
+  if (!still) slideOpen(box);
 }
 
 
@@ -9369,12 +9422,7 @@ async function dropRestore() {
 function afterPoolChange(r) {
   // Which list this is, before it is drawn (the favourites draw no hearts).
   if (r.source) state.sources = { ...(state.sources || {}), source: r.source };
-  if (r.countries) {
-    state.countries = r.countries;
-    state.fuse = new Fuse(state.countries, {
-      keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
-    });
-  }
+  if (r.countries) setCountries(r.countries);
   state.exits = {};
   // A different pool: whatever server list was open belongs to the old one.
   state.openExits = null;

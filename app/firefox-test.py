@@ -281,6 +281,7 @@ def main():
         check('Firefox\'s exits send the name and speak HTTP/1.1', e.sni is True)
         check('LocalExit still has none', px.LocalExit('127.0.0.1', 1).authz() == '')
 
+        import ssl
         seen = {}
 
         class Ctx:
@@ -308,12 +309,57 @@ def main():
             except OSError:
                 pass
             check('and without it for everyone else (it always did)', seen.get('name', 1) is None, seen)
+
+            # Windscribe is called by its name: without it uploads never
+            # finish. A line that cuts the name still gets a connection.
+            asked = []
+
+            class Served:
+                def getpeercert(self):
+                    return {'subjectAltName': (('DNS', '*.totallyacdn.com'),)}
+
+            class Line:
+                def __init__(self, named):
+                    self.named = named
+
+                def wrap_socket(self, raw, server_hostname=None):
+                    asked.append(server_hostname)
+                    if server_hostname and self.named:
+                        raise self.named
+                    return Served()
+
+            def windscribe_exit(named):
+                asked.clear()
+                w = px.Exit('1.2.3.4', 443, 'nl-024.totallyacdn.com', 'u', 'p')
+                w.ctx = Line(named)
+                return w
+
+            w = windscribe_exit(None)
+            w.connect()
+            check('Windscribe is asked by its name', asked == ['nl-024.totallyacdn.com'], asked)
+            check('...and still takes plain requests', w.connect_only is False)
+            w = windscribe_exit(ConnectionResetError('cut'))
+            w.connect()
+            w.connect()
+            check('a line that cuts the name: without it, and remembered',
+                  asked == ['nl-024.totallyacdn.com', None, None], asked)
+            w._unnamed_until = 0.0
+            w.connect()
+            check('...and the name is tried again later',
+                  asked[3:] == ['nl-024.totallyacdn.com', None], asked)
+            w = windscribe_exit(ssl.SSLCertVerificationError('not theirs'))
+            try:
+                w.connect()
+                refused = False
+            except ssl.SSLCertVerificationError:
+                refused = True
+            check('a wrong certificate is refused, not asked again',
+                  refused and len(asked) == 1, asked)
         finally:
             px.dial = real_dial
 
         # The chain Mozilla serves ends at a root Windows does not carry; the
         # PEM in the worker has to be a certificate OpenSSL accepts.
-        import ssl
         ctx = ssl.create_default_context()
         before = ctx.cert_store_stats()['x509_ca']
         ctx.load_verify_locations(cadata=px.FASTLY_ROOT)

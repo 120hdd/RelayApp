@@ -1307,6 +1307,10 @@ class Engine:
         nearly every country "Blocked here", and 213 of its 256 failures
         were refusals of an account that had since been replaced - while the
         line itself had filtered three.
+
+        And an answer in no time at all goes, being this computer's own (see
+        answered_here; before that was asked, such times were kept). An exit
+        that also took the account did answer: only its time is unknown.
         """
         now = time.time()
         since = {}
@@ -1327,6 +1331,10 @@ class Engine:
                             since[path] = 0
                     if at < since[path]:
                         continue
+            elif rec.get('ms') == 0:
+                if not rec.get('ok'):
+                    continue
+                rec = {**rec, 'ms': None}
             out[name] = rec
         return out
 
@@ -1511,7 +1519,24 @@ class Engine:
         return paths.exit_port(paths.PROTON_PROXY_SUFFIX, server.path)
 
     @staticmethod
-    def tcp_ping(ip, port=443, timeout=4, bind=None):
+    def answered_here(timeout=0.5):
+        """Whether something on this computer answers for every address.
+
+        Another VPN app's tunnel does, and so does this app's own: it takes
+        the connection itself and dials afterwards. Every exit then "answers"
+        in no time, the dead ones too, and the list said 0 ms beside Canada.
+        Asked with an address that belongs to nobody (RFC 5737).
+        """
+        if px.VIA:
+            return False
+        try:
+            socket.create_connection(('192.0.2.1', 443), timeout).close()
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def tcp_ping(ip, port=443, timeout=4, bind=None, hello=False, name=None):
         """How long the address takes to answer, and nothing else.
 
         This is the number that belongs beside a location, and it was not
@@ -1526,9 +1551,13 @@ class Engine:
         the verdict wants a full handshake and the ping wants none of it, and
         timing part of a longer conversation would keep giving the answer
         that conversation had rather than the one the address has.
+
+        With `hello`, through a TLS hello as well: for when the connection
+        alone proves nothing - see answered_here. `name` is said in it, to
+        the exits that hang up without.
         """
         began = time.monotonic()
-        if px.VIA:
+        if px.VIA or hello:
             # Through a proxy, its `200` comes back from the proxy itself
             # before the exit has been reached, so the time to that says
             # nothing. A TLS hello does go all the way, and its answer is
@@ -1538,7 +1567,7 @@ class Engine:
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
-                sock = ctx.wrap_socket(sock)
+                sock = ctx.wrap_socket(sock, server_hostname=name)
             except Exception:
                 sock.close()
                 raise
@@ -1804,6 +1833,7 @@ class Engine:
         done, total = 0, len(pool)
         progress({'phase': 'testing', 'done': 0, 'total': total, 'login': login})
         held = provider_gate(pool, per_provider)
+        local = self.answered_here()
 
         """Two passes, because the two questions cost different amounts.
 
@@ -1821,12 +1851,10 @@ class Engine:
         def ping_one(s):
             if self.cancelled.is_set():
                 raise Stopped('cancelled')
-            ip, _host = px.read_config(s.path)
             with held(s):
                 if self.cancelled.is_set():
                     raise Stopped('cancelled')
-                return self.tcp_ping(ip, self.ping_port(s),
-                                     timeout=timeout), ip
+                return self._ping(s, timeout, local)
 
         answered = []
         missed = []
@@ -1868,7 +1896,7 @@ class Engine:
 
         pinged = answered + missed
         back = self._second_look(missed, found, timeout, progress, total,
-                                 held)
+                                 held, local)
         answered += back
         # Missed once, and a stop came before the second look was through.
         doubt = ({s.file for s in missed} - {s.file for s in back}
@@ -1986,6 +2014,18 @@ class Engine:
                                      'check': rec.get('check') or 'ping'}
         self._save_reach(found)
 
+    def _ping(self, s, timeout, local):
+        """(seconds, address) for one exit."""
+        ip, host = px.read_config(s.path)
+        said = {}
+        if (local or px.VIA) and px.needs_name(host):
+            said['name'] = host
+        if local:
+            return self.tcp_ping(ip, paths.exit_port(host, s.path), timeout,
+                                 hello=True, **said), ip
+        return self.tcp_ping(ip, self.ping_port(s), timeout=timeout,
+                             **said), ip
+
     def _alive_first(self, answered, before, found, timeout, width, held,
                      progress):
         """The exits worth signing in to: those that answer a handshake.
@@ -2047,7 +2087,7 @@ class Engine:
         return alive
 
     def _second_look(self, missed, found, timeout, progress, total,
-                     held=None):
+                     held=None, local=False):
         """Ask the ones that did not answer again, quietly and narrowly.
 
         Measured, and the reason this exists. A run over 389 addresses left
@@ -2090,8 +2130,7 @@ class Engine:
             if time.time() > deadline or self.cancelled.is_set():
                 raise OSError('skipped')
             with held(s):
-                return self.tcp_ping(px.read_config(s.path)[0],
-                                     self.ping_port(s), timeout=wait)
+                return self._ping(s, wait, local)[0]
 
         ex = cf.ThreadPoolExecutor(max_workers=SECOND_LOOK_WIDTH)
         try:
@@ -3046,9 +3085,13 @@ class Engine:
         proxy = f'http://127.0.0.1:{self.port}'
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        # Marked as ours, so the worker asks the exit whatever the split
+        # tunnel says (px.OWN_CHECK). urllib puts this header on the CONNECT
+        # and leaves it off the request inside.
         req = urllib.request.Request(
             'https://www.cloudflare.com/cdn-cgi/trace',
-            headers={'User-Agent': px.UA_BROWSER})
+            headers={'User-Agent': px.UA_BROWSER,
+                     'Proxy-Authorization': px.OWN_CHECK})
         with opener.open(req, timeout=timeout) as r:
             body = r.read(4096).decode('utf-8', 'replace')
         seen = dict(line.split('=', 1) for line in body.splitlines()

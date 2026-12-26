@@ -176,9 +176,9 @@ def _install_engine(engine, px):
     def running(self):
         return getattr(self, '_demo_rec', None)
 
-    def disconnect(self, quiet=False, hold=False):
+    def disconnect(self, *args, **kw):
         self._demo_rec = None
-        return original_disconnect(self, quiet, hold)
+        return original_disconnect(self, *args, **kw)
 
     def traffic(self):
         rec = self.running()
@@ -249,6 +249,7 @@ def _install_engine(engine, px):
     E.hosts = hosts
     E.ask_exit = ask_exit
     E.tcp_ping = staticmethod(tcp_ping)
+    E.answered_here = staticmethod(lambda timeout=0: False)
     E.verify = verify
     E.current_ip = current_ip
     E.lan_clients = lan_clients

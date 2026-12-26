@@ -71,21 +71,28 @@
   // numbers from stepping, the same way the home's meter does.
   const shown = { down: 0, up: 0 };
   const want = { down: 0, up: 0 };
+  // Asked for only while there is a gap to close: a frame spent on numbers
+  // that stay the same is the processor's time for nothing.
+  let asked = 0;
   function paint() {
+    asked = 0;
     for (const k of ['down', 'up']) {
-      shown[k] += (want[k] - shown[k]) * 0.25;
+      const gap = want[k] - shown[k];
+      shown[k] = Math.abs(gap) < 50 ? want[k] : shown[k] + gap * 0.25;
       const [v, u] = rate(shown[k]);
       document.getElementById(k).textContent = v;
       document.getElementById(k + 'Unit').textContent = u;
     }
-    requestAnimationFrame(paint);
+    if (shown.down !== want.down || shown.up !== want.up) ask();
   }
+  function ask() { if (!asked) asked = requestAnimationFrame(paint); }
   window.onTraffic = (t) => {
     if (!t || !t.live) return;
     want.down = t.downRate || 0;
     want.up = t.upRate || 0;
+    ask();
   };
-  requestAnimationFrame(paint);
+  ask();
 </script>
 </body>
 </html>
