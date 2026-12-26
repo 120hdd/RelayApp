@@ -108,6 +108,8 @@ object Tone {
 
     val ok get() = if (light) Color(0xFF0C9C72) else Color(0xFF61EFBF)
     val work get() = if (light) Color(0xFFB7791F) else Color(0xFFFFC761)
+    /** A favourite. Its own yellow, not the amber of a middling ping. */
+    val star get() = if (light) Color(0xFFE0A800) else Color(0xFFFFE27A)
     val fail get() = if (light) Color(0xFFD23B54) else Color(0xFFFF8F9B)
     val failBg = Color(0x80651D2C)
     val focus get() = if (light) Color(0xFF0C9C72) else Color(0xFF74E4C2)

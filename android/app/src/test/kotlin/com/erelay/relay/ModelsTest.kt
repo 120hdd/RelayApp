@@ -146,4 +146,15 @@ class ModelsTest {
         assertEquals(4, got.maxIps)
         assertEquals("Nothing to pin.", got.blockers.single().say)
     }
+
+    /** Four providers' marks fit a row; from five on it is three and how many more. */
+    @Test fun marksFitTwoByTwo() {
+        val by = mapOf("proton" to 1, "firefox" to 2, "nordvpn" to 3, "windscribe" to 4, "surfshark" to 5)
+        assertEquals(listOf("surfshark", "windscribe", "nordvpn") to 2, com.erelay.relay.ui.marksOf(by))
+        assertEquals(listOf("surfshark", "windscribe", "nordvpn", "proton") to 0,
+            com.erelay.relay.ui.marksOf(by - "firefox"))
+        // One with no servers here is not there, and one not known yet goes last.
+        assertEquals(listOf("nordvpn", "newvpn") to 0,
+            com.erelay.relay.ui.marksOf(mapOf("newvpn" to 1, "nordvpn" to 1, "proton" to 0)))
+    }
 }

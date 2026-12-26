@@ -29,7 +29,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -47,7 +46,6 @@ import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val FILL = Brush.horizontalGradient(listOf(Color(0xFF1FCF8F), Color(0xFF22BFAE)))
 private val INK = Color(0xFF04201A)
 private val ASK = Color(0xFFFF8F9B)
 
@@ -58,10 +56,11 @@ private const val STOP_ASK_MS = 2000L
  * Testing servers, as the desktop's pill in the country list: which servers
  * are alive on this line, over the whole list, signing in to nothing.
  *
- * At rest a quiet chip. Running, it is filled - a saturated teal that leans
- * green - with dark ink, and the numbers in it are the progress; the needle of
- * its gauge, and only the needle, turns by how far the run has got. When it
- * ends it ticks, says how many are alive, and goes back to being a chip.
+ * At rest a quiet outline. Running, a light goes round that outline, as it
+ * does round a country's bolt: the same thing is happening, over the whole
+ * list. The numbers in it are the progress, and the needle of its gauge turns
+ * by how far the run has got. When it ends it ticks, says how many are alive
+ * with its border lit all the way, and goes back to being an outline.
  * Holding it says what it is for.
  *
  * Stopping takes two presses: the first turns it into STOP? for two seconds,
@@ -81,7 +80,6 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
             ticked = false
         }
     }
-    val lit = running || ticked
     var asking by remember { mutableStateOf(false) }
     LaunchedEffect(asking) { if (asking) { delay(STOP_ASK_MS); asking = false } }
     val ask by animateFloatAsState(if (asking && running) 1f else 0f, tween(180), label = "ask")
@@ -93,7 +91,7 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
     val target = if (running) reach.progress else if (ticked) 1f else 0f
     val p by animateFloatAsState(target,
         if (target == 0f) snap() else tween(900, easing = FastOutSlowInEasing), label = "needle")
-    val fill by animateFloatAsState(if (lit) 1f else 0f, tween(350), label = "fill")
+    val done by animateFloatAsState(if (ticked) 1f else 0f, tween(if (ticked) 120 else 450), label = "done")
     val tick by animateFloatAsState(if (ticked) 1f else 0f, tween(300), label = "tick")
     // With the relay on, the run dials from the server: the pill wears the
     // relay chip's green line, as the card on Home does.
@@ -109,7 +107,7 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
         }
         else -> "Testing servers"
     }
-    val ink = lerp(Tone.text, INK, fill)
+    val ink = lerp(Tone.text, INK, ask)
     val shape = CircleShape
     Row(
         Modifier
@@ -117,12 +115,11 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
             .onSizeChanged { if (!asking) wide = it.width }
             .widthIn(min = if (asking && running) with(LocalDensity.current) { wide.toDp() } else 0.dp)
             .alpha(if (other) 0.45f else 1f)
+            .ledRing(running && !asking, done)
             .clip(shape)
-            .background(Tone.card)
             .border(1.dp + 0.5.dp * relayLine,
-                lerp(Tone.wash.copy(alpha = 0.1f), Tone.teal.copy(alpha = 0.85f), relayLine)
-                    .let { it.copy(alpha = it.alpha * (1f - fill)) }, shape)
-            .background(FILL, alpha = fill)
+                if (running || ticked) Tone.ok.copy(alpha = 0.24f)
+                else lerp(Tone.wash.copy(alpha = 0.14f), Tone.teal.copy(alpha = 0.85f), relayLine), shape)
             .background(ASK.copy(alpha = ask))
             .press(shape = shape, feel = null, onHold = onHold) {
                 when {
@@ -138,7 +135,7 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Gauge(p, tick, tint = if (lit) INK else Tone.teal)
+        Gauge(p, tick, tint = lerp(Tone.teal, INK, ask))
         Spacer(Modifier.width(7.dp))
         Text(label, style = Type.strong.copy(fontSize = 12.5.sp, color = ink), maxLines = 1)
     }

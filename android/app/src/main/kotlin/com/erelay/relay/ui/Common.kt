@@ -120,6 +120,8 @@ fun Modifier.press(
     sink: Boolean = false,
     feel: HapticFeedbackType? = HapticFeedbackType.ContextClick,
     source: MutableInteractionSource? = null,
+    /** The wash under the finger. Off for a control that lights by itself (LedButton). */
+    wash: Boolean = true,
     /** Held down rather than pressed. */
     onHold: (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -147,7 +149,7 @@ fun Modifier.press(
         }
         .drawWithContent {
             drawContent()
-            if (lit > 0.01f) {
+            if (wash && lit > 0.01f) {
                 drawOutline(shape.createOutline(size, layoutDirection, this),
                     Tone.wash.copy(alpha = (if (Tone.light) 0.06f else 0.09f) * lit))
             }
