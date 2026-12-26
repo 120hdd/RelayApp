@@ -70,6 +70,20 @@ for kept in ('Relay 0.4.5, Windows 10.0.26300', 'routeWith: tun', 'webrtcGuard: 
              '45x  FAIL socks5 <site>:21114', 'CONNECT <site>:443: timed out'):
     check(f'"{kept}" is', kept in text)
 
+print('the same on Linux')
+os.environ.update(USERNAME='', USER='leila')
+text = report.build('0.4.7', 'Ubuntu 24.04.5 LTS, ubuntu:GNOME, wayland', SETTINGS,
+                    providers=['proton'], log=(
+                        '2026-12-10 01:00:00  FAIL  /home/leila/.local/share/Relay/x.json: gone\n'
+                        '2026-12-10 01:00:01  FAIL  nl-ams.pv.4445.node-nl-07.protonvpn.net_62.0.0.1.ovpn: '
+                        'timed out for leila'))
+for private in ('leila', 'node-nl', '62.0.0.1'):
+    check(f'{private} is not in it', private in text.lower(), False)
+for kept in ('Relay 0.4.7, Ubuntu 24.04.5 LTS, ubuntu:GNOME, wayland',
+             'FAIL <home>/.local/share/Relay/', 'nl-ams Proton VPN: timed out'):
+    check(f'"{kept}" is', kept in text)
+check('what this runs on is said', all(report.system()))
+
 print('the address')
 url, paste = report.issue_url('Problem report', 'short\nand & odd? #1')
 got = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)

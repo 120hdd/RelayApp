@@ -5056,17 +5056,12 @@ class Api:
         hide = {s for s in hide if s.lower() not in (
             'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn',
             'proton', 'proton vpn', 'uid')}
-        try:
-            ver = sys.getwindowsversion()
-            windows = f'Windows {ver.major}.{ver.minor}.{ver.build}'
-        except AttributeError:
-            windows = sys.platform
         now = dict(self._settings, webrtcGuard=self._engine.webrtc_guard,
                    killSwitch=self._engine.kill_switch,
                    systemProxy=self._engine.set_system_proxy,
                    routeWith=self._engine.route_with)
         return {'ok': True, 'text': report.build(
-            app_version(), windows, now,
+            app_version(), report.system()[1], now,
             split=split.clean(self._settings.get('split'))[0],
             providers=sorted({str(a.get('provider')) for a in roster}),
             connected=bool(self._engine.running()),
@@ -5079,7 +5074,7 @@ class Api:
         where the page put it, and the form says so."""
         import report
         url, paste = report.issue_url(
-            f'Problem report: Relay {app_version()} on Windows',
+            f'Problem report: Relay {app_version()} on {report.system()[0]}',
             str(text or '')[:60_000])
         try:
             os.startfile(url)
@@ -7662,7 +7657,7 @@ def main():
     if paths.DEMO:
         demo.install_api(Api, accounts)
     if sys.platform.startswith('linux'):
-        lin.install_api(Api, Tray, webview)
+        lin.install_api(Api, Tray, WidgetApi, webview)
     api = Api()
     undo = install_safety(api)
 

@@ -9,7 +9,7 @@ import paths
 from lin import gtkwin, host
 
 
-def install(Api, Tray, webview):
+def install(Api, Tray, WidgetApi, webview):
     gtkwin.prepare()
 
     def resetNetwork(self):
@@ -111,9 +111,14 @@ def install(Api, Tray, webview):
     Api.copy, Api.paste = copy, paste
     Api.showExport, Api.openPlace = showExport, openPlace
     Api.startWindowDrag = startWindowDrag
-    # It watches for a newer Windows release to install by itself. The button
-    # in About still looks, and opens the page.
-    Api._watch_updates = lambda self: None
+
+    def carry(self, x, y):
+        """The widget, on its way with the pointer (lin/ui/carry.js)."""
+        widget = self._api._widget
+        if widget:
+            gtkwin.carry(gtkwin.find(widget.title), x, y)
+
+    WidgetApi.carry = carry
 
     start = Tray.start
 

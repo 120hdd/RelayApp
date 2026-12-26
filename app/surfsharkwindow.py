@@ -69,6 +69,12 @@ def size_for(screen_height):
     return SIZE[0], max(560, min(SIZE[1], screen_height - 90))
 
 
+def screen_height():
+    """gtkwin.screen_height on Linux."""
+    import ctypes
+    return ctypes.windll.user32.GetSystemMetrics(1)
+
+
 def signed_in_at(address):
     """Whether an address is a page only somebody signed in is shown."""
     parts = urllib.parse.urlsplit(address or '')
@@ -127,8 +133,7 @@ def run(argv):
         pass
 
     try:
-        import ctypes
-        width, height = size_for(ctypes.windll.user32.GetSystemMetrics(1))
+        width, height = size_for(screen_height())
     except Exception:
         width, height = size_for(768)
 

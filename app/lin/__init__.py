@@ -68,6 +68,6 @@ def install():
             raise SystemExit(0)
 
 
-def install_api(Api, Tray, webview):
+def install_api(Api, Tray, WidgetApi, webview):
     from lin import api
-    api.install(Api, Tray, webview)
+    api.install(Api, Tray, WidgetApi, webview)

@@ -385,6 +385,33 @@ def set_location(value):
         raise OSError(str(e))
 
 
+# -- About: a newer release, and a report ------------------------------------
+
+PACKAGE = re.compile(r'relay-vpn_[\w.+~-]+_amd64\.deb')
+
+
+def with_package(releases):
+    """The releases that have this package in them. One made for Windows
+    alone is nothing to offer here."""
+    return [r for r in releases if isinstance(r, dict) and any(
+        PACKAGE.fullmatch(str(a.get('name') or ''))
+        for a in r.get('assets') or () if isinstance(a, dict))] \
+        if isinstance(releases, list) else []
+
+
+def system():
+    """report.system: 'Linux', and which one, on which desktop."""
+    import platform
+    try:
+        name = platform.freedesktop_os_release().get('PRETTY_NAME') or 'Linux'
+    except OSError:
+        name = 'Linux'
+    here = [os.environ.get(k, '') for k in ('XDG_CURRENT_DESKTOP',
+                                            'XDG_SESSION_TYPE')]
+    return 'Linux', ', '.join(
+        [name, *(v for v in here if re.fullmatch(r'[\w:.-]{1,40}', v))])
+
+
 # -- the pinner --------------------------------------------------------------
 
 def pin_argv(self, folder, out, route, port, max_ips, test):
@@ -451,9 +478,23 @@ def install():
     pin.system_proxy = gproxy.current
     pin.Pin._argv = pin_argv
 
+    import updates
+    newest = updates.newest
+    updates.newest = lambda releases: newest(with_package(releases))
+    import report
+    report.system = system
+
+    import linepage
     import nordwindow
-    from lin import gtkwin
+    import protonwindow
+    import surfsharkwindow
+    from lin import captcha, gtkwin
     nordwindow.proxy_argument = gtkwin.sign_in_through
+    surfsharkwindow.screen_height = gtkwin.screen_height
+    linepage.windows_proxy = gproxy.is_set
+    import uishot
+    uishot.shot = gtkwin.shot
+    protonwindow.Window, protonwindow.target = captcha.Window, captcha.target
 
     import engine
     engine.program_on = program_on

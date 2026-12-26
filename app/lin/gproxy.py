@@ -126,6 +126,16 @@ def current():
     except OSError:
         return None
 
+
+def is_set():
+    """Whether the desktop goes out by a proxy at all, its address given or
+    worked out: linepage.windows_proxy."""
+    try:
+        return _text(read_current()[(ROOT, 'mode')]) in ('manual', 'auto')
+    except OSError:
+        return False
+
+
 class SystemProxy:
     """Sets the desktop's proxy, and holds on to what was there before."""
 

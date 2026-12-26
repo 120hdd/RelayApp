@@ -15,6 +15,7 @@ through scrub().
 
 import os
 import re
+import sys
 import urllib.parse
 
 import updates
@@ -27,8 +28,8 @@ PASTE = ('The report is on your clipboard. Delete this line and press Ctrl+V '
          'here.')
 
 PROVIDERS = {'prod': 'Surfshark', 'ws': 'Windscribe', 'nv': 'NordVPN',
-             'fx': 'Firefox VPN'}
-EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx)\.'
+             'fx': 'Firefox VPN', 'pv': 'Proton VPN'}
+EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv)\.'
                   r'[^\s:\'"]+', re.I)
 
 # The settings a report carries: each is a switch or a word out of a list.
@@ -38,6 +39,16 @@ SETTINGS = ('routeWith', 'systemProxy', 'killSwitch', 'webrtcGuard',
 
 _SECRET_KEY = re.compile(r'pass|key|host|pin$|user|domain|token|secret|label',
                          re.I)
+
+
+def system():
+    """What Relay is running on: in a word, and with its version. On Linux
+    lin/host.py answers instead."""
+    try:
+        ver = sys.getwindowsversion()
+    except AttributeError:
+        return sys.platform, sys.platform
+    return 'Windows', f'Windows {ver.major}.{ver.minor}.{ver.build}'
 
 
 def secrets_in(value, key=''):
@@ -54,7 +65,7 @@ def secrets_in(value, key=''):
 
 def scrub(text, secrets=()):
     """The text without addresses, sites, mail addresses, tokens, or the
-    name this person's Windows account has."""
+    name this person's own account on the computer has."""
     text = str(text)
     for s in sorted(secrets, key=len, reverse=True):
         text = text.replace(s, '<private>')
@@ -65,6 +76,7 @@ def scrub(text, secrets=()):
     text = re.sub(r'\b[a-z][a-z0-9+.-]*://\S+', '<url>', text, flags=re.I)
     text = re.sub(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', '<email>', text)
     text = re.sub(r'\b[A-Z]:\\Users\\[^\\\s\'"]+', '<home>', text, flags=re.I)
+    text = re.sub(r'(?<![\w/.])/home/[^/\s\'":]+', '<home>', text)
     # The target of a request, whatever it looks like: a machine on the
     # person's own network has a name with no dot in it.
     text = re.sub(r'\b(CONNECT|socks5) (?!<)\S+?(:\d+)(?=[\s:]|$)',
@@ -78,9 +90,9 @@ def scrub(text, secrets=()):
                       r'[\w-]+\.(?:py|exe|dll|log|json)', m.group(0), re.I)
                   else '<site>', text, flags=re.I)
     text = re.sub(r'\b(?=\w*\d)[A-Za-z0-9_+/=-]{24,}', '<token>', text)
-    me = os.environ.get('USERNAME') or ''
-    if len(me) >= 3:
-        text = re.sub(rf'\b{re.escape(me)}\b', '<me>', text, flags=re.I)
+    for me in {os.environ.get('USERNAME') or '', os.environ.get('USER') or ''}:
+        if len(me) >= 3:
+            text = re.sub(rf'\b{re.escape(me)}\b', '<me>', text, flags=re.I)
     return text
 
 
@@ -143,12 +155,12 @@ def log_summary(text, secrets=(), lines=600, most=12):
     return [f'{last[s]}  {count[s]}x  {s}' for s in top]
 
 
-def build(version, windows, settings, split=None, providers=(),
+def build(version, runs_on, settings, split=None, providers=(),
           connected=False, errors='', log='', secrets=()):
     """The whole text."""
     split = split or {}
     out = ['What happened, and what did you expect?', '', '', '',
-           f'Relay {version}, {windows}',
+           f'Relay {version}, {runs_on}',
            f'Connected now: {"yes" if connected else "no"}',
            f'Accounts: {", ".join(providers) or "none"}']
     for key in SETTINGS:

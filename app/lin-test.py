@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -22,7 +23,9 @@ for name in ('fcntl', 'pwd'):
 
 import split                                                 # noqa: E402
 import tun                                                   # noqa: E402
-from lin import gproxy, gtkwin, host, root_helper, tunnel, wording  # noqa: E402
+import updates                                               # noqa: E402
+from lin import (captcha, gproxy, gtkwin, host, root_helper, tunnel,  # noqa: E402
+                 wording)
 
 LISTING = """org.gnome.system.proxy autoconfig-url ''
 org.gnome.system.proxy ignore-hosts ['localhost', '127.0.0.0/8', '::1']
@@ -96,6 +99,12 @@ class Proxy(unittest.TestCase):
                 ('MATE', 'mate', True), ('', '', False)):
             env = {'XDG_CURRENT_DESKTOP': desktop, 'DESKTOP_SESSION': session}
             self.assertEqual(gproxy.chrome_follows(env), follows, desktop)
+
+    def test_whether_one_is_set(self):
+        self.assertFalse(gproxy.is_set())
+        for mode in ('manual', 'auto'):
+            self.gs.now[(gproxy.ROOT, 'mode')] = f"'{mode}'"
+            self.assertTrue(gproxy.is_set())
 
     def test_empty_list(self):
         self.gs.now[(gproxy.ROOT, 'ignore-hosts')] = '@as []'
@@ -322,6 +331,75 @@ class Window(unittest.TestCase):
         self.assertIsNone(gtkwin.restored({'left': 1}, (1, 1), None))
 
 
+    def test_widget_corner(self):
+        screens = [(0, 27, 1920, 1053), (1920, 0, 1280, 720)]
+
+        def work_at(x=None, y=None):
+            return screens[1 if x is not None and x >= 1920 else 0]
+        size = (224, 76)
+        self.assertEqual(gtkwin.corner(None, size, work_at), (1680, 988))
+        self.assertEqual(gtkwin.corner([40, 300], size, work_at), (40, 300))
+        # Off the edge, under the top bar, or on a screen that has gone.
+        self.assertEqual(gtkwin.corner([1800, 0], size, work_at), (1696, 27))
+        self.assertEqual(gtkwin.corner([1850, 0], size, work_at), (1920, 0))
+        self.assertEqual(gtkwin.corner([-90, 5], size, work_at), (0, 27))
+        self.assertEqual(gtkwin.corner([2600, 900], size, lambda *_: screens[0]),
+                         (1696, 900))
+        self.assertIsNone(gtkwin.corner(None, size, lambda *_: None))
+
+    def test_whole_script(self):
+        """The bytes WebKit reads are the script, all of it."""
+        for script in ('f("x")', 'f("Connecting…")', 'f("São Paulo · 🇧🇷")'):
+            given = gtkwin.whole(script)
+            self.assertEqual(given.encode()[:len(given)].decode(), script)
+
+    def test_small_window_facts(self):
+        self.assertIn('dataset.card', gtkwin.page_facts(False, True, card=True))
+        self.assertNotIn('dataset.card', gtkwin.page_facts(True, True))
+
+
+class Captcha(unittest.TestCase):
+    def test_place(self):
+        self.assertEqual(captcha.in_window((40.4, 100, 600, 801), 2),
+                         (20, 50, 300, 400))
+        self.assertEqual(captcha.in_window((-3, 0, 0, 0), 1), (0, 0, 1, 1))
+
+    def test_one_answer(self):
+        w = captcha.Window.__new__(captcha.Window)
+        w._answer, w._done, w._view = {}, threading.Event(), None
+        said = types.SimpleNamespace(is_string=lambda: True,
+                                     to_string=lambda: 'tok')
+        view = types.SimpleNamespace(evaluate_javascript_finish=lambda t: said)
+        w._heard(view, None)
+        w._end({'unavailable': 'late'})
+        self.assertEqual(w.wait(), {'token': 'tok'})
+
+    def test_no_window_to_go_in(self):
+        with self.assertRaises(OSError):
+            captcha.Window(captcha.target('https://x', None, [1, 2, 3, 4]))
+
+
+class About(unittest.TestCase):
+    def test_only_releases_with_a_package(self):
+        def release(tag, *names):
+            return {'tag_name': tag, 'html_url': 'https://github.com/120hdd/RelayApp/x',
+                    'assets': [{'name': n} for n in names]}
+        both = release('desktop-v0.5.0', 'Relay-windows-x64-0.5.0.zip',
+                       'relay-vpn_0.5.0-1_amd64.deb', 'relay-vpn_0.5.0-1_amd64.deb.sha256')
+        alone = release('desktop-v0.6.0', 'Relay-windows-x64-0.6.0.zip')
+        found = updates.newest(host.with_package([alone, both, 'x']))
+        self.assertEqual(found[1], 'desktop-v0.5.0')
+        self.assertIsNone(updates.newest(host.with_package({'message': 'limit'})))
+
+    def test_system(self):
+        with mock.patch('platform.freedesktop_os_release', create=True,
+                        return_value={'PRETTY_NAME': 'Ubuntu 24.04.5 LTS'}), \
+                mock.patch.dict(os.environ, {'XDG_CURRENT_DESKTOP': 'ubuntu:GNOME',
+                                             'XDG_SESSION_TYPE': 'wayland'}):
+            self.assertEqual(host.system(), (
+                'Linux', 'Ubuntu 24.04.5 LTS, ubuntu:GNOME, wayland'))
+
+
 class Programs(unittest.TestCase):
     def test_names(self):
         self.assertEqual(host.normalize_app('/opt/Telegram/Telegram'), 'telegram')
@@ -375,7 +453,7 @@ class Wording(unittest.TestCase):
         js = wording.swap(self.read('ui', 'app.js'), wording.APP_JS, 'app.js')
         for name, table in wording.FRAMES.items():
             out = wording.swap(self.read('ui', name), table, name)
-            if name != 'overlay.html':
+            if name.endswith('.js'):
                 self.assertIn('relayFrames.next(', out)
         for name, table in wording.PYTHON.items():
             compile(wording.swap(self.read(name), table, name), name, 'exec')

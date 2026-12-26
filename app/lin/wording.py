@@ -127,7 +127,14 @@ FRAMES = {
         ('Math.min(0.05, (now - last) / 1000)',
          'Math.min(window.relaySoft ? 0.25 : 0.05, (now - last) / 1000)'),
     ],
+    'widget.html': [
+        ('</style>', '</style>\n<link rel="stylesheet" href="card.css">'),
+        ('<script src="mercury.js"></script>',
+         '<script src="mercury.js"></script>\n<script src="carry.js"></script>'),
+        ('if (far) window.pywebview.api.moved();', 'if (far) relayCarry.drop();'),
+    ],
     'overlay.html': [
+        ('</style>', '</style>\n<link rel="stylesheet" href="card.css">'),
         ('{ .live { animation: none; } }',
          '{ .live { animation: none; } }\n'
          '  html[data-soft] .live { animation: none; }'),
@@ -158,7 +165,7 @@ PYTHON = {
         ('Windows keeps that name for itself', 'Windows does not allow that name'),
     ],
     'updates.py': [
-        ('GitHub did not list a Windows release', 'GitHub did not list a release'),
+        ('GitHub did not list a Windows release', 'GitHub did not list a Linux release'),
     ],
 }
 

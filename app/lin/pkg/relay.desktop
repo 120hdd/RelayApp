@@ -7,5 +7,5 @@ Exec=relay
 Icon=relay
 Terminal=false
 Categories=Network;
-Keywords=VPN;Proxy;Tunnel;Surfshark;Windscribe;NordVPN;
+Keywords=VPN;Proxy;Tunnel;Surfshark;Windscribe;NordVPN;Firefox;Proton;
 StartupWMClass=Relay

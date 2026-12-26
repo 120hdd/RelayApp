@@ -19,6 +19,8 @@ _last = {}            # window uid: the last placement seen while on screen
 _spot = {}            # window uid: where it belongs, for the speed window
 _proxy = [None]       # the port the next window goes through, or None
 _prepared = []
+_context = []         # WebKit's own way of making a browser context
+_soft = [False]       # drawn by the processor: drawn_by_processor()
 
 
 def _gui():
@@ -95,11 +97,58 @@ def leave():
     os._exit(0)
 
 
-def page_facts(soft, chrome):
-    """What the page has to know before its first line runs."""
+def page_facts(soft, chrome, card=False):
+    """What the page has to know before its first line runs. `card`: it is one
+    of the two small windows, and what is outside its round corners is seen
+    through."""
     return ((soft and "window.relaySoft = true;"
              "document.documentElement.dataset.soft = '';" or '')
-            + ('' if chrome else 'window.relayChromeAside = true;'))
+            + ('' if chrome else 'window.relayChromeAside = true;')
+            + (card and "document.documentElement.dataset.card = '';" or ''))
+
+
+def composited():
+    """Whether something puts the windows together, so that a part of one can
+    be seen through. GNOME always does; a bare window manager may not."""
+    import gi
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gdk, Gtk
+    Gtk.init_check()
+    screen = Gdk.Screen.get_default()
+    return bool(screen and screen.is_composited() and screen.get_rgba_visual())
+
+
+def whole(script):
+    """A script as pywebview has to be given it. It tells WebKit the length
+    in letters where bytes are meant, so the end is cut off by as much as the
+    letters past ASCII add. A few cost only the spaces pywebview leaves
+    there; with twenty, an account named in Persian say, the script does not
+    run at all. The spaces make up the difference."""
+    return script + ' ' * (len(script.encode('utf-8')) - len(script))
+
+
+def out_through(context, port):
+    """Everything this browser context asks for goes by Relay's own proxy."""
+    from gi.repository import WebKit2 as webkit
+    context.get_website_data_manager().set_network_proxy_settings(
+        webkit.NetworkProxyMode.CUSTOM, webkit.NetworkProxySettings.new(
+            f'http://127.0.0.1:{int(port)}', None))
+
+
+def separate_view(port=None):
+    """A browser for somebody else's page: cookies, cache and process of its
+    own, no way into Relay, and out through that port. Without one it goes
+    the way the desktop is set to."""
+    from gi.repository import WebKit2 as webkit
+    context = _context[0]()
+    if port:
+        out_through(context, port)
+    view = webkit.WebView(web_context=context)
+    if _soft[0]:
+        view.get_settings().set_hardware_acceleration_policy(
+            webkit.HardwareAccelerationPolicy.NEVER)
+    view.connect('context-menu', lambda *_: True)
+    return view
 
 
 def prepare(proxy_port=None):
@@ -134,7 +183,7 @@ def prepare(proxy_port=None):
 
     def evaluate_js(script, uid, parse_json=True):
         if threading.current_thread() is not threading.main_thread():
-            return ask(script, uid, parse_json)
+            return ask(whole(script), uid, parse_json)
         # From GTK's thread the answer can never come: say it and go on.
         i = view(uid)
         if i:
@@ -145,32 +194,40 @@ def prepare(proxy_port=None):
 
     webkit = gui.webkit
     fresh = webkit.WebContext.new_ephemeral
+    _context.append(fresh)
 
     def new_ephemeral():
         context = fresh()
-        manager = context.get_website_data_manager()
         if _proxy[0]:
-            manager.set_network_proxy_settings(
-                webkit.NetworkProxyMode.CUSTOM,
-                webkit.NetworkProxySettings.new(
-                    f'http://127.0.0.1:{int(_proxy[0])}', None))
+            out_through(context, _proxy[0])
         elif _proxy[0] is None and not _signing_in[0]:
             # The app's own page comes from this machine; whatever proxy the
             # desktop is on has no part in it.
-            manager.set_network_proxy_settings(
+            context.get_website_data_manager().set_network_proxy_settings(
                 webkit.NetworkProxyMode.NO_PROXY, None)
         return context
 
     webkit.WebContext.new_ephemeral = staticmethod(new_ephemeral)
 
     from lin import gproxy
-    soft = drawn_by_processor()
-    # Not for a provider's sign-in page, whose window this also makes.
-    facts = '' if _signing_in[0] else page_facts(soft, gproxy.chrome_follows())
+    soft = _soft[0] = drawn_by_processor()
+    follows = gproxy.chrome_follows()
 
     make = webview.create_window
 
     def create_window(*args, **kw):
+        # The two small windows start hidden, and Windows rounds their
+        # corners by itself. Here the page does, on a window seen through.
+        small = bool(kw.get('hidden')) and not _signing_in[0]
+        card = small and composited()
+        if card:
+            kw['transparent'] = True
+        if _signing_in[0]:
+            # A page that says no colour of its own counts on white:
+            # Cloudflare's, before Surfshark's, was dark grey on black.
+            kw['background_color'] = '#ffffff'
+        # Not for a provider's sign-in page, whose window this also makes.
+        facts = '' if _signing_in[0] else page_facts(soft, follows, card)
         window = make(*args, **kw)
 
         def before_show():
@@ -190,6 +247,14 @@ def prepare(proxy_port=None):
                 i.manager.add_script(webkit.UserScript.new(
                     facts, webkit.UserContentInjectedFrames.TOP_FRAME,
                     webkit.UserScriptInjectionTime.START, None, None))
+            if not small and not _signing_in[0]:
+                # Room for a second view over the page (captcha.py). Now,
+                # because a view does not like being moved once it has drawn.
+                page = i.window.get_child()
+                i.window.remove(page)
+                layers = gui.gtk.Overlay()
+                layers.add(page)
+                i.window.add(layers)
 
         window.events.before_show += before_show
         return window
@@ -277,6 +342,31 @@ def restored(saved, size, work_at):
             min(max(y, wy), max(wy, wy + wh - size[1])))
 
 
+def corner(at, size, work_at, gap=16):
+    """Where the widget's top left corner goes: `at`, brought back onto the
+    screen nearest it, or the bottom right corner of the main one. work_at()
+    answers for the main screen, work_at(x, y) for the one nearest that
+    point."""
+    try:
+        x, y = (int(v) for v in at)
+        work = work_at(x + size[0] // 2, y + size[1] // 2)
+    except (TypeError, ValueError):
+        work = work_at()
+        if work:
+            x = work[0] + work[2] - size[0] - gap
+            y = work[1] + work[3] - size[1] - gap
+    if not work:
+        return None
+    return (max(work[0], min(x, work[0] + work[2] - size[0])),
+            max(work[1], min(y, work[1] + work[3] - size[1])))
+
+
+def screen_height():
+    """How high a window can be here."""
+    work = _work()
+    return work[3] if work else 768
+
+
 def fit(work, aspect, share, floor):
     """winwindow.opening's arithmetic: the same share of any screen."""
     ww, wh = work[2], work[3]
@@ -325,21 +415,26 @@ def menus(dark):
     """The tray's menu is drawn by the desktop, in the desktop's theme."""
 
 
+def _small(win, kind, width, height):
+    """What the speed window and the widget share: above everything, on every
+    workspace, no taskbar entry, and never the focus."""
+    win.set_type_hint(kind)
+    win.set_skip_taskbar_hint(True)
+    win.set_skip_pager_hint(True)
+    win.set_accept_focus(False)
+    win.set_focus_on_map(False)
+    win.set_keep_above(True)
+    win.stick()
+    win.set_size_request(width, height)
+
+
 def overlay(h, width, height, alpha=236, gap=8):
-    """The speed window: top centre, above everything, no taskbar entry, never
-    focused, and clicks go through it."""
+    """The speed window: top centre, and clicks go through it."""
     def dress():
         import cairo
         from gi.repository import Gdk
         win = h.window
-        win.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
-        win.set_skip_taskbar_hint(True)
-        win.set_skip_pager_hint(True)
-        win.set_accept_focus(False)
-        win.set_focus_on_map(False)
-        win.set_keep_above(True)
-        win.stick()
-        win.set_size_request(width, height)
+        _small(win, Gdk.WindowTypeHint.NOTIFICATION, width, height)
         win.set_opacity(alpha / 255)
         win.input_shape_combine_region(cairo.Region())
         work = _work()
@@ -347,6 +442,57 @@ def overlay(h, width, height, alpha=236, gap=8):
             _spot[h.uid] = (work[0] + (work[2] - width) // 2, work[1] + gap)
         return True
     return bool(alive(h) and on_main(dress))
+
+
+def card(h, width, height, at=None, gap=16):
+    """The desktop widget: like the speed window, but it can be pressed and
+    moved. `at` is where seat() last found it."""
+    def dress():
+        from gi.repository import Gdk
+        _small(h.window, Gdk.WindowTypeHint.UTILITY, width, height)
+        spot = corner(at, (width, height), _work, gap)
+        if spot:
+            _spot[h.uid] = spot
+        return True
+    return bool(alive(h) and on_main(dress))
+
+
+def carry(h, x, y):
+    """The widget taken along with the pointer. The page follows the pointer
+    itself rather than handing the move to the window manager (start_drag):
+    the ring in it is thrown about by the same movement."""
+    def go():
+        spot = corner((x, y), tuple(h.window.get_size()), _work)
+        if spot:
+            _spot[h.uid] = spot
+            h.window.move(*spot)
+        return True
+    return bool(alive(h) and on_main(go))
+
+
+def seat(h):
+    """Where that window is, or None."""
+    if not alive(h):
+        return None
+    spot = _spot.get(h.uid)
+    return list(spot) if spot else None
+
+
+def shot(name, out, title='Relay', pid=None):
+    """uishot.shot: a picture of our own window, for the checks."""
+    h = find(title)
+    path = os.path.join(out, f'{name}.png')
+
+    def grab():
+        from gi.repository import Gdk
+        win = h.window.get_window()
+        w, t = win.get_width(), win.get_height()
+        Gdk.pixbuf_get_from_window(win, 0, 0, w, t).savev(path, 'png', [], [])
+        return f'{path} ({w}x{t})'
+    if not alive(h):
+        return f'no picture: this process has no window called {title}'
+    os.makedirs(out, exist_ok=True)
+    return on_main(grab) or 'no picture: the window would not be drawn'
 
 
 def set_alpha(h, alpha):
