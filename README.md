@@ -18,7 +18,7 @@ Two things are usually going on.
 
 **It gets the real address.** Relay asks for it over an encrypted channel (DNS-over-HTTPS) that nobody in the middle can rewrite, throws away forged answers, and saves the result. This is called **pinning**, and it means nothing has to be looked up when you connect.
 
-**It uses a door that looks like ordinary web traffic.** The same VPN servers also run an HTTPS proxy on port 443. Relay connects to that, and never sends the server's name in the clear, so from outside it looks like any other website visit. The server's certificate is still fully checked. On our own line, the same server gave 0.3 Mbit/s over OpenVPN and 99 Mbit/s this way.
+**It uses a door that looks like ordinary web traffic.** The same VPN servers also run an HTTPS proxy on port 443. Relay connects to that, so from outside it looks like any other website visit. With Surfshark and NordVPN it leaves the server's name out as well; the others do not answer without it, or upload badly. The server's certificate is still fully checked. On our own line, the same server gave 0.3 Mbit/s over OpenVPN and 99 Mbit/s this way.
 
 In the apps all of this is automatic. You sign in and press Connect.
 
@@ -28,7 +28,8 @@ In the apps all of this is automatic. You sign in and press Connect.
 | --- | --- |
 | Windows 10 or 11, 64-bit | [Windows](#windows) |
 | Android 7 or newer | [Android](#android) |
-| Linux | [Linux](#linux) |
+| Ubuntu 24.04 or newer, 64-bit PC | [Linux](#linux) |
+| Another Linux, or no desktop | [Linux from the terminal](#from-the-terminal) |
 | iPhone or Mac | [iPhone and Mac](#iphone-and-mac) |
 
 ## Which account to sign in with
@@ -38,13 +39,13 @@ Any one of these is enough.
 - **Surfshark:** a window opens with Surfshark's own page. Sign in there and it closes by itself. If the page will not open, press **Paste the service login instead** (on Android, **Type the service login instead**) and use the Service credentials from Manual setup on Surfshark's website, not your email and password.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
-- **Proton VPN** (Windows and Android, not on a TV): your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets Proton's free servers, in a handful of countries; a paid one gets all the others.
+- **Proton VPN** (not on a TV): your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets Proton's free servers, in a handful of countries; a paid one gets all the others.
 
 **Careful:** don't sign in over and over, and don't keep testing servers for no reason. Each one counts as a login, and a provider may lock an account that logs in too often.
 
 ## You need another VPN the first time
 
-To set up the Windows or Android app, you need some other VPN or circumvention tool that already works for you:
+To set up the app, on any system, you need some other VPN or circumvention tool that already works for you:
 
 - You cannot download the server list without it, whichever provider you use.
 - With **NordVPN**, **Windscribe** and **Proton VPN**, you cannot even sign in without it.
@@ -160,9 +161,34 @@ The same APK runs on Android TV, Google TV, TV boxes and Fire TV, from Android 7
 
 ## Linux
 
-There is no window on Linux; you use the terminal. It is only a few commands. This guide assumes Surfshark on Ubuntu or Debian.
+The same app as on Windows, for Ubuntu 24.04 and newer on a 64-bit Intel or AMD PC.
 
-### Set up
+### Install
+
+1. Open the [downloads page](https://github.com/120hdd/RelayApp/releases) and find the newest entry with `desktop` in its name.
+2. Under its **Assets**, download `relay-vpn_…_amd64.deb`.
+3. Open a terminal in the folder it is in, and run:
+
+```bash
+sudo apt install ./relay-vpn_*_amd64.deb
+```
+
+Relay is then among your apps. A newer version installs over it the same way: when there is one, the button in Relay opens the downloads page. To remove it, run `sudo apt remove relay-vpn`; your accounts and settings stay in `~/.local/share/Relay`.
+
+The first run and connecting are the same as [on Windows](#first-run).
+
+### What is different on Linux
+
+- **Proxy** sets Ubuntu's own proxy setting. On Xfce, Chrome and its relatives do not look at it, and KDE keeps its proxy somewhere else: use **Tunnel** there.
+- **Tunnel** asks for your password when it connects.
+- **Internet only through Relay** and **Time the servers properly** are not there yet.
+- Without a graphics card, in a virtual machine for one, the moving parts of the window are drawn more simply.
+
+### From the terminal
+
+For any other Linux, or a machine without a desktop. It is only a few commands. This guide assumes Surfshark on Ubuntu or Debian.
+
+#### Set up
 
 Install the tools you need:
 
@@ -202,7 +228,7 @@ bash linux/ovpn install
 
 The second command takes a little while. The results go into the `pinned` folder.
 
-### Connect
+#### Connect
 
 There are two ways.
 
@@ -230,25 +256,25 @@ eval "$(./linux/ovpn proxy env)"
 
 When `sudo` asks for a password, it means your Linux user's password.
 
-### If it does not connect
+#### If it does not connect
 
 - Server addresses change now and then. Run `./linux/ovpn sync` and try again.
 - If it says your password is wrong, check `.env`, then run `./linux/ovpn pin` again.
 - If `pin` wrote nothing and you have another proxy that works, go through it (use your own port): `./linux/ovpn pin --proxy http://127.0.0.1:10808`
 
-All the other commands are in the [full Linux guide](linux/README.md).
+All the other commands are in the [full terminal guide](linux/README.md).
 
 ## iPhone and Mac
 
-There is no app for these. But if you have a Windows PC or an Android phone running Relay, there are two ways.
+There is no app for these. But if you have a Windows or Linux PC or an Android phone running Relay, there are two ways.
 
 ### Borrow the connection over Wi-Fi
 
 The device running Relay connects, and your iPhone gets its internet through it. Both have to be on the same Wi-Fi (or the iPhone on the Android phone's hotspot).
 
-1. On Windows open **Settings → Proxy & sharing → Share on Wi-Fi**; on Android, **Settings → Share this connection**. Set a password and turn it on. Relay shows you an address and a port.
+1. On Windows or Linux open **Settings → Proxy & sharing → Share on Wi-Fi**; on Android, **Settings → Share this connection**. Set a password and turn it on. Relay shows you an address and a port.
 2. On the iPhone open **Settings → Wi-Fi**, tap `(i)` next to the network, then **Configure Proxy → Manual**.
-3. Enter the address and port, turn on **Authentication**, and enter the password. For the username, Windows accepts anything; Android needs `relay`.
+3. Enter the address and port, turn on **Authentication**, and enter the password. For the username, a PC accepts anything; Android needs `relay`.
 
 Turn the proxy off again when you leave that network, or the iPhone will have no internet.
 
@@ -262,15 +288,15 @@ In Relay open **Export for phones**, pick some servers (12 at most) and save the
 
 This is optional; skip it if everything works. It helps when, for example, your uploads are very slow or stall. You put a server of your own in the middle: you connect to your server, and your server connects to the VPN.
 
-You need an Ubuntu or Debian server you have root access to. In the Windows or Android app, open **Settings → Upstream relay server**. It shows a ready-made command to run on your server. At the end the server prints a key; paste it into the same screen.
+You need an Ubuntu or Debian server you have root access to. In the app, open **Settings → Upstream relay server**. It shows a ready-made command to run on your server. At the end the server prints a key; paste it into the same screen.
 
-On Linux, see [the proxy and your own tunnel](linux/README.md#the-proxy-and-your-own-tunnel).
+From the Linux terminal, see [the proxy and your own tunnel](linux/README.md#the-proxy-and-your-own-tunnel).
 
 ## More reading
 
 - [Windows PowerShell tools](windows/README.md)
-- [Windows app internals and building it](app/README.md)
-- [Linux](linux/README.md)
+- [Desktop app internals and building it](app/README.md)
+- [Linux from the terminal](linux/README.md)
 - [Privacy](PRIVACY.md)
 - [Cloudflare / Patt diagnostic](docs/patt-diagnostic.md), an isolated Xray experiment
 - [PattN reference A/B diagnostic](docs/patt-reference-ab.md), which compares the PattN Xray engine with official Xray

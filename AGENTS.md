@@ -53,6 +53,37 @@ Details and history: `note.md`, "Exit certificates".
   again when it does not match (`_other_list` in `app/main.py`, `fitsFleet` in
   `RelayCore.kt`).
 
+## The desktop app on Linux
+
+One copy of the page and the engine serves both systems. `app/lin` puts Linux
+versions of the Windows modules in place, and `app/build_deb.py` makes the
+package.
+
+- Reword a sentence with "Windows" in it, or a line `FRAMES` names, and
+  `app/lin/wording.py` needs the same change: the build and `lin-test.py` stop
+  on text that is no longer there. A new sentence that says "Windows" needs an
+  entry of its own.
+- A new call into Windows (ctypes, winreg, PowerShell) needs a stand-in in
+  `app/lin/host.py` or `gtkwin.py`. A new function in `winwindow.py` needs one
+  of the same name in `gtkwin.py`.
+- Leave nothing of pywebview's `js/` out of the package. Without its
+  `lib/polyfill.js` the scripts load in the order the disk lists them, and on
+  some machines the window came up empty.
+- pywebview gives WebKit a script's length in letters where bytes are meant.
+  `gtkwin.whole()` makes up for it. A script sent any other way does not run
+  once it holds more than a few letters past ASCII, such as a Persian name.
+- GTK is touched from its own thread only: `gtkwin.on_main()`.
+- A page with a transparent root gets the body's background over all of it,
+  corners included (`lin/ui/card.css`).
+- Proton's captcha is a second view in the same window there, not a process.
+  It must stay inside the window: the user turned down a window of its own.
+- Only `root_helper.py` runs as root. Give it no command, path or address it
+  does not check itself.
+- Try it in a container before saying it works: install the .deb on Ubuntu
+  24.04, then `relay --demo` under Xvfb. The adapter needs
+  `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
+  network to break rather than this PC's.
+
 ## Releasing Android
 
 Pushing an `android-v*` tag builds, signs and publishes the APK in CI
