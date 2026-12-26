@@ -27,12 +27,14 @@ import os
 import sys
 import tempfile
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import accounts                                              # noqa: E402
 import engine                                                # noqa: E402
+import main as window                                        # noqa: E402
 import nordwindow                                            # noqa: E402
 import paths                                                 # noqa: E402
 import proton as pv                                          # noqa: E402
@@ -79,7 +81,7 @@ class Proton:
         self.calls, self.access, self.refresh = [], 'a0', 'r0'
         self.n = self.passes = 0
         self.answer = {}            # path -> (status, body, headers), once
-        self.tier, self.logicals = 2, []
+        self.tier, self.title, self.logicals = 2, 'VPN Plus', []
         self.human = self.two = 0           # what a sign-in still has to pass
         self.bodies, self.n_in = [], 0
 
@@ -137,7 +139,7 @@ class Proton:
         if self.last.get('Authorization') != f'Bearer {self.access}':
             return 401, {}, b'{"Code":401,"Error":"Invalid access token"}'
         if name == 'vpn/v2':
-            return self.ok({'VPN': {'MaxTier': self.tier, 'PlanTitle': 'VPN Plus'}})
+            return self.ok({'VPN': {'MaxTier': self.tier, 'PlanTitle': self.title}})
         if name == 'core/v4/users':
             return self.ok({'User': {'Email': 'a@proton.me', 'Name': 'a'}})
         if name == 'vpn/v1/browser/token':
@@ -161,7 +163,7 @@ def server(node, label='0', ip='62.112.9.1', **over):
             'Label': label, 'Status': 1, **over}
 
 
-def logical(country, city, *servers, tier=0, features=0, name='X#1'):
+def logical(country, city, *servers, tier=2, features=0, name='X#1'):
     return {'Name': name, 'ExitCountry': country, 'City': city, 'Tier': tier,
             'Features': features, 'Servers': list(servers)}
 
@@ -346,7 +348,9 @@ def main():
             logical('NL', 'Amsterdam', server('node-nl-01', '0', '62.0.0.1'),
                     server('node-nl-01', '2', '62.0.0.1'),
                     server('node-nl-02', '1', '62.0.0.2')),
-            logical('UK', 'London', server('node-uk-01', '', '62.0.0.3'), tier=2),
+            logical('UK', 'London', server('node-uk-01', '', '62.0.0.3')),
+            logical('NL', 'Amsterdam', server('node-nl-90', '0', '62.0.0.9'), tier=0),
+            logical('JP', None, server('node-jp-90', '0', '62.0.0.10'), tier=0),
             logical('SG', None, server('node-sg-01', '3', '62.0.0.4')),
             logical('US', 'Dallas', server('node-us-01', ip='62.0.0.5'), tier=3),
             logical('CH', 'Zurich', server('node-ch-01', ip='62.0.0.6'), features=1),
@@ -364,7 +368,7 @@ def main():
             open(p, 'w').write('x')
         out = pv.write_configs(dest)
         names = sorted(n for n in os.listdir(dest) if pv.is_proton(n))
-        check('what the plan opens and is up: no Secure Core, Tor, gateways or strangers',
+        check('what the plan opens and is up: no free ones, Secure Core, Tor, gateways or strangers',
               names == ['gb-lon.pv.4443.node-uk-01.protonvpn.net_62.0.0.3.ovpn',
                         'nl-ams.pv.4443.node-nl-01.protonvpn.net_62.0.0.1.ovpn',
                         'nl-ams.pv.4444.node-nl-02.protonvpn.net_62.0.0.2.ovpn',
@@ -373,10 +377,38 @@ def main():
         check('the stale one is gone, another provider\'s is not',
               out['removed'] == 1 and os.path.exists(other), out)
         check('again: nothing rewritten', pv.write_configs(dest)['written'] == 0)
-        api.tier = 0
+        check('it is known to be the paid list',
+              out['tier'] == pv.PAID == pv.fleet_tier() and pv.suits()
+              and pv.plan_of() == {'tier': pv.PAID, 'title': 'VPN Plus'}, pv.plan_of())
+        app = types.SimpleNamespace()
+        check('refused by a paid account\'s servers: the plan is not why',
+              not window.Api._pv_ended(app))
+        api.tier, api.title = 0, 'Proton VPN Free'
+        check('...and is once it has ended', window.Api._pv_ended(app) and not pv.suits())
+        api.access = 'c0'           # the tokens ran out meanwhile
+        api.refresh = pv.load_session()['refresh']
+        out = pv.write_configs(dest)
+        free = sorted(n for n in os.listdir(dest) if pv.is_proton(n))
+        check('a free account gets the free servers and only them',
+              free == ['jp-jap.pv.4443.node-jp-90.protonvpn.net_62.0.0.10.ovpn',
+                       'nl-ams.pv.4443.node-nl-90.protonvpn.net_62.0.0.9.ovpn']
+              and out['removed'] == 5, (free, out))
+        check('...said as free', out['tier'] == pv.FREE == pv.fleet_tier()
+              and pv.suits() and pv.plan_of()['title'] == 'Free', pv.plan_of())
+        paid = dict(pv.load_session(), uid='paid1', tier=2, plan='VPN Plus')
+        pv._keep_session(paid)
+        row = {'provider': accounts.PROTON, 'id': 'x', 'proxy': [None, accounts._seal('paid1')]}
+        check('the roster names each account\'s own plan',
+              accounts._plan(row)[1:] == ('VPN Plus', None), accounts._plan(row))
+        was = accounts.secrets
+        accounts.secrets = lambda _id: {'proxy': ('uid', 'paid1')}
+        check('a paid account is not raced over the free list',
+              window.Api._other_list(app, row) is True)
+        accounts.secrets = lambda _id: {'proxy': ('uid', pv.load_session()['uid'])}
+        check('...and the free one is', window.Api._other_list(app, row) is False)
+        accounts.secrets = was
+        api.tier, api.title = 2, 'VPN Plus'
         pv.write_configs(dest)
-        check('a plan that ended leaves the free ones',
-              not any('uk-01' in n for n in os.listdir(dest)))
 
         two = os.path.join(dest, names[3])
         ip, host = px.read_config(two)

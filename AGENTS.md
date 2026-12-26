@@ -47,6 +47,11 @@ Details and history: `note.md`, "Exit certificates".
 - Sign-in goes as `Other`; only the request for the proxy login goes as the
   browser extension (`APP_VERSION` in `app/proton.py`, `protonExtension` in
   `mobile/core/proton.go`: change both together). The user agreed to that one.
+- Proton has a free list (tier 0) and a paid one, and they share no server. An
+  account is given only its own. Which one is on disk is in
+  `proton-fleet.json`; anything that changes the account in use has to fetch
+  again when it does not match (`_other_list` in `app/main.py`, `fitsFleet` in
+  `RelayCore.kt`).
 
 ## Releasing Android
 

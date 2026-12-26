@@ -94,13 +94,20 @@ func protonSessionOut(s core.ProtonSession, name string) string {
 		return refused("could not keep that sign-in")
 	}
 	return encode(struct {
-		OK      bool   `json:"ok"`
-		Session string `json:"session"`
-		Name    string `json:"name"`
-		Tier    int    `json:"tier"`
-		Plan    string `json:"plan"`
-	}{true, string(b), name, s.Tier, s.Plan})
+		OK      bool       `json:"ok"`
+		Session string     `json:"session"`
+		Name    string     `json:"name"`
+		Plan    protonPlan `json:"plan"`
+	}{true, string(b), name, protonPlanOf(s)})
 }
+
+// protonPlan is kept on the account, in the shape Windscribe's is.
+type protonPlan struct {
+	Premium bool   `json:"premium"`
+	Usage   string `json:"usage"`
+}
+
+func protonPlanOf(s core.ProtonSession) protonPlan { return protonPlan{s.Tier > 0, s.Said()} }
 
 func protonSession(text string) (core.ProtonSession, error) {
 	var s core.ProtonSession
@@ -149,6 +156,26 @@ func ProtonPassJSON(session string, timeoutMs int) (out string) {
 	}{true, p.User, p.Password, p.Seconds})
 }
 
+// ProtonPlanJSON asks Proton what the account's plan is now.
+func ProtonPlanJSON(session string, timeoutMs int) (out string) {
+	defer said(&out)
+	s, err := protonSession(session)
+	if err != nil {
+		return protonRefusal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*ms(timeoutMs))
+	defer cancel()
+	s, err = core.ProtonPlan(ctx, s, ms(timeoutMs))
+	if err != nil {
+		return protonRefusal(err)
+	}
+	return protonSessionOut(s, "")
+}
+
+// ProtonFleetTier is which of Proton's two lists the servers on this phone
+// came from: "free" or "pro".
+func ProtonFleetTier() string { return core.ProtonFleetTier() }
+
 // SetProtonLogin is the credential in use now. Every Proton exit, including
 // the one a tunnel is already carrying through, sends it on its next CONNECT.
 func SetProtonLogin(user, password string) { core.SetProtonLogin(user, password) }
@@ -181,13 +208,14 @@ func ProtonServersJSON(session string, timeoutMs int) (out string) {
 	if err != nil {
 		return protonRefusal(err)
 	}
+	core.NoteProtonFleet(s.Tier)
 	b, _ := json.Marshal(s)
 	return encode(struct {
 		OK bool `json:"ok"`
 		core.ProtonWritten
-		Session string `json:"session"`
-		Tier    int    `json:"tier"`
-	}{true, did, string(b), s.Tier})
+		Session string     `json:"session"`
+		Plan    protonPlan `json:"plan"`
+	}{true, did, string(b), protonPlanOf(s)})
 }
 
 // ProtonEnd ends a session at Proton, for an account removed here.

@@ -367,7 +367,8 @@ object Providers {
         val before = Accounts.listing(ctx).let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
             .firstOrNull { it.optString("provider") == Accounts.PROTON && it.optString("username").equals(name, true) }
             ?.let { Secrets.get(ctx, "session:" + it.optString("id")) }
-        val id = Accounts.put(ctx, Accounts.PROTON, label.ifEmpty { name }, name, session = session).optString("id")
+        val id = Accounts.put(ctx, Accounts.PROTON, label.ifEmpty { name }, name, session = session,
+            plan = got.optJSONObject("plan")).optString("id")
         if (Secrets.get(ctx, "session:$id") != session) {
             Accounts.remove(ctx, id)
             Relay.protonEnd(session, PATIENCE)
@@ -380,7 +381,7 @@ object Providers {
             protonForget(ctx, id)
             return pass
         }
-        return JSONObject().put("ok", true).put("tier", got.optInt("tier"))
+        return JSONObject().put("ok", true)
     }
 
     /** An account removed here, and its session ended at Proton. */
@@ -440,12 +441,28 @@ object Providers {
 
     /**
      * Proton's servers for the account in use, ten to a city, written already
-     * pinned: its list carries each one's own address.
+     * pinned: its list carries each one's own address. A free account gets
+     * the free servers, a paid one the others.
      */
+    @Synchronized
     fun proton(ctx: Context): JSONObject {
         val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
             ?: return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN first.")
         return protonSigned(ctx, id) { JSONObject(Relay.protonServersJSON(it, PATIENCE)) }
+            .also { keepPlan(ctx, id, it) }
+    }
+
+    /** Asks Proton what this account's plan is now, and keeps the answer. */
+    @Synchronized
+    fun protonPlan(ctx: Context, id: String): Boolean =
+        protonSigned(ctx, id) { JSONObject(Relay.protonPlanJSON(it, PATIENCE)) }
+            .also { keepPlan(ctx, id, it) }.optBoolean("ok")
+
+    /** The plan, on the account's row and in its session, which is what asks for the list. */
+    private fun keepPlan(ctx: Context, id: String, got: JSONObject) {
+        val plan = got.optJSONObject("plan") ?: return
+        Secrets.put(ctx, "session:$id", got.optString("session"))
+        Accounts.setPlan(ctx, id, plan)
     }
 
     /**

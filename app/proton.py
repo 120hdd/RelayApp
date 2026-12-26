@@ -89,6 +89,8 @@ AUTH_FILE = os.path.join(paths.DATA_DIR, '.proton-auth')
 ACCOUNT_FILE = os.path.join(paths.DATA_DIR, '.proton-account')
 META_PATH = os.path.join(paths.STATE_DIR, 'proton-meta.json')
 STATE_PATH = os.path.join(paths.STATE_DIR, 'proton-state.json')
+# Which of Proton's two lists the configs on disk came from.
+FLEET_PATH = os.path.join(paths.STATE_DIR, 'proton-fleet.json')
 CONFIG_DIR = os.path.join(paths.DATA_DIR, 'pinned')
 
 MARK = '.pv.'
@@ -110,6 +112,10 @@ SECURE_CORE, TOR, RESTRICTED = 1, 2, 32
 LEFT_OUT = SECURE_CORE | TOR | RESTRICTED
 # "Only servers up to tier 2 support HTTP proxy" - the extension.
 MAX_TIER = 2
+# The two lists. They share no server: a free account opens tier 0 and nothing
+# else, and a paid one is not given those, which are the crowded ones - the
+# extension does not show them to it either.
+FREE, PAID = 'free', 'paid'
 
 IS_IPV4 = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}$')
 
@@ -349,9 +355,40 @@ def _end(session):
 
 def _plan(session):
     """The highest tier of server this account may open - 0 is free."""
-    vpn = _call('vpn/v2', session=session).get('VPN') or {}
+    return _plan_in(_call('vpn/v2', session=session))
+
+
+def _plan_in(got):
+    vpn = got.get('VPN') or {}
     return {'tier': _seconds(vpn.get('MaxTier')),
             'plan': str(vpn.get('PlanTitle') or vpn.get('PlanName') or '')}
+
+
+def _list_of(tier):
+    return PAID if _seconds(tier) > 0 else FREE
+
+
+def plan_of(uid=None):
+    """What Proton last said an account is, the one in use unless named:
+    {'tier': FREE or PAID, 'title': what to call it}. None when it is not
+    known."""
+    session = load_session(uid)
+    if not session or session.get('tier') is None:
+        return None
+    tier = _list_of(session['tier'])
+    return {'tier': tier, 'title': 'Free' if tier == FREE
+            else str(session.get('plan') or 'Paid')}
+
+
+def check_plan():
+    """plan_of() the account in use, asked of Proton now."""
+    with _LOCK:
+        session = load_session()
+        if not session:
+            return None
+        got, session = _signed('vpn/v2', session)
+        _keep_session(dict(session, **_plan_in(got)))
+        return plan_of()
 
 
 # -- what is kept on disk ----------------------------------------------------
@@ -560,7 +597,8 @@ def _up(server):
 
 def pick(logicals, tier, per_city=PER_CITY, salt=''):
     """The exits worth writing out of Proton's list, for an account of this
-    tier: {country, city, name, host, port, ip, exit}.
+    tier: {country, city, name, host, port, ip, exit}. A free account's are
+    the free servers, a paid one's all the others.
 
     The list says nothing about load, so which ten of a city's hundred are
     taken is decided by a hash salted with the account: the same ten every
@@ -570,7 +608,8 @@ def pick(logicals, tier, per_city=PER_CITY, salt=''):
     from countries import NAMES
     entries, seen = [], set()
     for logical in logicals:
-        if (_seconds(logical.get('Tier')) > min(tier, MAX_TIER)
+        needs = _seconds(logical.get('Tier'))
+        if (needs > min(tier, MAX_TIER) or _list_of(needs) != _list_of(tier)
                 or _seconds(logical.get('Features')) & LEFT_OUT):
             continue
         # Proton writes UK where the rest of the list this joins has GB.
@@ -623,10 +662,12 @@ def servers(per_city=PER_CITY):
         try:
             # Asked again each time: a plan bought since the sign-in opens
             # more of the list, and one that ended closes it.
-            session = dict(session, **_plan(session))
+            got, session = _signed('vpn/v2', session)
+            session = dict(session, **_plan_in(got))
             _keep_session(session)
-        except ApiError:
-            pass
+        except ApiError as e:
+            if e.code == SESSION_GONE:
+                raise
         got, session = _signed('vpn/v2/logicals', session)
     rows = got.get('LogicalServers')
     if not isinstance(rows, list):
@@ -667,6 +708,20 @@ def config_text(server):
             'dev tun\n'
             'proto tcp\n'
             f"remote {server['ip']} {server['port']}\n")
+
+
+def fleet_tier():
+    """Which list the configs on disk came from. PAID when nothing was
+    recorded: a paid account's was the only one ever fetched before this was
+    kept, and a free account then fetches its own."""
+    return FREE if _read_json(FLEET_PATH).get('tier') == FREE else PAID
+
+
+def suits(uid=None):
+    """Whether the servers on disk are from this account's own list. A free
+    account is turned away by every server of the other one."""
+    plan = plan_of(uid)
+    return plan is None or plan['tier'] == fleet_tier()
 
 
 def is_proton(name):
@@ -716,7 +771,9 @@ def write_configs(dest=None, per_city=PER_CITY):
         windscribe.config_stem(name): {
             'city': s['city'], 'host': s['host'], 'name': s['name'],
             'exit': s['exit']} for name, s in wanted.items()})
-    return {'folder': dest, 'total': len(wanted) - failed,
+    tier = (plan_of() or {}).get('tier') or PAID
+    _write_json(FLEET_PATH, {'tier': tier})
+    return {'folder': dest, 'total': len(wanted) - failed, 'tier': tier,
             'countries': len({s['country'] for s in wanted.values()}),
             'cities': len({(s['country'], s['city'])
                            for s in wanted.values()}),

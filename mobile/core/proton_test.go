@@ -314,16 +314,33 @@ func TestProtonFleetIsWritten(t *testing.T) {
 	f.install()
 	s := ProtonSession{UID: "u1", Access: "a", Refresh: "r", Tier: 2}
 	fleet, err := ProtonServers(ctx, s, 10, time.Second)
-	if err != nil || len(fleet) != 4 {
+	if err != nil || len(fleet) != 3 {
 		t.Fatalf("%d exits, %v", len(fleet), err)
 	}
 	// Two machines before a second exit of one.
-	if two, _ := ProtonServers(ctx, s, 2, time.Second); len(two) != 3 || two[1].Host == two[2].Host {
+	if two, _ := ProtonServers(ctx, s, 2, time.Second); len(two) != 2 || two[0].Host == two[1].Host {
 		t.Errorf("two a city: %+v", two)
 	}
-	// A free account.
-	if free, err := ProtonServers(ctx, ProtonSession{UID: "u1"}, 10, time.Second); err != nil || len(free) != 1 {
-		t.Errorf("free: %+v %v", free, err)
+	// A free account gets the free servers, which no paid one was given above.
+	free, err := ProtonServers(ctx, ProtonSession{UID: "u1"}, 10, time.Second)
+	if err != nil || len(free) != 1 || free[0].Host != "node-uk-01.protonvpn.net" {
+		t.Fatalf("free: %+v %v", free, err)
+	}
+	if a, b, c := (ProtonSession{Plan: "x"}).Said(), (ProtonSession{Tier: 2, Plan: "VPN Plus"}).Said(),
+		(ProtonSession{Tier: 2}).Said(); a != "Free" || b != "VPN Plus" || c != "Paid" {
+		t.Errorf("plans said %q %q %q", a, b, c)
+	}
+	os.MkdirAll(StateDir(), 0o755)
+	if ProtonFleetTier() != TierPro {
+		t.Error("nothing recorded reads as the free list")
+	}
+	NoteProtonFleet(0)
+	if ProtonFleetTier() != TierFree {
+		t.Error("the free list was not remembered")
+	}
+	NoteProtonFleet(2)
+	if ProtonFleetTier() != TierPro {
+		t.Error("the paid list was not remembered")
 	}
 
 	dest := t.TempDir()
@@ -334,7 +351,7 @@ func TestProtonFleetIsWritten(t *testing.T) {
 			Host: "node-nl-01.protonvpn.net", IP: "203.0.113.1", Port: 4445})), 0o644)
 	}
 	look := func(_ context.Context, host string) string { return "203.0.113.20" }
-	did, err := WriteProtonConfigs(ctx, dest, fleet, look)
+	did, err := WriteProtonConfigs(ctx, dest, append(fleet, free...), look)
 	if err != nil || did.Total != 4 || did.Countries != 2 || did.Written != 3 || did.Removed != 1 {
 		t.Fatalf("%+v %v", did, err)
 	}

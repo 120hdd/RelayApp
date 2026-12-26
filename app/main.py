@@ -2381,15 +2381,24 @@ class Api:
             return {'ok': False, 'error': problem}
         out = {'ok': True, 'label': account['label'],
                'provider': account['provider']}
+        # A free account put in use over a paid one's servers (or the other
+        # way round) would race exits that refuse it. What it was told at
+        # sign-in is enough to know - no need to ask again here.
+        out['refetch'] = self._other_list(account)
         if account['provider'] == accounts.WINDSCRIBE:
-            # A free account put in use over a Pro one's servers (or the
-            # other way round) would race exits that refuse it. What it was
-            # told at sign-in is enough to know - no need to ask again here.
-            plan = account.get('plan')
-            out['refetch'] = bool(plan) and (
-                windscribe.tier_of(plan) != windscribe.fleet_tier())
-            out['limit'] = windscribe.limit_said(plan) or ''
+            out['limit'] = windscribe.limit_said(account.get('plan')) or ''
         return out
+
+    def _other_list(self, account):
+        """Whether the servers on disk are from the list this account's plan
+        does not open: Windscribe and Proton VPN each have a free one and a
+        paid one."""
+        if account['provider'] == accounts.PROTON:
+            uid = accounts.secrets(account['id'])['proxy'][1]
+            return bool(uid) and not proton.suits(uid)
+        plan = account.get('plan')
+        return (account['provider'] == accounts.WINDSCRIBE and bool(plan)
+                and windscribe.tier_of(plan) != windscribe.fleet_tier())
 
     def accountRemove(self, account_id):
         # Read before it goes: a Proton session is ended at Proton as well,
@@ -2413,6 +2422,8 @@ class Api:
             self._forget_provider(gone['provider'])
         self._sync_providers()
         return {'ok': True, 'label': gone.get('label') or '',
+                'provider': gone['provider'],
+                'refetch': bool(left) and self._other_list(left),
                 'providers': sorted(self._engine.providers or [])}
 
     def windscribeFinish(self, token, solution,
@@ -3188,6 +3199,15 @@ class Api:
         if win is not None:
             threading.Thread(target=win.close, daemon=True).start()
         return {'ok': True}
+
+    def _pv_ended(self):
+        """After Proton's servers all turned the account away: whether its
+        paid plan is over, asked of Proton now. The servers cannot say."""
+        try:
+            plan = proton.check_plan()
+        except (proton.ApiError, OSError):
+            return False
+        return bool(plan) and plan['tier'] == proton.FREE and not proton.suits()
 
     def protonServers(self):
         """Fetch the exits this account's plan opens and write them, already
@@ -4945,15 +4965,13 @@ class Api:
                 continue
             for spare in accounts.spares(provider, skip=tried):
                 tried.add(spare['id'])
-                if provider == accounts.WINDSCRIBE:
-                    plan = spare.get('plan')
-                    # Known to be used up, or on the other list's servers
-                    # from the ones on disk: either is a spare every exit
-                    # here would turn away, and trying it costs a full race.
-                    if windscribe.limit_said(plan) or (
-                            plan and windscribe.tier_of(plan)
-                            != windscribe.fleet_tier()):
-                        continue
+                # Known to be used up, or on the other list's servers from
+                # the ones on disk: either is a spare every exit here would
+                # turn away, and trying it costs a full race.
+                if self._other_list(spare) or (
+                        provider == accounts.WINDSCRIBE
+                        and windscribe.limit_said(spare.get('plan'))):
+                    continue
                 accounts.activate(spare['id'])
                 if self._write_active(spare) is None:
                     return spare
@@ -5633,6 +5651,12 @@ class Api:
                             plan = self._ws_plan(ask=False)
                             if windscribe.still_true(plan):
                                 limit = windscribe.limit_said(plan)
+                        # A paid Proton plan that ended: its servers turn the
+                        # account away, and the free list is its own now.
+                        ended = (str(e).startswith('credentials-refused')
+                                 and accounts.PROTON in (getattr(
+                                     self._engine, 'refused_by', None) or {})
+                                 and self._pv_ended())
                         if limit:
                             self._log_account(
                                 accounts.active(accounts.WINDSCRIBE), limit)
@@ -5642,6 +5666,8 @@ class Api:
                             if limit:
                                 raise RuntimeError(
                                     f'windscribe-limit: {limit}') from e
+                            if ended:
+                                raise RuntimeError('proton-plan') from e
                             raise
                         self._emit('Progress', {
                             'phase': 'account',

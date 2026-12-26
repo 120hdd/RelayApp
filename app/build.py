@@ -95,6 +95,7 @@ KEEP = (
     '.state/firefox-state.json',
     '.state/proton-meta.json',
     '.state/proton-state.json',
+    '.state/proton-fleet.json',
     '.state/reach.json',           # what the last timing run measured
     '.state/owners.tsv',           # fallback only, as with .ovpn-auth below
     '.state/tunnel',               # which CDN addresses answered, and when
@@ -474,7 +475,7 @@ def audit_public_output(out):
         'accounts.json', 'settings.json', 'windscribe.json',
         'windscribe-meta.json', 'surfshark-meta.json', 'nordvpn-meta.json',
         'firefox-meta.json', 'firefox-state.json',
-        'proton-meta.json', 'proton-state.json',
+        'proton-meta.json', 'proton-state.json', 'proton-fleet.json',
         'owners.tsv', 'reach.json', 'dropped.json',
         'pinned', 'success', 'dropped', 'windscribe',
     )

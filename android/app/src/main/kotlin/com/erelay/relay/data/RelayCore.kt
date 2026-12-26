@@ -359,10 +359,13 @@ class RelayCore(private val app: Application) {
      * when that provider has none yet. A second account for a provider whose
      * servers are already pinned signs in to the same servers, and fetching
      * and pinning them all again made every added account start the pin
-     * over. Says whether a fetch was started.
+     * over. Unless its plan opens the provider's other list: a free account
+     * is turned away by every one of a paid one's servers. Says whether a
+     * fetch was started.
      */
     fun accountAdded(provider: String): Boolean {
-        if ((_cards.value[provider]?.servers ?: 0) > 0) return false
+        val fits = Accounts.active(app, provider)?.let { fitsFleet(it) } ?: true
+        if (fits && (_cards.value[provider]?.servers ?: 0) > 0) return false
         scope.launch { prepareServers(provider) }
         return true
     }
@@ -646,19 +649,52 @@ class RelayCore(private val app: Application) {
     private fun nameOf(a: org.json.JSONObject) = a.optString("label").ifEmpty { a.optString("username") }
 
     /**
-     * A Windscribe spare whose plan is on the other list's servers from the
-     * ones on the phone would be turned away by every one of them; trying it
+     * Whether the servers on the phone are from the list this account's plan
+     * opens. Windscribe and Proton VPN each have a free one and a paid one,
+     * and an account on the other is turned away by every server; trying it
      * costs a whole race. One nothing is known about is tried.
      */
     private fun fitsFleet(a: org.json.JSONObject): Boolean {
-        if (a.optString("provider") != Accounts.WINDSCRIBE) return true
         val plan = a.optJSONObject("plan") ?: return true
-        val tier = try { Relay.windscribeFleetTier() } catch (e: Exception) { return true }
+        val tier = try {
+            when (a.optString("provider")) {
+                Accounts.WINDSCRIBE -> Relay.windscribeFleetTier()
+                Accounts.PROTON -> Relay.protonFleetTier()
+                else -> return true
+            }
+        } catch (e: Exception) { return true }
         return tier.isEmpty() || (if (Accounts.isFree(plan)) "free" else "pro") == tier
     }
 
     /** When Windscribe was last asked why every server refused, in ms. */
     @Volatile private var limitAskedAt = 0L
+
+    /** The connect whose refusal turned out to be a paid Proton plan that ended. */
+    @Volatile private var planEnded = -1
+    /** When Proton was last asked for that, in ms. */
+    @Volatile private var planAskedAt = 0L
+
+    /**
+     * Proton's servers all turned the account away. They cannot say why, so
+     * Proton is asked, once a minute at most, whether the paid plan is over;
+     * if so the free servers are fetched, which are the account's now.
+     */
+    private fun askProtonPlan() {
+        val id = Accounts.active(app, Accounts.PROTON)?.optString("id") ?: return
+        val now = System.currentTimeMillis()
+        if (now - planAskedAt < 60_000) return
+        planAskedAt = now
+        val asked = attempt
+        scope.launch(io) {
+            if (!Providers.protonPlan(app, id)) return@launch
+            refreshAccounts()
+            val a = Accounts.active(app, Accounts.PROTON)?.takeIf { it.optString("id") == id } ?: return@launch
+            if (fitsFleet(a) || !Accounts.isFree(a.optJSONObject("plan"))) return@launch
+            planEnded = asked
+            readService()
+            prepareServers(Accounts.PROTON)
+        }
+    }
 
     /**
      * The core's word for why, with the one thing it cannot know put in.
@@ -672,6 +708,10 @@ class RelayCore(private val app: Application) {
      */
     private fun whyFailed(why: String): String {
         if (!why.startsWith("credentials-refused")) return why
+        if (Accounts.title(Accounts.PROTON) in why) {
+            if (planEnded == attempt) return "proton-plan"
+            askProtonPlan()
+        }
         if (Accounts.active(app, Accounts.WINDSCRIBE) == null) return why
         val plan = Accounts.activePlan(app, Accounts.WINDSCRIBE)
         val now = System.currentTimeMillis()
@@ -2100,20 +2140,17 @@ class RelayCore(private val app: Application) {
             (if (written > 0) ", $written new" else "") +
             (if (removed > 0) "; $removed no longer listed were taken away" else "") +
             (if (lost > 0) "; $lost could not be looked up from here" else "") + "." +
-            (if (o.optInt("tier") == 0) " A free account opens only Proton's free servers." else ""))
+            (if (Accounts.isFree(o.optJSONObject("plan"))) " A free account opens only Proton's free servers." else ""))
     }
 
     suspend fun useAccount(id: String): Said = withContext(io) {
         val a = Accounts.activate(app, id) ?: return@withContext Said.no("No such account.")
         forget()
         refreshAccounts()
-        // A free account put in use over a Pro one's servers, or the other
+        // A free account put in use over a paid one's servers, or the other
         // way round: those servers turn it away, so its own list is fetched.
-        val plan = a.optJSONObject("plan")
-        if (a.optString("provider") == Accounts.WINDSCRIBE && plan != null &&
-            (if (Accounts.isFree(plan)) "free" else "pro") != Relay.windscribeFleetTier()
-        ) scope.launch { prepareServers(Accounts.WINDSCRIBE) }
-        val limit = Accounts.liveLimit(plan)
+        if (!fitsFleet(a)) scope.launch { prepareServers(a.optString("provider")) }
+        val limit = Accounts.liveLimit(a.optJSONObject("plan"))
         Said(limit.isEmpty(), "Using ${a.optString("label")}." +
             (if (limit.isNotEmpty()) " $limit" else ""))
     }
@@ -2128,6 +2165,9 @@ class RelayCore(private val app: Application) {
         }
         forget()
         refreshAccounts()
+        // The account that took its place may be on the other list.
+        val left = Accounts.active(app, gone.optString("provider"))
+        if (left != null && !fitsFleet(left)) scope.launch { prepareServers(gone.optString("provider")) }
         Said.OK
     }
 

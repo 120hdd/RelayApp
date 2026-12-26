@@ -192,12 +192,25 @@ def _usable(account, is_active):
     return is_active and os.path.isfile(paths.AUTH_FILE)
 
 
+def _plan(account):
+    """(plan, usage, limit) as the page shows them. Windscribe's is kept
+    here; Proton's in its session, which is where it is asked for."""
+    if account['provider'] == PROTON:
+        import proton
+        uid = _open((account.get('proxy') or [None, None])[1])
+        plan = proton.plan_of(uid) if uid else None
+        return plan, (plan or {}).get('title') or '', None
+    plan = account.get('plan') or None
+    return plan, windscribe.usage_said(plan), windscribe.limit_said(plan)
+
+
 def listing():
     """The roster, with nothing secret in it - this is what the page sees."""
     state = load()
     out = []
     for a in state['accounts']:
         is_active = state['active'].get(a['provider']) == a['id']
+        plan, usage, limit = _plan(a)
         out.append({
             'id': a['id'],
             'provider': a['provider'],
@@ -209,11 +222,12 @@ def listing():
             'signedIn': _usable(a, is_active),
             'added': a.get('added'),
             'health': a.get('health') or None,
-            # What Windscribe last said the account is allowed: free or Pro,
-            # and how much of a free month is gone. Nothing secret in it.
-            'plan': a.get('plan') or None,
-            'usage': windscribe.usage_said(a.get('plan')),
-            'limit': windscribe.limit_said(a.get('plan')),
+            # What the provider last said the account is allowed: free or
+            # paid, and how much of a Windscribe free month is gone. Nothing
+            # secret in it.
+            'plan': plan,
+            'usage': usage,
+            'limit': limit,
         })
     out.sort(key=lambda a: (a['provider'], a['label'].lower()))
     return out

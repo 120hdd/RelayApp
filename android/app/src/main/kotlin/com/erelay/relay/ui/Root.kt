@@ -558,6 +558,10 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
             "minutes at a time, even to an account that worked a moment ago. Wait before trying " +
             "again, or connect through another provider. If it lasts, sign in to NordVPN again " +
             "under Settings → Accounts."
+    why.startsWith("credentials-refused") && "Proton VPN" in why && " and " !in why ->
+        "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. It can mean the plan's devices are " +
+            "all in use; a free one allows a single device. Disconnect Proton VPN elsewhere, or press " +
+            "Update servers for it under Settings → Accounts."
     why.startsWith("credentials-refused") ->
         "${why.removePrefix("credentials-refused").trimStart(':', ' ').ifEmpty { "Every server turned this account away" }}. " +
             "So this is the account rather than the servers. " +
@@ -572,6 +576,10 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
         "The ${nameOfPick(picked, names)} servers turned this account away, but the " +
             "provider's other servers took it, so the account is fine. Pick another place, " +
             "or try this one again later."
+    // And Proton's: the paid plan is over.
+    why.startsWith("proton-plan") ->
+        "This Proton VPN account has no paid plan now, and these servers need one. Relay is getting the " +
+            "free servers for it. Pick a location and connect again when they are ready."
     // Windscribe's API said why every server refused: a used-up free month,
     // a lapsed Pro plan, a ban. The sentence is the core's, numbers and all.
     why.startsWith("windscribe-limit") ->

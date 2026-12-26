@@ -351,6 +351,8 @@ def _install_proton(proton):
     proton.activate = lambda uid: _fresh()
     proton.ensure_pass = _fresh
     proton.sign_out = lambda uid: None
+    proton.plan_of = lambda uid=None: {'tier': proton.PAID, 'title': 'Demo'}
+    proton.check_plan = proton.plan_of
     proton.touch = lambda: None
 
 

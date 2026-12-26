@@ -1048,8 +1048,8 @@ function refusedSaid(err) {
         + 'again in Settings → Accounts.';
     }
     if ((err.refusedBy || []).join() === 'proton') {
-      return `${what}. It can mean the plan's devices are all in use, `
-        + 'or for a server the plan does not open. Disconnect Proton VPN '
+      return `${what}. It can mean the plan's devices are all in use; `
+        + 'a free one allows a single device. Disconnect Proton VPN '
         + 'elsewhere, or press Update servers on its page in Settings → Accounts.';
     }
     return `${what}. So this is the account rather than the servers. Sign in to it `
@@ -1085,7 +1085,7 @@ setInterval(paintWait, 1000);
 
 window.onFailed = (err) => {
   // A limit found is written onto the account too, and the roster shows it.
-  if (state.acctMoved || err.kind === 'windscribe-limit') {
+  if (state.acctMoved || ['windscribe-limit', 'proton-plan'].includes(err.kind)) {
     state.acctMoved = false;
     acctRefresh();
   }
@@ -1165,6 +1165,10 @@ window.onFailed = (err) => {
     'no-proton-credentials':
       'These are Proton VPN servers, and nobody is signed in to Proton VPN. '
       + 'Sign in in Settings.',
+    'proton-plan':
+      'This Proton VPN account has no paid plan now, and these servers need '
+      + 'one. Relay is getting the free servers for it. Pick a location and '
+      + 'connect again when they are ready.',
     'proton-pass': `Proton VPN gave no way in: ${(err.detail || '')
       .replace(/^proton-pass:\s*/, '')}`,
     'cancelled': 'Cancelled.',
@@ -1229,6 +1233,7 @@ window.onFailed = (err) => {
   where.title = msg;
   where.dataset.why = '1';
   setHint(msg, err.kind !== 'cancelled');
+  if (err.kind === 'proton-plan' && !err.blocked) prepareServers('proton');
   if (err.kind === 'upstream-proxy' && !err.blocked) {
     const where = ((err.detail || '').match(/\(([^()]+:\d+)\)\s*$/) || [])[1] || '';
     proxyAsk($('act'), where, 'Connect', connectDirectOnce, onAct);
@@ -6457,12 +6462,13 @@ function acctPaint() {
       // "Free · 3.2 of 10 GB used" or "Pro": which server list the account
       // gets, and for a free one how much of the month is gone. Ahead of the
       // username, because a narrow row is cut from the end.
-      row.provider === 'windscribe' ? (row.usage || null) : null,
+      // For Proton VPN "Free", or the plan's own name.
+      row.usage || null,
       row.username && row.username !== row.label ? row.username : null,
       row.provider === 'windscribe' && row.signedIn && !row.usage ? 'signed in' : null,
       row.provider === 'nordvpn' && row.signedIn ? 'signed in' : null,
       row.provider === 'firefox' && row.signedIn ? 'signed in' : null,
-      row.provider === 'proton' && row.signedIn ? 'signed in' : null,
+      row.provider === 'proton' && row.signedIn && !row.usage ? 'signed in' : null,
       row.hasPassword ? 'password remembered' : null,
     ].filter(Boolean).join(' · ') || 'not set up';
     who.append(name, sub);
@@ -7153,9 +7159,9 @@ async function acctUse(id, btn) {
     r.limit ? 'bad' : 'good');
   await acctRefresh();
   await refreshPrefs();
-  // A free account put in use over a Pro one's servers, or the other way
-  // round: those servers turn it away, so its own list is fetched and pinned.
-  if (r.refetch) prepareServers('windscribe');
+  // A free account put in use over a paid one's servers, or the other way
+  // round: those servers turn it away, so its own list is fetched.
+  if (r.refetch) prepareServers(r.provider);
 }
 
 async function acctRemove(id, label, btn) {
@@ -7168,6 +7174,8 @@ async function acctRemove(id, label, btn) {
   said($('acctSaid'), `Removed ${label}.`);
   await acctRefresh();
   await refreshPrefs();
+  // The account that took its place may be on the other list.
+  if (r.refetch) prepareServers(r.provider);
 }
 
 /* -- fetching a fleet, per provider ------------------------------------ */
@@ -7381,7 +7389,7 @@ async function fetchProton(btn) {
   busy(btn, false);
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
   // Written pinned: the list carries each server's address.
-  said($('provSaid'), `${r.total} servers in ${r.countries} countries, ready to use`
+  said($('provSaid'), `${r.total} ${r.tier === 'free' ? 'free ' : ''}servers in ${r.countries} countries, ready to use`
     + (r.removed ? `; ${r.removed} that are not in this list were taken away` : '')
     + (r.unresolved ? `; ${r.unresolved} whose name did not resolve here were left out` : '')
     + '.', 'good');
@@ -9540,7 +9548,7 @@ async function prepareServers(provider) {
     await refreshPrefs();
     $('setupTitle').textContent = 'Ready';
     $('setupDetail').textContent = provider !== 'nordvpn'
-      ? `${got.total} servers in ${got.countries} countries`
+      ? `${got.total} ${got.tier === 'free' ? 'free ' : ''}servers in ${got.countries} countries`
       : `${got.total} servers in ${got.cities} cities`;
     $('setupBar').style.width = '100%';
     dlg.querySelector('.logo-mark').classList.remove('logo-mark--spin');

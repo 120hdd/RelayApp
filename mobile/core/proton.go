@@ -448,6 +448,17 @@ func ProtonPlan(ctx context.Context, s ProtonSession, timeout time.Duration) (Pr
 	return s, nil
 }
 
+// Said is what to call the plan on the account's row.
+func (s ProtonSession) Said() string {
+	switch {
+	case s.Tier <= 0:
+		return "Free"
+	case s.Plan == "":
+		return "Paid"
+	}
+	return s.Plan
+}
+
 // ProtonPass is a credential for the exits.
 type ProtonPass struct {
 	User, Password string
@@ -500,7 +511,9 @@ type ProtonServer struct {
 
 var twoLetters = regexp.MustCompile(`^[a-z]{2}$`)
 
-// protonPick is the exits worth writing for an account of this tier.
+// protonPick is the exits worth writing for an account of this tier. Proton's
+// free and paid lists share no server: a free account opens tier 0 and nothing
+// else, and a paid one is not given those, which are the crowded ones.
 //
 // The list says nothing about load, so which ten of a city's hundred are taken
 // is decided by a hash salted with the account: the same ten every time for
@@ -514,7 +527,7 @@ func protonPick(logicals []protonLogical, tier, perCity int, salt string) []Prot
 	seen := map[string]bool{}
 	var places [][2]string
 	for _, l := range logicals {
-		if l.Tier > tier || l.Features&protonLeftOut != 0 {
+		if l.Tier > tier || (l.Tier > 0) != (tier > 0) || l.Features&protonLeftOut != 0 {
 			continue
 		}
 		// Proton writes UK where the rest of the list this joins has GB.
@@ -605,6 +618,30 @@ func protonConfigText(s ProtonServer) string {
 
 // ProtonMetaPath is the sidecar the picker reads city names from.
 func ProtonMetaPath() string { return filepath.Join(StateDir(), "proton-meta.json") }
+
+func protonFleetPath() string { return filepath.Join(StateDir(), "proton-fleet.json") }
+
+// ProtonFleetTier is which list the configs on disk came from, TierFree or
+// TierPro. Pro when nothing was recorded.
+func ProtonFleetTier() string {
+	var got struct {
+		Tier string `json:"tier"`
+	}
+	if b, err := os.ReadFile(protonFleetPath()); err == nil &&
+		json.Unmarshal(b, &got) == nil && got.Tier == TierFree {
+		return TierFree
+	}
+	return TierPro
+}
+
+// NoteProtonFleet records it, once the configs are written.
+func NoteProtonFleet(tier int) {
+	name := TierPro
+	if tier <= 0 {
+		name = TierFree
+	}
+	_ = os.WriteFile(protonFleetPath(), []byte(`{"tier":"`+name+`"}`), 0o644)
+}
 
 // ProtonWritten is what a fetch of the list did to the folder.
 type ProtonWritten struct {

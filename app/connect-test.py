@@ -90,6 +90,28 @@ def test_kept_answer_used_when_the_api_cannot_be_asked():
     assert '10 of 10 GB' in failed[0]['detail'], failed[0]['detail']
 
 
+def test_a_proton_plan_that_ended_says_so():
+    for ended, kind in ((True, 'proton-plan'), (False, 'credentials-refused')):
+        api, failed = main.Api(), []
+        api._emit = lambda name, data=None: failed.append(data) if name == 'Failed' else None
+
+        def connect(*a, **k):
+            api._engine.refused_by = {'proton': 6}
+            raise RuntimeError('credentials-refused: 6 of 6 exits turned '
+                               'this account away')
+        api._engine.connect = connect
+        api._engine.disconnect = lambda quiet=False: None
+        api._next_account = lambda e, tried: None
+        api._mark_active = lambda *a: None
+        api._pv_ended = lambda: ended
+        api.connect('de')
+        for _ in range(100):
+            if not api._busy:
+                break
+            time.sleep(0.05)
+        assert failed and failed[0]['kind'] == kind, failed
+
+
 def test_kept_answer_past_its_reset_is_not_believed():
     failed = []
     plan = {'premium': False, 'status': 2, 'used': 1, 'max': 10,

@@ -740,12 +740,12 @@ private fun AccountLine(a: Account, brand: Color, onUse: () -> Unit, onRemove: (
                     else -> Tone.work
                 }))
                 Spacer(Modifier.width(6.dp))
-                // "Free · 3.2 of 10 GB used" or "Pro" for Windscribe: which
-                // server list it gets, and how much of a free month is gone.
+                // "Free · 3.2 of 10 GB used" or "Pro" for Windscribe, "Free" or
+                // the plan's name for Proton VPN: which server list it gets.
                 Text(listOfNotNull(a.username.takeIf { a.label.isNotEmpty() },
                     a.usage.takeIf { it.isNotEmpty() },
                     when {
-                        a.usage.isNotEmpty() -> null
+                        a.usage.isNotEmpty() && a.signedIn -> null
                         a.signedIn -> "signed in"
                         else -> "not signed in"
                     }).joinToString(" · "),

@@ -4,6 +4,7 @@ import com.erelay.relay.data.LISTED_PINNED
 import com.erelay.relay.data.PROVIDERS
 import com.erelay.relay.data.exitPort
 import com.erelay.relay.data.providerOfFile
+import com.erelay.relay.ui.failureSaid
 import com.erelay.relay.ui.heardIn
 import com.erelay.relay.ui.protonsOwn
 import org.junit.Assert.assertEquals
@@ -36,6 +37,13 @@ class ProtonTest {
     @Test fun whatThePageWasHeardToSay() {
         assertEquals("a\"b", heardIn("\"a\\\"b\""))
         for (nothing in listOf(null, "", "null", "\"\"", "{}", "12")) assertEquals("", heardIn(nothing))
+    }
+
+    @Test fun aRefusalSaysWhatToDo() {
+        val busy = failureSaid("credentials-refused: 6 of 6 Proton VPN exits turned this account away", "de", emptyMap())
+        assertTrue(busy, "single device" in busy && "Update servers" in busy && "manual-setup" !in busy)
+        val ended = failureSaid("proton-plan", "de", emptyMap())
+        assertTrue(ended, "no paid plan" in ended && "free servers" in ended)
     }
 
     @Test fun aReportNamesTheProviderAndNotTheServer() {
