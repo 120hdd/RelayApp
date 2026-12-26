@@ -167,6 +167,41 @@ CITIES = {
     'bua': 'Buenos Aires',  'vie': 'Vienna',        'mos': 'Moscow',
     'nai': 'Nairobi',       'las': 'Las Vegas',     'sur': 'Surabaya',
     'tro': 'Troll',
+    # Surfshark's, by the names its own list gives them.
+    'acc': 'Accra',                 'alg': 'Algiers',
+    'ash': 'Ashburn',               'atl': 'Atlanta',
+    'bcn': 'Barcelona',             'bdn': 'Bend',
+    'bkk': 'Bangkok',               'bna': 'Nashville',
+    'bog': 'Bogota',                'bos': 'Boston',
+    'buf': 'Buffalo',               'car': 'Caracas',
+    'clt': 'Charlotte',             'del': 'Delhi',
+    'den': 'Denver',                'dtw': 'Detroit',
+    'hcm': 'Ho Chi Minh City',      'hou': 'Houston',
+    'iev': 'Kyiv',                  'iom': 'Douglas',
+    'jnb': 'Johannesburg',          'kan': 'Kansas City',
+    'khi': 'Karachi',               'lim': 'Lima',
+    'ltm': 'Latham',                'mcm': 'Monte Carlo',
+    'mnl': 'Manila',                'mvd': 'Montevideo',
+    'oma': 'Omaha',                 'phx': 'Phoenix',
+    'qvu': 'Vaduz',                 'san': 'Santiago',
+    'sfo': 'San Francisco',         'sjc': 'San Jose',
+    'slc': 'Salt Lake City',        'tas': 'Tashkent',
+    'tgd': 'Podgorica',             'tlv': 'Tel Aviv',
+    'ura': 'Oral',                  'zag': 'Zagreb',
+}
+
+# The codes that mean another town in this country than they do in the rest:
+# Dubai was listed as Dublin.
+CITIES_IN = {
+    ('ae', 'dub'): 'Dubai',
+    ('cy', 'lim'): 'Limassol',
+    ('il', 'ash'): 'Ashdod',
+    ('ph', 'man'): 'Manila',
+    ('sv', 'san'): 'San Salvador',
+    ('us', 'chi'): 'Chicago',
+    ('us', 'mon'): 'Monticello',
+    ('us', 'san'): 'San Francisco',
+    ('uy', 'mon'): 'Montevideo',
 }
 
 
@@ -197,8 +232,14 @@ def country_name(code):
     return NAMES.get((code or '').lower(), (code or '').upper())
 
 
-def city_name(code):
-    return CITIES.get((code or '').lower(), (code or '').upper())
+def known_city(code, country=None):
+    """The city behind a provider's code, or None when nobody has named it."""
+    code = (code or '').lower()
+    return CITIES_IN.get(((country or '').lower(), code)) or CITIES.get(code)
+
+
+def city_name(code, country=None):
+    return known_city(code, country) or (code or '').upper()
 
 
 # What people actually type. "swiss" does not fuzzy-match "Switzerland" and

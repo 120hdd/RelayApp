@@ -40,6 +40,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,12 +53,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.Device
 import com.erelay.relay.MainActivity
 import com.erelay.relay.data.InstalledApp
-import com.erelay.relay.data.Mode
+import com.erelay.relay.data.PROVIDERS
 import com.erelay.relay.data.QUICK
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
 import com.erelay.relay.data.SplitMode
-import com.erelay.relay.data.Way
 import com.erelay.relay.link.LinkAddress
 import com.erelay.relay.link.LinkPayload
 import com.erelay.relay.link.LinkServer
@@ -61,6 +65,7 @@ import com.erelay.relay.ui.Glyph
 import com.erelay.relay.ui.brandColor
 import com.erelay.relay.ui.brandMark
 import com.erelay.relay.ui.leakSaid
+import com.erelay.relay.ui.providerName
 import com.erelay.relay.ui.stageNote
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
@@ -70,7 +75,7 @@ import kotlinx.coroutines.withContext
 
 /** The pages of the television's settings, in the order they are listed. */
 enum class TvPage(val title: String) {
-    ACCOUNTS("Accounts"), SERVERS("Servers"), SPLIT("Split tunnel"), RELAY("Relay server"), TV("This TV"), ABOUT("About")
+    ACCOUNTS("Accounts"), SERVERS("Servers"), SPLIT("Split tunnel"), TV("This TV"), ABOUT("About")
 }
 
 /**
@@ -79,45 +84,58 @@ enum class TvPage(val title: String) {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onType: () -> Unit, onPage: (TvPage) -> Unit,
+fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onSurfshark: () -> Unit, onPage: (TvPage) -> Unit,
                onClose: () -> Unit) {
     var page by remember { mutableStateOf(start) }
     var inside by remember { mutableStateOf(false) }
-    // A page of a page: the apps of the split tunnel, the problem report.
+    // A page of a page: a provider, the apps of the split tunnel, the problem report.
     var deeper by remember { mutableStateOf("") }
+    // The provider whose page was open last, for coming back to its row.
+    var last by remember { mutableStateOf("") }
+    val body = remember { FocusRequester() }
+    // Into a page at its top, by Right or by OK: the row that happens to be
+    // level with the menu's is as often as not the wrong one.
+    fun into() { try { body.requestFocus() } catch (e: Exception) { } }
     val nav = remember { TvPage.entries.associateWith { FocusRequester() } }
     fun out() { try { nav.getValue(page).requestFocus() } catch (e: Exception) { } }
     BackHandler { when { deeper.isNotEmpty() -> deeper = ""; inside -> out(); else -> onClose() } }
     LaunchedEffect(Unit) { core.refreshAccounts(); core.refreshPinPlan() }
-    // Back out of one of those, onto the row that opened it.
+    // Back out of one of those, onto the row that opened it. The menu first:
+    // a provider whose last account was just removed has no row to go to.
     val opened = remember { FocusRequester() }
     var been by remember { mutableStateOf(false) }
     LaunchedEffect(deeper.isEmpty()) {
         if (deeper.isNotEmpty()) been = true
-        else if (been) try { opened.requestFocus() } catch (e: Exception) { out() }
-        else out()
+        else {
+            out()
+            if (been) try { opened.requestFocus() } catch (e: Exception) { }
+        }
     }
 
     if (deeper == "apps") return TvApps(core)
     if (deeper == "report") return TvReport(core)
+    if (deeper.isNotEmpty()) return TvProvider(core, deeper) { deeper = "" }
 
     Row(Modifier.fillMaxSize().background(Tone.bg)) {
         Column(Modifier.width(290.dp).fillMaxHeight().padding(start = TV_SIDE - 14.dp, top = TV_TOP + 8.dp)
-            .focusRestorer(nav.getValue(page)).focusGroup()) {
+            .focusRestorer(nav.getValue(page)).focusGroup().onPreviewKeyEvent { e ->
+                if (e.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyDown) into()
+                true
+            }) {
             Text("Settings", style = TvType.big, modifier = Modifier.padding(start = 14.dp, bottom = 20.dp))
             TvPage.entries.forEach { p ->
                 TvRow(p.title, Modifier.focusRequester(nav.getValue(p))
-                    .onFocusChanged { if (it.isFocused) { page = p; inside = false; onPage(p) } }, lit = p == page) {}
+                    .onFocusChanged { if (it.isFocused) { page = p; inside = false; onPage(p) } }, lit = p == page) { into() }
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())
-            .onFocusChanged { if (it.hasFocus) inside = true }
+            .onFocusChanged { if (it.hasFocus) inside = true }.focusRequester(body).focusGroup()
             .padding(start = 44.dp, end = TV_SIDE, top = TV_TOP + 70.dp, bottom = TV_TOP)) {
             when (page) {
-                TvPage.ACCOUNTS -> AccountsPage(core, onLink, onType)
+                TvPage.ACCOUNTS -> AccountsPage(core, onLink, onSurfshark, last, opened) { last = it; deeper = it }
                 TvPage.SERVERS -> ServersPage(core)
                 TvPage.SPLIT -> SplitPage(core, opened) { deeper = "apps" }
-                TvPage.RELAY -> RelayPage(core, onLink, onType)
                 TvPage.TV -> TvPageItself(core)
                 TvPage.ABOUT -> AboutPage(core, opened) { deeper = "report" }
             }
@@ -126,35 +144,39 @@ fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onType: () ->
 }
 
 @Composable
-private fun AccountsPage(core: RelayCore, onLink: () -> Unit, onType: () -> Unit) {
-    val scope = rememberCoroutineScope()
+private fun AccountsPage(core: RelayCore, onLink: () -> Unit, onSurfshark: () -> Unit, last: String,
+                         opened: FocusRequester, onOpen: (String) -> Unit) {
     val accounts by core.accounts.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf("") }
-    var said by remember { mutableStateOf<Said?>(null) }
+    val cards by core.cards.collectAsStateWithLifecycle()
+    val on by core.providersOn.collectAsStateWithLifecycle()
     TvButtons {
         TvButton("Link your phone", onLink, Modifier.width(196.dp), strong = accounts.isEmpty())
-        TvButton("Type it in", onType, Modifier.width(140.dp))
+        TvButton("Surfshark code", onSurfshark, Modifier.width(180.dp))
     }
     Spacer(Modifier.height(8.dp))
-    accounts.forEach { a ->
-        TvRow(a.providerName, note = listOfNotNull(a.label.takeIf { it != a.providerName }, a.usage.ifEmpty { null },
-            a.limit.ifEmpty { null }).joinToString(" · "),
-            icon = brandMark(a.provider), iconTint = brandColor(a.provider), end = {
-                Text(when { !a.signedIn -> "signed out"; a.active -> "in use"; else -> "" },
-                    style = TvType.note.copy(color = if (a.signedIn) Tone.mint else Tone.fail))
-            }) { open = if (open == a.id) "" else a.id; said = null }
-        if (open == a.id) TvButtons(Modifier.padding(start = 49.dp)) {
-            if (!a.active) TvButton("Use this one", { scope.launch { said = core.useAccount(a.id); open = "" } },
-                Modifier.width(150.dp), height = 44.dp)
-            TvButton("Remove from this TV", { scope.launch {
-                val gone = core.removeAccount(a.id)
-                said = if (gone.ok) Said(true, "Removed here. The phone still has it.") else gone
-                open = ""
-            } }, Modifier.width(210.dp), height = 44.dp)
-        }
+    val (have, none) = PROVIDERS.partition { p -> accounts.any { it.provider == p } }
+    have.forEach { p ->
+        val mine = accounts.filter { it.provider == p }
+        val now = mine.firstOrNull { it.active } ?: mine.first()
+        val servers = cards[p]?.servers ?: 0
+        TvRow(providerName(p), if (p == last) Modifier.focusRequester(opened) else Modifier,
+            note = listOfNotNull(if (mine.size > 1) "${mine.size} accounts" else now.label.ifEmpty { now.username }
+                .takeIf { it != now.providerName }, now.limit.ifEmpty { now.usage }.ifEmpty { null },
+                if (servers == 0) "no servers yet" else null).joinToString(" · "),
+            icon = brandMark(p), iconTint = brandColor(p), end = {
+                val (say, tint) = when {
+                    !now.signedIn -> "signed out" to Tone.fail
+                    on[p] == false -> "off" to Tone.textOff
+                    else -> "$servers" to Tone.textMuted
+                }
+                Text(say, style = TvType.mono.copy(color = tint))
+                Spacer(Modifier.width(10.dp))
+                Icon(Glyph.chevRight, null, Modifier.size(18.dp), tint = Tone.textOff)
+            }) { onOpen(p) }
     }
-    said?.let { TvSaid(it.text, bad = !it.ok) }
-    if (accounts.isEmpty()) TvSaid("No account here yet.")
+    if (none.isNotEmpty()) TvSaid(none.map(::providerName).let {
+        if (it.size == 1) it[0] else it.dropLast(1).joinToString(", ") + " and " + it.last() } +
+        (if (none.size == 1) " has" else " have") + " no account here. They come from Relay on your phone.")
 }
 
 @Composable
@@ -173,7 +195,7 @@ private fun ServersPage(core: RelayCore) {
             { said = if (quick) { core.cancelReach(); null } else core.quickTest().takeIf { !it.ok } },
             Modifier.width(206.dp), enabled = n > 0 && (quick || !reach.running), progress = if (quick) reach.progress else null)
         TvButton(if (setup.running) "Getting them…" else "Get them again",
-            { said = null; scope.launch { core.prepareServers().let { if (!it.ok) said = it } } },
+            { said = null; scope.launch { said = core.renewServers() } },
             Modifier.width(196.dp), enabled = !setup.running)
     }
     TvSaid(when {
@@ -216,29 +238,12 @@ private fun SplitPage(core: RelayCore, opened: FocusRequester, onApps: () -> Uni
     TvSwitch("Leak protection", "no app's UDP goes around the exit", guard) { core.setWebrtcGuard(it) }
     TvSaid(when {
         pending -> "Changed while connected: used from the next connect."
+        !use -> "Choose one of the two lists to use what is dimmed here."
         use && plan.empty -> "Nothing is listed, so everything still goes through Relay."
         plan.iran && use -> leakSaid(guard, plan.mode).removeSuffix(" Turn it on in Settings.")
         plan.domains.isNotEmpty() -> "${plan.domains.size} sites of your own came from the phone."
         else -> "The sites themselves are edited on the phone and sent with Link."
     })
-}
-
-@Composable
-private fun RelayPage(core: RelayCore, onLink: () -> Unit, onType: () -> Unit) {
-    val tunnel by core.tunnel.collectAsStateWithLifecycle()
-    val way by core.way.collectAsStateWithLifecycle()
-    val conn by core.conn.collectAsStateWithLifecycle()
-    val busy = conn.mode == Mode.ON || conn.mode == Mode.BUSY
-    if (tunnel.ready) {
-        TvSwitch("Go by way of your server", tunnel.domain, way == Way.SERVER_EXIT, enabled = !busy) {
-            core.setWay(if (it) Way.SERVER_EXIT else Way.PROVIDER) }
-        TvSaid(if (busy) "Disconnect to change this." else "Your line sees only your server, and the server reaches the " +
-            "one you chose. For lines that block the providers.")
-    } else TvSaid("No relay server is set up. With one, your line sees only your own server, which then reaches the VPN server for you.")
-    TvButtons {
-        TvButton("Bring it from the phone", onLink, Modifier.width(236.dp))
-        TvButton("Type its key", onType, Modifier.width(150.dp))
-    }
 }
 
 @Composable
@@ -262,8 +267,15 @@ private fun TvPageItself(core: RelayCore) {
             !it -> ""
             !core.picked.value.startsWith("file:") -> "Choose a server first, or there is nothing to connect to."
             android.net.VpnService.prepare(ctx) != null -> "Connect once by hand first, so that Android can ask its question."
-            else -> "This is for a full restart. Waking from sleep is not one."
+            else -> "This is for a full restart. Standby is the switch below."
         }
+    }
+    var wake by remember { mutableStateOf(com.erelay.relay.BootReceiver.Waking.on(ctx)) }
+    TvSwitch("Connect after standby", "if it was connected when the TV went to sleep", wake) {
+        com.erelay.relay.BootReceiver.Waking.set(ctx, it)
+        wake = it
+        said = if (it) "Some TVs close Relay while they sleep. On one of those this does nothing, and Relay has to be " +
+            "opened." else ""
     }
     // Only where it was asked for: a television has no other layout to go back to.
     if (!Device.detected(ctx)) TvSwitch("TV layout", "made for a remote; off goes back to the phone's", true) {
@@ -305,6 +317,13 @@ private fun AboutPage(core: RelayCore, opened: FocusRequester, onReport: () -> U
         TvButton("Report a problem", onReport, Modifier.width(196.dp).focusRequester(opened))
     }
     TvSaid(update?.error?.ifEmpty { null } ?: said?.text.orEmpty(), bad = said?.ok == false || update?.error?.isNotEmpty() == true)
+    // What their makers ask for, in the place this app has for it. In full in assets/land/CREDITS.txt.
+    Text("The land on these screens is drawn from Natural Earth and Mapzen's Terrain Tiles, with heights from USGS " +
+        "3DEP, SRTM and GMTED2010, NOAA ETOPO1, ArcticDEM (NSF), the EU's Copernicus EU-DEM, INEGI 2016, " +
+        "\u00a9 Commonwealth of Australia (Geoscience Australia) 2017, \u00a9 offene Daten \u00d6sterreichs (DGM), " +
+        "Open Government Licence Canada, \u00a9 Land Information New Zealand 2011, \u00a9 Kartverket and " +
+        "\u00a9 Environment Agency 2015.", style = TvType.note.copy(fontSize = 14.sp, lineHeight = 19.sp, color = Tone.textOff),
+        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 26.dp))
 }
 
 /** The split tunnel's apps, the chosen ones first. Laid out once, so none jumps from under the remote. */

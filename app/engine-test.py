@@ -293,6 +293,80 @@ def test_one_city_two_names():
     check('New Delhi and Delhi are one city', a == b == 'Delhi', f'{a} / {b}')
 
 
+def test_towns_by_their_own_names():
+    section('towns that were called something else')
+    import gzip
+    import json
+    import countries
+    import firefox as fx
+    with gzip.open(os.path.join(HERE, '..', 'mobile', 'core', 'fleet',
+                                'fleet.json.gz')) as f:
+        hosts = {s['h'][:6] for s in json.load(f)['surfshark']}
+    bare = sorted(h for h in hosts if not countries.known_city(h[3:], h[:2]))
+    check('every Surfshark town has a name', not bare, str(bare))
+    check('one code, two countries',
+          [countries.city_name('dub', 'ae'), countries.city_name('dub', 'ie'),
+           countries.city_name('chi', 'us'), countries.city_name('chi', 'md')]
+          == ['Dubai', 'Dublin', 'Chicago', 'Chisinau'])
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ('de-muc.fx.muc139.m1.fastly-masque.net_1.2.3.4.ovpn',
+                     'us-usx.fx.us.m1.fastly-masque.net_1.2.3.5.ovpn',
+                     'ae-dub.prod.surfshark.com_tcp_1.2.3.6.ovpn',
+                     'pe-lim.prod.surfshark.com_tcp_1.2.3.7.ovpn'):
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write('# h -> 1.2.3.4\nclient\nremote 1.2.3.4 443\n')
+        meta = os.path.join(tmp, 'fx.json')
+        with open(meta, 'w', encoding='utf-8') as f:
+            json.dump({'de-muc.fx.muc139.m1.fastly-masque.net': {'city': 'Germany'},
+                       'us-usx.fx.us.m1.fastly-masque.net': {'city': 'United States'}}, f)
+        old = fx.META_PATH
+        fx.META_PATH = meta
+        engine._PLACES['stamp'] = None
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            got = {s.country: e.city_of(s)[1] for s in e.servers()}
+            check('each is its own town', got == {
+                'de': 'Munich', 'us': 'United States', 'ae': 'Dubai', 'pe': 'Lima'}, str(got))
+            picks = ('de/germany', 'de/munich', 'ae/dublin', 'ae/dubai', 'pe/lim', 'pe/lima')
+            lost = [p for p in picks if len(e.candidates(p[:2], city=p[3:])) != 1]
+            check('and a pick saved under the old name still finds it', not lost, str(lost))
+            check('while a town nobody has finds nothing', not e.candidates('de', city='berlin'))
+        finally:
+            fx.META_PATH = old
+            engine._PLACES['stamp'] = None
+
+
+def test_nords_codes_are_not_surfsharks():
+    section("Nord's codes, which are not Surfshark's")
+    import json
+    import nordvpn as nv
+    towns = {'la-vie': 'Vientiane', 'us-mil': 'Milwaukee', 'pr-san': 'San Juan',
+             'at-vie': 'Vienna'}
+    with tempfile.TemporaryDirectory() as tmp:
+        notes = {}
+        for i, (code, town) in enumerate(towns.items(), 1):
+            stem = f'{code}{nv.MARK}{code[:2]}{i}.proxy.nordvpn.com'
+            notes[stem] = {'city': town}
+            with open(os.path.join(tmp, f'{stem}_1.2.3.{i}.ovpn'), 'w',
+                      encoding='utf-8') as f:
+                f.write(f'# h -> 1.2.3.{i}\nclient\nremote 1.2.3.{i} 443\n')
+        meta = os.path.join(tmp, 'nv.json')
+        with open(meta, 'w', encoding='utf-8') as f:
+            json.dump(notes, f)
+        old = nv.META_PATH
+        nv.META_PATH = meta
+        engine._PLACES['stamp'] = None
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            got = {f'{s.country}-{s.city}': e.city_of(s)[1] for s in e.servers()}
+            check("each has the name Nord's own list gives it", got == towns, str(got))
+            check('and a pick saved as Vienna, in Laos, still finds Vientiane',
+                  len(e.candidates('la', city='vienna')) == 1)
+        finally:
+            nv.META_PATH = old
+            engine._PLACES['stamp'] = None
+
+
 def test_old_failures_forgotten():
     section('failures that stopped being true')
     import json
@@ -951,6 +1025,8 @@ def main():
     test_two_folders()
     test_city_names_from_notes()
     test_one_city_two_names()
+    test_towns_by_their_own_names()
+    test_nords_codes_are_not_surfsharks()
     test_old_failures_forgotten()
     test_race_says_why_and_learns()
     test_a_failure_is_named()

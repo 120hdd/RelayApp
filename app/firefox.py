@@ -522,6 +522,30 @@ def servers(timeout=TIMEOUT, include_locked=True):
     return out
 
 
+# The town by the airport its exits are named after, in either of the two ways
+# airports are: `muc139.m1...`, `eglc860.m1...`. Mozilla's list has the
+# country's name where the town's would be. Canada's and the United States' are
+# named after nothing, and are left with the country.
+AIRPORTS = {
+    'acc': 'Accra',           'akl': 'Auckland',        'bkk': 'Bangkok',
+    'bru': 'Brussels',        'cph': 'Copenhagen',      'dub': 'Dublin',
+    'eglc': 'London',         'ehrd': 'Rotterdam',      'essb': 'Stockholm',
+    'eze': 'Buenos Aires',    'faor': 'Johannesburg',   'hel': 'Helsinki',
+    'icn': 'Seoul',           'kul': 'Kuala Lumpur',    'leto': 'Madrid',
+    'lfpb': 'Paris',          'lime': 'Milan',          'lis': 'Lisbon',
+    'mmqt': 'Queretaro',      'mnl': 'Manila',          'muc': 'Munich',
+    'osl': 'Oslo',            'rjtf': 'Tokyo',          'sbsp': 'Sao Paulo',
+    'scl': 'Santiago',        'skbo': 'Bogota',         'sof': 'Sofia',
+    'spjc': 'Lima',           'vie': 'Vienna',          'wsat': 'Singapore',
+    'ysbk': 'Sydney',
+}
+
+
+def town(host):
+    """The town an exit stands in, or None when its name does not say."""
+    return AIRPORTS.get(re.match('[a-z]*', (host or '').lower()).group())
+
+
 def config_name(server, ip):
     return (f"{server['country']}-{_city_code(server['host'])}{MARK}"
             f"{server['host']}_{ip}.ovpn")

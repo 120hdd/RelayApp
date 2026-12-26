@@ -13,10 +13,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,13 +32,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,8 +49,6 @@ import com.erelay.relay.data.Exit
 import com.erelay.relay.data.QUICK
 import com.erelay.relay.data.ReachRun
 import com.erelay.relay.data.Sort
-import com.erelay.relay.ui.Cloth
-import com.erelay.relay.ui.Fade
 import com.erelay.relay.ui.FitText
 import com.erelay.relay.ui.Glyph
 import com.erelay.relay.ui.brandColor
@@ -124,6 +123,9 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
         exits = shown to byAnswer(m.exitsIn(shown))
     }
     val servers = exits?.takeIf { it.first == shown }?.second
+    // The server the remote is on.
+    var on by remember { mutableStateOf<Exit?>(null) }
+    LaunchedEffect(shown) { on = null }
 
     val leftAt = rememberLazyListState(order.indexOf(start).coerceAtLeast(0).let { (it - 2).coerceAtLeast(0) })
     val here = remember { FocusRequester() }
@@ -136,13 +138,18 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
 
     val quick = m.reach.running && m.reach.code == QUICK
     Box(Modifier.fillMaxSize().background(Tone.bg)) {
-        if (shown.isNotEmpty()) Cloth(shown.take(2), Modifier.align(Alignment.TopEnd).offset(120.dp, (-150).dp)
-            .size(470.dp).graphicsLayer { alpha = 0.34f }, Fade.DISC)
+        val land by rememberLand(shown.take(2))
+        TownsLand(land?.takeIf { it.of == shown.take(2) }?.art, remember(servers) { servers.orEmpty().map { it.cityName }.distinct() },
+            on?.cityName.orEmpty(), Modifier.fillMaxSize()) { sideFrame(it, 420f, 300f, right = 960f, top = -14f, over = 22f) }
+        // Down to nothing where the list runs, and at the left where the countries are.
+        Box(Modifier.fillMaxSize().veil(solid = 0.42f, half = 0.54f, clear = 0.76f, foot = 1f).drawBehind {
+            drawRect(Brush.verticalGradient(0.26f to Color.Transparent, 0.48f to Tone.bg.copy(alpha = 0.9f)))
+        })
         Row(Modifier.fillMaxSize()) {
             // -- the countries ---------------------------------------------------------
             Column(Modifier.width(400.dp).fillMaxHeight().padding(top = TV_TOP)) {
                 Row(Modifier.fillMaxWidth().padding(start = TV_SIDE, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Servers", style = Type.title.copy(fontSize = 26.sp), modifier = Modifier.weight(1f))
+                    Text("Servers", style = TvType.display(27), modifier = Modifier.weight(1f))
                     TvWord(if (searching) "Close search" else "Search", { searching = !searching; query = "" })
                 }
                 if (searching) TvField(query, { query = it }, "A country or a city",
@@ -157,7 +164,7 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
                                 Tab.STARRED -> starred = true
                             } }, color = if (t == tab) Tone.text else Tone.textOff)
                             Box(Modifier.padding(start = 12.dp).width(64.dp).height(2.dp)
-                                .background(if (t == tab) Tone.focus else Tone.wash.copy(alpha = 0.12f)))
+                                .background(if (t == tab) LIT else Tone.wash.copy(alpha = 0.12f)))
                         }
                     }
                 }
@@ -177,27 +184,26 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
             // -- and the servers of one --------------------------------------------------
             Column(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, end = TV_SIDE, top = TV_TOP + 8.dp)) {
                 BasicText(country?.name.orEmpty(), maxLines = 1, softWrap = false,
-                    style = Type.title.copy(fontSize = 44.sp, lineHeight = 50.sp, letterSpacing = (-1.2).sp),
-                    autoSize = FitText(44.sp, floor = 22.dp))
+                    style = TvType.display(46), modifier = Modifier.widthIn(max = 370.dp),
+                    autoSize = FitText(46.sp, floor = 22.dp))
                 Text(country?.let { c -> listOfNotNull("${c.count} server${if (c.count == 1) "" else "s"}",
                     c.cities.size.takeIf { it > 1 }?.let { "in $it cities" }).joinToString(" ") }.orEmpty(),
                     style = TvType.note)
                 val testing = m.reach.running && m.reach.code == shown
-                TvButtons(Modifier.padding(top = 6.dp).focusRestorer(rightIn).focusGroup()) {
+                // Close together, so that most of the land stays clear of them.
+                Row(Modifier.padding(top = 8.dp).focusRestorer(rightIn).focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // What is running can always be stopped from the button that started it.
                     TvButton(if (testing) "Stop · ${m.reach.done}/${m.reach.total}" else "Test these",
                         { said = if (testing) { m.onStop(); "" } else m.onTest(shown) },
-                        Modifier.width(150.dp).focusRequester(rightIn), height = 46.dp, enabled = country != null && !quick,
+                        Modifier.width(128.dp).focusRequester(rightIn), height = 46.dp, enabled = country != null && !quick,
                         progress = if (testing && m.reach.total > 0) m.reach.done.toFloat() / m.reach.total else null)
                     TvButton(if (quick) "Stop · ${(m.reach.progress * 100).toInt()}%" else "Test all",
                         { said = if (quick) { m.onStop(); "" } else m.onTestAll() },
-                        Modifier.width(142.dp), height = 46.dp, enabled = quick || !m.reach.running,
+                        Modifier.width(112.dp), height = 46.dp, enabled = quick || !m.reach.running,
                         progress = if (quick) m.reach.progress else null)
                     TvButton(if (shown in m.favourites) "Unstar" else "Star", { m.onStar(shown) },
-                        Modifier.width(104.dp), height = 46.dp, enabled = country != null)
+                        Modifier.width(92.dp), height = 46.dp, enabled = country != null)
                 }
-                var on by remember { mutableStateOf<Exit?>(null) }
-                LaunchedEffect(shown) { on = null }
                 Text(when {
                     said.isNotEmpty() -> said
                     m.reach.running -> stageNote(m.reach)
@@ -206,9 +212,9 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
                     servers != null && servers.all { it.ok == null } -> "Not tested yet. A test shows how fast each one answers you."
                     else -> "Press OK on a server to use it."
                 }, style = TvType.note, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp))
+                    modifier = Modifier.padding(top = 9.dp).widthIn(max = 310.dp))
                 LazyColumn(Modifier.weight(1f).focusRestorer().focusGroup(),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = TV_TOP),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = TV_TOP),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     items(servers.orEmpty(), key = { it.file }) { e ->
                         ServerRow(e, m.picked == "file:${e.file}", Modifier.onFocusChanged { if (it.isFocused) on = e }) {

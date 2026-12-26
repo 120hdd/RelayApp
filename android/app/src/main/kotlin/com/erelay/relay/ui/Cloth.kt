@@ -58,7 +58,7 @@ internal fun silkBitmap(context: Context): ImageBitmap? {
 }
 
 /** How the flag fades: a mask over it, alpha 1 where it shows. */
-enum class Fade { CARD, WASH, DISC }
+enum class Fade { CARD, WASH }
 
 /**
  * A country's flag as cloth, covering the box (cropped to its middle), faded
@@ -93,12 +93,6 @@ fun Cloth(code: String, modifier: Modifier, fade: Fade, dim: Float = 0.85f) {
                 drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.42f to Color.Black,
                     0.72f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             }
-            // A round of it, soft all the way out: the television's home screen.
-            Fade.DISC -> drawRect(
-                Brush.radialGradient(0f to Color.Black, 0.52f to Color.Black.copy(alpha = 0.92f),
-                    0.78f to Color.Black.copy(alpha = 0.42f), 1f to Color.Transparent,
-                    radius = size.minDimension / 2),
-                blendMode = BlendMode.DstIn)
             Fade.WASH -> drawRect(
                 Brush.radialGradient(0f to Color.Black, 0.3f to Color.Black, 0.8f to Color.Transparent,
                     center = Offset(size.width / 2, size.height * 0.4f), radius = size.maxDimension * 0.62f),

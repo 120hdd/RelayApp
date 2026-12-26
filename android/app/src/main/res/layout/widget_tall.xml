@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Two rows or more: the disc in the top corner, the words along the bottom of the other side. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:clipChildren="false">
+    android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:clipChildren="false"
+    android:focusable="true" android:foreground="@drawable/widget_on_card">
     <ImageView android:id="@+id/widget_card" android:layout_width="match_parent" android:layout_height="match_parent"
         android:scaleType="fitXY" android:src="@drawable/widget_card" android:importantForAccessibility="no" />
     <FrameLayout android:id="@+id/widget_disc" android:layout_width="84dp" android:layout_height="84dp"
         android:layout_gravity="top|end" android:layout_marginTop="12dp" android:layout_marginEnd="12dp"
-        android:stateListAnimator="@animator/widget_press">
+        android:stateListAnimator="@animator/widget_press"
+        android:focusable="true" android:foreground="@drawable/widget_on_disc">
         <include layout="@layout/widget_disc_parts" />
     </FrameLayout>
     <LinearLayout android:id="@+id/widget_words" android:orientation="vertical"

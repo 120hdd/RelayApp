@@ -140,8 +140,7 @@ fun ProtonCaptchaSheet(
                                         "Proton's page did not load through Relay. Check the connection, " +
                                             "then sign in again."
                                     } else {
-                                        "Proton's page did not load on this line. Connect Relay first " +
-                                            "(through any provider), then sign in again - the page will go through it."
+                                        "Proton's page did not load on this line. $FIREFOX_FIRST"
                                     }
                                 }
                                 override fun onPageFinished(view: WebView?, u: String?) {

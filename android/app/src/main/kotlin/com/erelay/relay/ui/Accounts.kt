@@ -105,6 +105,8 @@ fun AddAccount(
     cancelWindscribe: () -> Unit,
     finishWindscribe: suspend (String, String, List<Int>, List<Int>, String) -> Said,
     proton: ProtonSignIn,
+    /** Proton's sign-in is being made for a television: see LinkShare.TvProton. */
+    forTv: Boolean = false,
     /**
      * Surfshark's own page, in a sheet, the same way. The service login can
      * still be typed here instead ([addSurfshark]).
@@ -234,7 +236,9 @@ fun AddAccount(
 
     // Opened from a provider's page it is for that provider, with nothing to
     // switch; opened from the list's Add account it asks which first.
-    Sheet(open, "Accounts", if (!chosen) "Add an account" else "Add a ${who.label} account", onClose) {
+    val tvs = forTv && who == Who.PROTON
+    Sheet(open, if (tvs) "Link a TV" else "Accounts", if (!chosen) "Add an account" else if (tvs) "Proton VPN for your TV"
+        else "Add a ${who.label} account", onClose) {
         Spacer(Modifier.height(4.dp))
         if (!chosen) {
             SetCap("What to add")
@@ -320,9 +324,11 @@ fun AddAccount(
             Field(twoFa, { twoFa = it }, if (need2fa) "From your authenticator app" else "Only if it is on",
                 keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
         }
-        Spacer(Modifier.height(12.dp))
-        Eyebrow("Name", hint = "optional")
-        Field(label, { label = it }, "The username, if you leave this")
+        if (!tvs) {
+            Spacer(Modifier.height(12.dp))
+            Eyebrow("Name", hint = "optional")
+            Field(label, { label = it }, "The username, if you leave this")
+        }
 
         Spacer(Modifier.height(14.dp))
         // Where it goes, said before it is typed rather than after.
@@ -333,7 +339,9 @@ fun AddAccount(
         ) {
             Icon(Glyph.key, null, Modifier.size(16.dp), tint = Tone.ok)
             Spacer(Modifier.width(10.dp))
-            Text(if (who == Who.PROTON) "The password is not sent or kept: Proton gets a proof of it, and this " +
+            Text(if (tvs) "The password is not sent or kept. The TV gets a sign-in of its own: Proton allows each one " +
+                "on one device only, so this phone's is left alone. It is ended if you close this without sending it."
+            else if (who == Who.PROTON) "The password is not sent or kept: Proton gets a proof of it, and this " +
                 "${com.erelay.relay.Device.word} keeps the sign-in, encrypted."
             else "Kept on this ${com.erelay.relay.Device.word}, encrypted with a key the Android keystore holds. " +
                 "Sent only to ${who.label}.", style = Type.small)
@@ -511,8 +519,7 @@ private fun ProviderHero(w: Who) {
         Who.WINDSCRIBE -> "Your Windscribe login. A short puzzle comes next, asked once."
         Who.NORDVPN -> "Sign in on NordVPN's own page, which opens next."
         Who.FIREFOX -> "Sign in to your Firefox account on Mozilla's own page, which opens next."
-        Who.PROTON -> "Your Proton login, then Proton's captcha. If your line blocks Proton, connect Relay " +
-            "first: both go through it."
+        Who.PROTON -> "Your Proton login, then Proton's captcha."
     }
     val tip = when (w) {
         Who.SURFSHARK -> "Surfshark's login has a check that only works on its own page, so you " +

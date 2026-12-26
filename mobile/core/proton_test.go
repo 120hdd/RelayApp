@@ -486,12 +486,12 @@ func TestProtonSignInGoesThroughTheTunnel(t *testing.T) {
 		t.Fatalf("asked the tunnel for %v", way.asked)
 	}
 	if err == nil || !strings.Contains(err.Error(), "through the connection that is up") ||
-		strings.Contains(err.Error(), "Connect Relay first") {
+		strings.Contains(err.Error(), "Firefox VPN account first") {
 		t.Fatalf("said %v", err)
 	}
 }
 
-func TestProtonBlockedSaysToConnectFirst(t *testing.T) {
+func TestProtonBlockedSaysWhatToDo(t *testing.T) {
 	old := protonFetch
 	t.Cleanup(func() { protonFetch = old })
 	protonFetch = func(context.Context, string, string, string, map[string]string, []byte,
@@ -499,7 +499,7 @@ func TestProtonBlockedSaysToConnectFirst(t *testing.T) {
 		return 0, nil, nil, errors.New("reset")
 	}
 	_, err := NewProtonLogin("a@proton.me", "x").Submit(context.Background(), "", time.Second)
-	if err == nil || !strings.Contains(err.Error(), "Connect Relay first") {
+	if err == nil || !strings.Contains(err.Error(), "Firefox VPN account first") {
 		t.Fatalf("said %v", err)
 	}
 }

@@ -40,16 +40,24 @@ object PageProxy {
      * instead: still the bare line, and still false, but Mozilla's addresses
      * are found without trusting the phone's resolver (core/linepage.go). Not
      * when the phone has a proxy of its own, which the page follows by itself.
+     *
+     * With [hosts] (spaces between) instead, and none up, the line is tried
+     * against them first. If it does not reach every one, the page leaves by a
+     * server of an account that already works (core/helper.go), and the answer
+     * is true: it is off the line.
      */
-    suspend fun lend(ownLine: Boolean = false): Boolean = withContext(Dispatchers.Main) {
+    suspend fun lend(ownLine: Boolean = false, hosts: String = ""): Boolean = withContext(Dispatchers.Main) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             Log.i(TAG, "this WebView cannot be given a proxy")
             return@withContext false
         }
-        val live = withContext(Dispatchers.IO) { RelayVpnService.startPageProxy() }
+        val live = withContext(Dispatchers.IO) {
+            RelayVpnService.startPageProxy().takeIf { it > 0 }
+                ?: if (hosts.isEmpty() || ownProxy()) 0 else openHelper(hosts)
+        }
         val port = when {
             live > 0 -> live
-            ownLine && System.getProperty("https.proxyHost").isNullOrEmpty() ->
+            ownLine && !ownProxy() ->
                 withContext(Dispatchers.IO) { openLine() }
             else -> 0
         }
@@ -74,6 +82,16 @@ object PageProxy {
             }
         }
         withContext(Dispatchers.IO) { stopAll() }
+    }
+
+    /** Whether the phone's Wi-Fi has a proxy set, which a page follows by itself. */
+    private fun ownProxy() = !System.getProperty("https.proxyHost").isNullOrEmpty()
+
+    private fun openHelper(hosts: String): Int = try {
+        if (Relay.lineReaches(hosts, 5000)) 0 else Relay.openHelperPage().toInt()
+    } catch (e: Exception) {
+        Log.i(TAG, "no account to go by: ${e.message}")
+        0
     }
 
     private fun openLine(): Int = try {

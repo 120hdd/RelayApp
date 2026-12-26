@@ -99,6 +99,25 @@ class LinkTest {
     /** What the TV draws is what the phone's camera frame gives back, turned on its side as a phone's sensor is. */
     @Test fun theCodeIsReadOffAFrame() {
         val text = LinkAddress("192.168.49.1", 41234, key, wifi = LinkWifi("DIRECT-ab-Relay", "abcdefghjkmn")).web()
+        assertEquals(text, QrRead.read(frameOf(text), 1280, 720))
+        assertNull(QrRead.read(ByteArray(1280 * 720 * 3 / 2), 1280, 720))
+    }
+
+    /** Codes the plain reader misses from every angle: about one television's in a hundred was one of these. */
+    @Test fun noCodeIsBeyondTheReader() {
+        for (k in listOf("vQINurDbvq7x0U3Vw_No4Jo56Kvl8AIN6w7g6Jk_618", "EEoYrCtGdVw2mMotDXBcR4kT0zBPfS1IcTw4P1nDRMM",
+            "a2dyXobsYsv-ix-spP0lL2XJ9Y2N533hfp7O_Y-h93c", "R8IYZDGDAClJDoFh0_NUeT7z6SXLcwNFo9m7JPxBF3Q")) {
+            val text = "http://192.168.49.1:41234/#$k"
+            assertEquals(text, QrRead.read(frameOf(text), 1280, 720))
+        }
+        val some = java.util.Random(7)
+        repeat(60) {
+            val text = LinkAddress("192.168.1.20", 41234, ByteArray(32).also(some::nextBytes)).web()
+            assertEquals(text, QrRead.read(frameOf(text), 1280, 720))
+        }
+    }
+
+    private fun frameOf(text: String): ByteArray {
         val m = com.google.zxing.qrcode.encoder.Encoder.encode(text,
             com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.L).matrix
         val w = 1280; val h = 720; val cell = 8
@@ -108,8 +127,7 @@ class LinkTest {
             val dark = mx in 0 until m.width && my in 0 until m.width && m.get(my, m.width - 1 - mx).toInt() == 1
             frame[(y + 60) * w + x + 300] = if (dark) 30 else (210).toByte()
         }
-        assertEquals(text, QrRead.read(frame, w, h))
-        assertNull(QrRead.read(ByteArray(w * h * 3 / 2), w, h))
+        return frame
     }
 
     @Test fun everyKeyLengthSurvivesTheAlphabet() {
@@ -137,9 +155,19 @@ class LinkTest {
     }
 
     @Test fun aSettingOfTheWrongKindOrNameIsDropped() {
-        val got = LinkShare.relayIn(JSONObject().put("tunnelDomain", "a.b").put("tunnelPort", "443")
-            .put("tunnelSsPort", 8388).put("introSeen", true))
-        assertEquals(mapOf("tunnelDomain" to "a.b", "tunnelSsPort" to 8388), got)
+        val got = LinkShare.sitesIn(JSONObject().put("splitMode", "bypass").put("splitIran", "yes")
+            .put("webrtcGuard", true).put("tunnelDomain", "a.b").put("introSeen", true))
+        assertEquals(mapOf("splitMode" to "bypass", "webrtcGuard" to true), got)
+    }
+
+    /** Proton goes as a sign-in of the TV's own: the session, and nothing else of this phone's. */
+    @Test fun protonGoesWithItsOwnSession() {
+        val out = LinkShare.protonOut(LinkShare.TvProton("{\"uid\":1}", "me", JSONObject().put("free", true)))
+        assertEquals("proton", out.getString("provider"))
+        assertEquals(listOf("session"), out.getJSONObject("secrets").keys().asSequence().toList())
+        assertTrue(out.getBoolean("active"))
+        assertTrue(LinkPayload.fileAllowed("state/proton-fleet.json"))
+        assertFalse(LinkPayload.fileAllowed("state/proton-session.json"))
     }
 
     // -- the two ends together -----------------------------------------------------
@@ -163,6 +191,25 @@ class LinkTest {
         assertEquals("Surfshark", said.text)
         assertEquals("hello", got)
         assertThrows(IOException::class.java) { talk(s, key, "again") }
+    }
+
+    /** Cut off before anything was sent it did not arrive; after, nobody can know. */
+    @Test fun aLineThatBreaksSaysWhetherItMayHaveArrived() {
+        val at = LinkAddress("127.0.0.1", 1, key)
+        java.net.ServerSocket(0).use { gone ->
+            Thread {
+                gone.accept().use { c ->
+                    val from = c.getInputStream()
+                    var left = 200
+                    while (left > 0) { val n = from.read(ByteArray(left)); if (n < 0) break; left -= n }
+                }
+            }.start()
+            val said = LinkSend.carry(Socket("127.0.0.1", gone.localPort), at, ByteArray(100))
+            assertFalse(said.ok)
+            assertEquals(LinkSend.UNSURE, said.code)
+        }
+        val dead = Socket().apply { close() }
+        assertEquals(0, LinkSend.carry(dead, at, ByteArray(100)).code)
     }
 
     @Test fun aPackageThatCouldNotBeUsedLeavesTheCodeGood() {

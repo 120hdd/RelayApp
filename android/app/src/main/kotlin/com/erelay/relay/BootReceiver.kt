@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import androidx.core.content.ContextCompat
+import com.erelay.relay.data.Mode
 
 /**
  * Connects as a television starts, for whoever switched that on. Off in the
@@ -17,20 +18,51 @@ import androidx.core.content.ContextCompat
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (intent.action !in STARTS) return
-        val core = (ctx.applicationContext as RelayApp).core
-        // Android's question can only be answered in a window, and there is
-        // nobody to choose a server.
-        if (VpnService.prepare(ctx) != null || !core.picked.value.startsWith("file:") || !core.ready().ok) return
-        try {
-            ContextCompat.startForegroundService(ctx,
-                Intent(ctx, RelayVpnService::class.java).setAction(RelayVpnService.ACTION_BOOT))
-        } catch (e: Exception) {
-            android.util.Log.w(RelayVpnService.TAG, "connecting at the start: ${e.message}")
+        if (intent.action in STARTS) connect(ctx)
+    }
+
+    /**
+     * A television coming out of standby. Nothing is sent to an app that is
+     * not running for that, so this hears it only while Android has kept Relay
+     * in memory - which it does for as long as it was carrying a connection.
+     */
+    object Waking : BroadcastReceiver() {
+        private const val KEY = "connectOnWake"
+
+        fun on(ctx: Context) = ctx.getSharedPreferences("relay", Context.MODE_PRIVATE).getBoolean(KEY, false)
+
+        fun set(ctx: Context, on: Boolean) =
+            ctx.getSharedPreferences("relay", Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
+
+        fun follow(ctx: Context) {
+            ContextCompat.registerReceiver(ctx, this, android.content.IntentFilter(Intent.ACTION_SCREEN_ON),
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+
+        /** Only what was up before: a connection somebody ended stays ended. */
+        override fun onReceive(ctx: Context, intent: Intent) {
+            if (!Device.tv || !on(ctx) || !RelayVpnService.wanted(ctx)) return
+            val mode = (ctx.applicationContext as RelayApp).core.conn.value.mode
+            if (mode != Mode.ON && mode != Mode.BUSY) connect(ctx)
         }
     }
 
     companion object {
+        /** To the chosen server, once there is a network. */
+        fun connect(ctx: Context) {
+            val core = (ctx.applicationContext as RelayApp).core
+            // Android's question can only be answered in a window, and there is
+            // nobody to choose a server.
+            if (VpnService.prepare(ctx) != null || !core.ready().ok) return
+            if (Device.tv && !core.picked.value.startsWith("file:")) return
+            try {
+                ContextCompat.startForegroundService(ctx,
+                    Intent(ctx, RelayVpnService::class.java).setAction(RelayVpnService.ACTION_BOOT))
+            } catch (e: Exception) {
+                android.util.Log.w(RelayVpnService.TAG, "connecting by itself: ${e.message}")
+            }
+        }
+
         /** The second is what some cheap boxes send for a start out of standby. */
         private val STARTS = setOf(Intent.ACTION_BOOT_COMPLETED, "android.intent.action.QUICKBOOT_POWERON")
 

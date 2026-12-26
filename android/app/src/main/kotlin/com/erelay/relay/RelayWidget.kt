@@ -133,7 +133,9 @@ class RelayWidget : AppWidgetProvider() {
 
         private fun faceNow(ctx: Context, core: RelayCore): Face {
             val able = try {
-                VpnService.prepare(ctx) == null && core.ready().ok
+                // A TV connects to a chosen server and to nothing else.
+                VpnService.prepare(ctx) == null && core.ready().ok &&
+                    (!Device.tv || core.picked.value.startsWith("file:"))
             } catch (e: Exception) {
                 false
             }
@@ -150,7 +152,7 @@ class RelayWidget : AppWidgetProvider() {
                 mode = conn.mode, code = code, palette = palette, able = able,
                 place = when {
                     own -> "Your server"
-                    code.isEmpty() -> "Fastest"
+                    code.isEmpty() -> if (Device.tv) "Choose a server" else "Fastest"
                     else -> countryName(code)
                 },
                 state = when (conn.mode) {

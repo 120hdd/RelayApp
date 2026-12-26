@@ -343,6 +343,14 @@ object Accounts {
         return found
     }
 
+    /** The session an account already here signs in with, or null. */
+    fun sessionOf(ctx: Context, provider: String, username: String): String? {
+        val all = rows(load(ctx))
+        return (0 until all.length()).map { all.getJSONObject(it) }.firstOrNull {
+            it.optString("provider") == provider && it.optString("username").equals(username, ignoreCase = true)
+        }?.let { Secrets.get(ctx, "session:" + it.optString("id")) }
+    }
+
     /** Make an existing account the one in use. */
     fun activate(ctx: Context, id: String): JSONObject? {
         val state = load(ctx)

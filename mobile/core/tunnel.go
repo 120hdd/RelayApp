@@ -61,6 +61,7 @@ type Tunnel struct {
 	exit  atomic.Pointer[wayBox]
 	stack tun.Stack
 	dev   tun.Tun
+	leave func() // stops what reads the device: see leavableTun
 	dns   *http.Client
 	hosts *Hosts
 	names *dnsNames
@@ -186,11 +187,12 @@ func StartTunnel(fd int, mtu int, exit Way) (started *Tunnel, err error) {
 		// it reach for netlink, which the app is not privileged to use.
 		AutoRoute: false,
 	}
-	dev, err := tun.New(opts)
+	raw, err := tun.New(opts)
 	if err != nil {
 		return nil, err
 	}
-	t.dev = dev
+	dev, leave := leavableTun(raw)
+	t.dev, t.leave = dev, leave
 
 	stack, err := tun.NewStack("gvisor", tun.StackOptions{
 		Context:    context.Background(),
@@ -245,6 +247,9 @@ func (t *Tunnel) Exit() string {
 func (t *Tunnel) Close() error {
 	var err error
 	t.closeOnce.Do(func() {
+		if t.leave != nil {
+			t.leave()
+		}
 		if t.stack != nil {
 			err = t.stack.Close()
 		}

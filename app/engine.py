@@ -37,7 +37,7 @@ import split
 import tun
 import windscribe
 from sweep import CREATE_NO_WINDOW, _ps_array, _ps_string
-from countries import CITIES, aliases, canon, city_name, continent, country_name
+from countries import aliases, canon, city_name, continent, country_name, known_city
 
 HERE = paths.APP_DIR
 ROOT = paths.DATA_DIR
@@ -261,22 +261,38 @@ def place_names():
     return names
 
 
+def listed_name(server):
+    """What its provider's own list calls the city one exit is in, or None."""
+    head = windscribe.config_stem(server.file).split('.', 1)[0].lower()
+    return place_names().get((server.provider, head))
+
+
 def place_of(server, note=None):
     """The name of the city one exit is in, from the best source there is.
 
-    Its own note first - Windscribe's name for that very server. Then the
-    table, whose names are the ones the two providers were lined up on. Then
-    whatever either provider's notes call that code on another server, and
-    only when nothing anywhere knows, the code itself.
+    A Firefox exit's own name comes before its note, which has the country
+    where the town would be.
+
+    Then its note - Windscribe's name for that very server. Then what its
+    provider's own list calls that code. The table is Surfshark's codes, and
+    the others make theirs from a town's first letters: Nord's `vie` in Laos
+    is Vientiane, and was listed as Vienna. For Surfshark the table comes
+    first, its names being the ones the providers were lined up on. Only when
+    nothing anywhere knows, the code itself.
     """
-    if note and note.get('city'):
+    name = (firefox.town(server.file.partition(firefox.MARK)[2])
+            if server.provider == 'firefox' else None)
+    if name:
+        pass
+    elif note and note.get('city'):
         name = note['city']
     else:
         code = (server.city or '').lower()
-        name = CITIES.get(code)
-        if not name:
-            head = windscribe.config_stem(server.file).split('.', 1)[0].lower()
-            name = place_names().get((server.provider, head)) or city_name(code)
+        country = getattr(server, 'country', None)
+        table = known_city(code, country)
+        listed = listed_name(server)
+        name = ((table or listed) if server.provider == 'surfshark'
+                else (listed or table)) or city_name(code, country)
     return SAME_CITY.get(name, name)
 
 
@@ -1386,13 +1402,13 @@ class Engine:
         for s in self.servers():
             if s.country == country and self.in_city(s, city, notes):
                 return self.city_of(s, notes)[1]
-        return city_name(city)
+        return city_name(city, country)
 
     def renamed_cities(self):
         """{(country, provider's code): key} for every city whose key is not
         its code - what a pick saved under the code now has to say."""
         notes = windscribe.meta()
-        out = {}
+        out, here, was_called = {}, set(), []
         # Every provider, not only the ones switched on: the pick has to be
         # read right while its own provider is off, which is exactly when
         # the other provider's half of the city is all there is.
@@ -1401,10 +1417,21 @@ class Engine:
             key = self.city_of(s, notes)[0]
             if code and key != code:
                 out.setdefault((s.country, code), key)
+            here.add((s.country, key))
+            # The country's name Mozilla gives for a town, and the town the
+            # same code means elsewhere: both were a city's name once.
+            note = notes.get(windscribe.config_stem(s.file)) or {}
+            for old in (note.get('city'), listed_name(s), city_name(code)):
+                if old:
+                    was_called.append(((s.country, city_key(old)), key))
             # And a city's key from before SAME_CITY made it one with
             # another: "in/newdelhi" is Delhi now.
             for was, now in SAME_CITY.items():
                 out.setdefault((s.country, city_key(was)), city_key(now))
+        # Never a name some city there still goes by.
+        for old, key in was_called:
+            if old not in here:
+                out.setdefault(old, key)
         return out
 
     def why_none(self, country, provider=None, only=None, city=None):

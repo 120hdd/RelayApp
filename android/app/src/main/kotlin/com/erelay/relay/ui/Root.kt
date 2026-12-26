@@ -92,6 +92,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     }
     // Which provider the add-account sheet opens on: the card it came from.
     var addFor by rememberSaveable { mutableStateOf("surfshark") }
+    // The account being added is Proton's for a television, not this phone's.
+    var protonForTv by rememberSaveable { mutableStateOf(false) }
     val connector = rememberConnector(core)
     // How long the last tunnel carried, for the line after it closes.
     var lastSince by remember { mutableStateOf(0L) }
@@ -224,7 +226,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             Gate.INTRO -> Intro(paused = !foreground || over2 != Over2.NONE) { core.markIntroSeen() }
             Gate.WELCOME -> Welcome(
                 paused = !foreground || over != Over.NONE || over2 != Over2.NONE,
-                onProvider = { provider -> addFor = provider; over2 = Over2.ADD_ACCOUNT },
+                onProvider = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
                 onServer = if (!OWN_SERVER) null else ({
                     core.setWay(Way.SERVER)
                     prefsStart = "connection"
@@ -320,7 +322,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             countryCount = countries.size, pinPlan = pinPlan, pinRun = pinRun,
             deadCount = dead.dead, asideCount = dead.aside,
             onClose = { over = Over.NONE; notice = "" },
-            onAddAccount = { provider -> addFor = provider; over2 = Over2.ADD_ACCOUNT },
+            onAddAccount = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
             onImport = { importer.launch(null) },
             onDrop = { over = Over.DROP },
             onLinkTv = { scanTv = true },
@@ -354,6 +356,15 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             onImport = { over2 = Over2.NONE; importer.launch(null) },
             onClose = { over2 = Over2.NONE })
 
+        // Under Add account and the sign-in windows, which are opened from it: what
+        // comes later here is drawn over what came before.
+        LinkTvSheet(linkTo, core, accounts,
+            onAdd = { protonForTv = false; addFor = ""; over2 = Over2.ADD_ACCOUNT },
+            onProton = { protonForTv = true; addFor = "proton"; over2 = Over2.ADD_ACCOUNT },
+            covered = over2 != Over2.NONE || nordSheet || firefoxSheet || surfsharkSheet,
+            onClose = { onLink(null) })
+        ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
+
         AddAccount(over2 == Over2.ADD_ACCOUNT, provider = addFor,
             onClose = { over2 = Over2.NONE },
             addSurfshark = { label, user, pass -> core.addSurfshark(label, user, pass) },
@@ -361,18 +372,19 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             restartWindscribe = { core.restartWindscribe() },
             cancelWindscribe = { core.cancelWindscribe() },
             finishWindscribe = { token, solution, xs, ys, code -> core.finishWindscribe(token, solution, xs, ys, code) },
+            forTv = protonForTv,
             proton = ProtonSignIn(
-                begin = { label, user, pass -> core.beginProton(label, user, pass) },
+                begin = { label, user, pass -> core.beginProton(label, user, pass, protonForTv) },
                 solved = { core.solvedProton(it) },
                 code = { core.codeProton(it) },
                 cancel = { core.cancelProton() },
-                lend = { core.lendPageProxy() },
+                lend = { core.lendPageProxy(hosts = "account.proton.me verify.proton.me") },
                 giveBack = { core.returnPageProxy() }),
             onSurfsharkLogin = { over2 = Over2.NONE; surfsharkSheet = true },
             onNordLogin = { over2 = Over2.NONE; nordSheet = true },
             onFirefoxLogin = { over2 = Over2.NONE; firefoxSheet = true },
             counts = accounts.groupingBy { it.provider }.eachCount(),
-            onDone = { msg, added ->
+            onDone = { msg, added -> if (protonForTv) over2 = Over2.NONE else {
                 // A new account's provider is fetched and pinned at once, if
                 // it has no servers yet (RelayCore.accountAdded). On a first
                 // run the setup screen shows it; added later from Settings,
@@ -380,19 +392,12 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
                 notice = msg
                 over2 = Over2.NONE
                 core.accountAdded(added)
-            })
-
-        // Under the sign-in windows: an account can be added on the way.
-        LinkTvSheet(linkTo, core, accounts, relayHost = if (tunnel.ready) tunnel.domain else "",
-            onAdd = { addFor = ""; over2 = Over2.ADD_ACCOUNT },
-            covered = over2 != Over2.NONE || nordSheet || firefoxSheet || surfsharkSheet,
-            onClose = { onLink(null) })
-        ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
+            } })
 
         SurfsharkLoginWindow(
             open = surfsharkSheet,
             begin = { core.beginSurfshark() },
-            lend = { core.lendPageProxy() },
+            lend = { core.lendPageProxy(hosts = "api.surfshark.com my.surfshark.com") },
             giveBack = { core.returnPageProxy() },
             check = { core.checkSurfshark(it) },
             finish = { token, code -> core.finishSurfshark(token, code) },
@@ -421,7 +426,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         NordLoginWindow(
             open = nordSheet,
             begin = { core.beginNord() },
-            lend = { core.lendPageProxy() },
+            lend = { core.lendPageProxy(hosts = "api.nordvpn.com nordaccount.com") },
             giveBack = { core.returnPageProxy() },
             exchangeFrom = { core.nordExchange(it) },
             finish = { login, token -> core.finishNord(login, token) },
@@ -545,8 +550,9 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
             .let { if (it.isEmpty()) "" else " ($it)" }
         if (picked == "auto")
             "No server accepted just now$counted. That happens — wait a moment and try again."
-        else "No ${nameOfPick(picked, names)} server accepted just now$counted. Try again, or let it take " +
-            "whichever answers first."
+        else "No ${nameOfPick(picked, names)} server accepted just now$counted. Try again, or " +
+            // A television takes a server somebody chose, and no other.
+            if (com.erelay.relay.Device.tv) "choose another one." else "let it take whichever answers first."
     }
     // One or two servers, which proves nothing about the account.
     why.startsWith("turned-away") -> turnedAwayWho(why).let { who ->

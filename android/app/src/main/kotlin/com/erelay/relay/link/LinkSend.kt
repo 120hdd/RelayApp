@@ -20,8 +20,9 @@ object LinkSend {
         val sealed = LinkPayload.seal(to.key, LinkPayload.TO_TV, packed)
         if (sealed.size > LinkPayload.MAX_SEALED) return Said.no("That is too much to send at once.")
         dial(ctx, to)?.let { return carry(it, to, sealed) }
-        val wifi = to.wifi ?: return Said.no("Could not reach the TV. If this phone is not on the same Wi-Fi, " +
-            "press Not on the same Wi-Fi on the TV and scan the code it shows then.")
+        val wifi = to.wifi ?: return Said.no("Could not reach the TV. If its code is no longer on the screen, show " +
+            "a new one and scan that. If this phone is not on the same Wi-Fi, press Not on the same Wi-Fi on the TV " +
+            "and scan the code it shows then.")
         // Android 9 and older let only the person join a network.
         if (android.os.Build.VERSION.SDK_INT < 29) return Said.no("In this phone's Wi-Fi settings, join " +
             "${wifi.name} with the password ${wifi.pass}. Then come back and send again.")
@@ -38,22 +39,33 @@ object LinkSend {
             "Connect when Android asks.")
     }
 
-    private fun carry(c: Socket, to: LinkAddress, sealed: ByteArray): Said = try {
-        c.use { exchange(it, to, sealed) }
-    } catch (e: Exception) {
-        Said.no("The TV stopped answering. Scan the code again.")
+    /** The whole of it went, and no answer came back: it may have arrived. */
+    const val UNSURE = -41
+
+    internal fun carry(c: Socket, to: LinkAddress, sealed: ByteArray): Said {
+        val gone = BooleanArray(1)
+        return try {
+            c.use { exchange(it, to, sealed, gone) }
+        } catch (e: Exception) {
+            if (gone[0]) Said(false, "The TV did not answer back. If it says Linked, everything arrived. If not, " +
+                "show a new code on it and scan that.", UNSURE)
+            else Said.no("The TV stopped answering. Show a new code on it and scan that.")
+        }
     }
 
-    internal fun exchange(c: Socket, to: LinkAddress, sealed: ByteArray): Said {
+    internal fun exchange(c: Socket, to: LinkAddress, sealed: ByteArray, gone: BooleanArray = BooleanArray(1)): Said {
         c.soTimeout = 60_000
         val out = c.getOutputStream()
         out.write(("POST /link HTTP/1.1\r\nHost: ${to.host}\r\nContent-Length: ${sealed.size}\r\n" +
             "Connection: close\r\n\r\n").toByteArray())
         out.write(sealed)
         out.flush()
+        gone[0] = true
         val all = BufferedInputStream(c.getInputStream()).readBytes()
         var at = 0
         while (at + 3 < all.size && !(all[at] == CR && all[at + 1] == LF && all[at + 2] == CR && all[at + 3] == LF)) at++
+        // Cut off before a word of it.
+        if (at == 0) throw java.io.IOException("no answer")
         val head = String(all, 0, at)
         return when (head.split(' ').getOrNull(1)) {
             "200" -> {
@@ -79,13 +91,18 @@ object LinkSend {
             } == true
         }.map<_, () -> Socket> { n -> { n.socketFactory.createSocket() } }
         // And plainly: a TV on this phone's own hotspot is on none of those.
-        for (make in home + listOf<() -> Socket>({ Socket() })) {
-            val s = try { make() } catch (e: Exception) { continue }
-            try {
-                s.connect(InetSocketAddress(to.host, to.port), 5000)
-                return s
-            } catch (e: Exception) {
-                s.close()
+        val ways = home + listOf<() -> Socket>({ Socket() })
+        // Twice, since a television's Wi-Fi that was asleep can miss the first knock.
+        repeat(2) { round ->
+            if (round > 0) Thread.sleep(700)
+            for (make in ways) {
+                val s = try { make() } catch (e: Exception) { continue }
+                try {
+                    s.connect(InetSocketAddress(to.host, to.port), 4000)
+                    return s
+                } catch (e: Exception) {
+                    s.close()
+                }
             }
         }
         return null

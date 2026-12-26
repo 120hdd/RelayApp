@@ -38,7 +38,10 @@ class TvActivity : ComponentActivity() {
         Tone.signal = core.feel.value.orbColors != "desktop"
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
         takeHome(intent)
-        if (MainActivity.launched(savedInstanceState, intent) || (savedInstanceState == null &&
+        // A box closes what is not on the screen for room, and rebuilds the
+        // window when Relay is opened again. That is opening it all the same.
+        val saved = savedInstanceState.takeUnless { core.firstWindow() }
+        if (MainActivity.launched(saved, intent) || (saved == null &&
                 intent?.getBooleanExtra(MainActivity.EXTRA_OPENED, false) == true)) core.opened()
         setContent {
             val bg = Tone.bg

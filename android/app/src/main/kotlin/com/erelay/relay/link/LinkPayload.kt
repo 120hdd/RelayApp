@@ -110,7 +110,7 @@ object LinkPayload {
     }
 
     private val PINNED = Regex("^pinned/[A-Za-z0-9][A-Za-z0-9 ._()+@-]{0,180}\\.ovpn$")
-    private val STATE = Regex("^state/([a-z]{2,20}-meta|windscribe-fleet|reach)\\.json$")
+    private val STATE = Regex("^state/([a-z]{2,20}-meta|windscribe-fleet|proton-fleet|reach)\\.json$")
 
     fun fileAllowed(name: String) = (PINNED.matches(name) || STATE.matches(name)) && ".." !in name
 

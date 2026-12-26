@@ -295,10 +295,6 @@ type NordServer struct {
 // NordServers is every proxy server Nord publishes for an ordinary account,
 // least loaded first within each city, cut to perCity per city.
 func NordServers(ctx context.Context, timeout time.Duration, perCity int) ([]NordServer, error) {
-	perCity = CleanNordPerCity(perCity)
-	if perCity == 0 {
-		perCity = int(^uint(0) >> 1) // every server in each city
-	}
 	raw, err := nordCall(ctx, "GET", nordServersPath, nil, "", timeout)
 	if err != nil {
 		return nil, err
@@ -326,7 +322,6 @@ func NordServers(ctx context.Context, timeout time.Duration, perCity int) ([]Nor
 	}
 
 	var entries []NordServer
-	pairs := map[[2]string]bool{}
 	for _, s := range body {
 		if s.Status != "" && s.Status != "online" {
 			continue
@@ -360,12 +355,20 @@ func NordServers(ctx context.Context, timeout time.Duration, perCity int) ([]Nor
 			Hostname: host, ProxyHost: m[1] + "." + nordDomain,
 			IP: s.Station, Load: s.Load,
 		})
-		pairs[[2]string{code, city}] = true
 	}
+	return nordPick(entries, perCity)
+}
 
-	keys := make([][2]string, 0, len(pairs))
-	for k := range pairs {
-		keys = append(keys, k)
+// nordPick is the list as it is used: each city given its code, least loaded
+// first, cut to perCity.
+func nordPick(entries []NordServer, perCity int) ([]NordServer, error) {
+	perCity = CleanNordPerCity(perCity)
+	if perCity == 0 {
+		perCity = int(^uint(0) >> 1) // every server in each city
+	}
+	keys := make([][2]string, 0, len(entries))
+	for _, e := range entries {
+		keys = append(keys, [2]string{e.Country, e.City})
 	}
 	codes := cityCodes(keys)
 
@@ -443,7 +446,12 @@ func WriteNordConfigs(ctx context.Context, dest string, timeout time.Duration, p
 
 	fleet, err := NordServers(ctx, timeout, perCity)
 	if err != nil {
-		return "", 0, 0, 0, 0, 0, err
+		// Its API did not answer: the list this project keeps (fleet.go).
+		listed, pickErr := nordPick(CurrentFleet().nord(), perCity)
+		if pickErr != nil {
+			return "", 0, 0, 0, 0, 0, err
+		}
+		fleet = listed
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return "", 0, 0, 0, 0, 0, err

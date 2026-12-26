@@ -11,5 +11,13 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
 
+    <!-- The quick panel: nothing of its own behind it. -->
+    <style name="Theme.Relay.Quick">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+
     <color name="relay_bg">#FF09090E</color>
 </resources>

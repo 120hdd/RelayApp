@@ -9,19 +9,15 @@ import com.erelay.relay.data.PROVIDERS
 import com.erelay.relay.data.providerOfFile
 import org.json.JSONArray
 import org.json.JSONObject
+import relay.Relay
 import java.io.File
 
 /**
  * What goes into a link and where it lands: the accounts with what each signs
- * in with, the servers already pinned for them, the relay server's settings,
- * and which sites go around the tunnel. The desktop has no part in this.
+ * in with, the servers already pinned for them, and which sites go around the
+ * tunnel. The desktop has no part in this.
  */
 object LinkShare {
-
-    /** The relay server as its key set it up; every value is one of these two kinds. */
-    private val RELAY_TEXT = setOf("tunnelDomain", "tunnelPassword", "tunnelApiPassword", "tunnelPin",
-        "tunnelEdges", "tunnelSsMethod", "tunnelSsPassword", "tunnelTransport")
-    private val RELAY_NUMBER = setOf("tunnelPort", "tunnelSsPort", "tunnelSsExitPort")
 
     /**
      * The split tunnel's sites. Not its apps, which are other apps on a
@@ -31,40 +27,30 @@ object LinkShare {
     private val SITES_TEXT = setOf("splitMode", "splitIranOff", "splitIranOwn", "splitDomains")
     private val SITES_SWITCH = setOf("splitIran", "webrtcGuard")
 
-    fun relayOf(saved: Map<String, *>): JSONObject = pick(saved, RELAY_TEXT, RELAY_NUMBER, emptySet())
-    fun sitesOf(saved: Map<String, *>): JSONObject = pick(saved, SITES_TEXT, emptySet(), SITES_SWITCH)
-
-    private fun pick(saved: Map<String, *>, text: Set<String>, number: Set<String>, switch: Set<String>) =
-        JSONObject().apply {
-            for ((k, v) in saved) if ((k in text && v is String) || (k in number && v is Int) ||
-                (k in switch && v is Boolean)) put(k, v)
-        }
+    fun sitesOf(saved: Map<String, *>) = JSONObject().apply {
+        for ((k, v) in saved) if ((k in SITES_TEXT && v is String) || (k in SITES_SWITCH && v is Boolean)) put(k, v)
+    }
 
     /** Only the names above, and only of their own kind: what arrives is written into the settings. */
-    fun relayIn(o: JSONObject): Map<String, Any> = accept(o, RELAY_TEXT, RELAY_NUMBER, emptySet())
-    fun sitesIn(o: JSONObject): Map<String, Any> = accept(o, SITES_TEXT, emptySet(), SITES_SWITCH)
-
-    private fun accept(o: JSONObject, text: Set<String>, number: Set<String>, switch: Set<String>): Map<String, Any> {
+    fun sitesIn(o: JSONObject): Map<String, Any> {
         val got = LinkedHashMap<String, Any>()
         for (k in o.keys()) {
             val v = o.get(k)
-            if ((k in text && v is String) || (k in number && v is Int) || (k in switch && v is Boolean)) got[k] = v
+            if ((k in SITES_TEXT && v is String) || (k in SITES_SWITCH && v is Boolean)) got[k] = v
         }
         return got
     }
 
-    fun write(prefs: SharedPreferences, clear: Boolean, values: Map<String, Any>) {
-        prefs.edit().apply {
-            // One server's description replaces another's whole, as a key does.
-            if (clear) (RELAY_TEXT + RELAY_NUMBER + setOf("tunnelExportId", "tunnelExportSlots", "exportLast"))
-                .forEach { remove(it) }
-            for ((k, v) in values) when (v) {
-                is String -> putString(k, v)
-                is Int -> putInt(k, v)
-                is Boolean -> putBoolean(k, v)
-            }
-        }.apply()
-    }
+    private fun write(prefs: SharedPreferences, values: Map<String, Any>) = prefs.edit().apply {
+        for ((k, v) in values) if (v is String) putString(k, v) else if (v is Boolean) putBoolean(k, v)
+    }.apply()
+
+    /**
+     * A Proton sign-in made for the television. Proton replaces a session's
+     * tokens at each use, so one session lives on one device: the phone signs
+     * in once more, keeps that only until it is sent, and never uses it.
+     */
+    class TvProton(val session: String, val name: String, val plan: JSONObject?)
 
     private val SLOTS = listOf("pw", "session", "proxyUser", "proxyPass")
 
@@ -85,7 +71,7 @@ object LinkShare {
         val enough = when (provider) {
             Accounts.SURFSHARK -> secrets.has("pw")
             Accounts.FIREFOX -> secrets.has("session")
-            // One session, one device: Proton replaces its tokens at each use.
+            // This phone's own session stays on it: see TvProton.
             Accounts.PROTON -> false
             else -> secrets.has("proxyUser") && secrets.has("proxyPass")
         }
@@ -97,7 +83,7 @@ object LinkShare {
 
     /** The whole package. Reads every pinned file: call off the main thread. */
     fun pack(ctx: Context, prefs: SharedPreferences, from: String, ids: Set<String>,
-             relay: Boolean, sites: Boolean): ByteArray {
+             sites: Boolean, proton: TvProton?): ByteArray {
         val state = Accounts.load(ctx)
         val activeIds = state.optJSONObject("active") ?: JSONObject()
         val rows = state.optJSONArray("accounts") ?: JSONArray()
@@ -109,8 +95,12 @@ object LinkShare {
             val p = a.optString("provider")
             accountOut(ctx, a, activeIds.optString(p) == a.optString("id"))?.let { out.put(it); providers.add(p) }
         }
+        if (proton != null) {
+            out.put(protonOut(proton))
+            // This phone's Proton servers go with it when they are off the same list, free or paid.
+            if (Relay.protonFleetTier() == if (Accounts.isFree(proton.plan)) "free" else "pro") providers.add(Accounts.PROTON)
+        }
         val about = JSONObject().put("v", 1).put("from", from).put("accounts", out)
-        if (relay) about.put("relay", relayOf(prefs.all)).put("way", prefs.getString("mode", ""))
         if (sites) about.put("sites", sitesOf(prefs.all))
         fun files(dir: File) = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty().asSequence()
         return LinkPayload.pack(about, sequence {
@@ -122,8 +112,16 @@ object LinkShare {
         })
     }
 
-    /** What an arrived package put in place. */
-    class Landed(val from: String, val accounts: List<String>, val relay: Boolean, val way: String)
+    fun protonOut(p: TvProton): JSONObject = JSONObject().put("provider", Accounts.PROTON).put("label", p.name)
+        .put("username", p.name).put("active", true).put("secrets", JSONObject().put("session", p.session))
+        .apply { p.plan?.let { put("plan", it) } }
+
+    /**
+     * What an arrived package put in place: whose accounts, those this device
+     * could not keep the secrets of, and Proton sessions that were replaced
+     * and are still open at Proton.
+     */
+    class Landed(val accounts: List<String>, val lost: List<String>, val replaced: List<String>, val sites: Boolean)
 
     /** Accounts, servers and settings into place. Throws on a package that is not one. */
     fun land(ctx: Context, prefs: SharedPreferences, packed: ByteArray): Landed {
@@ -146,12 +144,15 @@ object LinkShare {
             }
             val added = ArrayList<String>()
             val active = ArrayList<String>()
+            val lost = ArrayList<String>()
+            val replaced = ArrayList<String>()
             for (i in 0 until accounts.length()) {
                 val a = accounts.getJSONObject(i)
                 val p = a.optString("provider")
                 val user = a.optString("username")
                 val s = a.optJSONObject("secrets") ?: continue
-                if (p !in PROVIDERS || p == Accounts.PROTON || user.isEmpty()) continue
+                if (p !in PROVIDERS || user.isEmpty()) continue
+                val before = if (p == Accounts.PROTON) Accounts.sessionOf(ctx, p, user) else null
                 val row = Accounts.put(ctx, p, a.optString("label"), user, password = s.optString("pw"),
                     session = s.optString("session"), proxyUser = s.optString("proxyUser"),
                     proxyPass = s.optString("proxyPass"), plan = a.optJSONObject("plan"))
@@ -159,16 +160,29 @@ object LinkShare {
                 // forgetting its time has this device buy its own.
                 if (p == Accounts.FIREFOX) for (k in listOf("fxAccess", "fxAccessExp", "fxPassExp"))
                     Secrets.drop(ctx, "$k:${row.optString("id")}")
+                val id = row.optString("id")
+                if (p == Accounts.PROTON) Secrets.drop(ctx, "pvPassExp:$id")
+                // A box whose keystore is broken keeps nothing, and would
+                // show an account here that can never connect.
+                val slot = when (p) {
+                    Accounts.SURFSHARK -> "pw"
+                    Accounts.FIREFOX, Accounts.PROTON -> "session"
+                    else -> "proxyPass"
+                }
+                if (s.optString(slot).isEmpty() || Secrets.get(ctx, "$slot:$id") != s.optString(slot)) {
+                    Accounts.remove(ctx, id)
+                    lost.add(p)
+                    continue
+                }
+                if (!before.isNullOrEmpty() && before != s.optString("session")) replaced.add(before)
                 added.add(p)
-                if (a.optBoolean("active")) active.add(row.optString("id"))
+                if (a.optBoolean("active")) active.add(id)
             }
             // Each one added became the one in use; the phone's choice stands.
             for (id in active) Accounts.activate(ctx, id)
-            val relay = about.optJSONObject("relay")?.let(::relayIn).orEmpty()
-            val hasRelay = (relay["tunnelDomain"] as? String).orEmpty().isNotEmpty()
-            if (hasRelay) write(prefs, clear = true, relay)
-            about.optJSONObject("sites")?.let { write(prefs, clear = false, sitesIn(it)) }
-            return Landed(about.optString("from").take(40), added, hasRelay, about.optString("way"))
+            val sites = about.optJSONObject("sites")?.let(::sitesIn).orEmpty()
+            if (sites.isNotEmpty()) write(prefs, sites)
+            return Landed(added, lost, replaced, sites.isNotEmpty())
         } finally {
             aside.deleteRecursively()
         }

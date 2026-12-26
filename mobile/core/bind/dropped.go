@@ -62,7 +62,7 @@ func (c *Client) dead() ([]deadRow, map[string]string) {
 		}
 		city := cat.NoteCity(s.File)
 		if city == "" {
-			city = core.CityName(s.City)
+			city = core.CityNameIn(s.Country, s.City)
 		}
 		rows = append(rows, deadRow{
 			File: s.File, Folder: folder, Tag: tag,

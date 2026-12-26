@@ -306,6 +306,47 @@ var cityNames = map[string]string{
 	"las": "Las Vegas",
 	"sur": "Surabaya",
 	"tro": "Troll",
+	// Surfshark's, by the names its own list gives them.
+	"acc": "Accra",
+	"alg": "Algiers",
+	"ash": "Ashburn",
+	"atl": "Atlanta",
+	"bcn": "Barcelona",
+	"bdn": "Bend",
+	"bkk": "Bangkok",
+	"bna": "Nashville",
+	"bog": "Bogota",
+	"bos": "Boston",
+	"buf": "Buffalo",
+	"car": "Caracas",
+	"clt": "Charlotte",
+	"del": "Delhi",
+	"den": "Denver",
+	"dtw": "Detroit",
+	"hcm": "Ho Chi Minh City",
+	"hou": "Houston",
+	"iev": "Kyiv",
+	"iom": "Douglas",
+	"jnb": "Johannesburg",
+	"kan": "Kansas City",
+	"khi": "Karachi",
+	"lim": "Lima",
+	"ltm": "Latham",
+	"mcm": "Monte Carlo",
+	"mnl": "Manila",
+	"mvd": "Montevideo",
+	"oma": "Omaha",
+	"phx": "Phoenix",
+	"qvu": "Vaduz",
+	"san": "Santiago",
+	"sfo": "San Francisco",
+	"sjc": "San Jose",
+	"slc": "Salt Lake City",
+	"tas": "Tashkent",
+	"tgd": "Podgorica",
+	"tlv": "Tel Aviv",
+	"ura": "Oral",
+	"zag": "Zagreb",
 }
 
 // Other things a person might type for the same place.
@@ -351,6 +392,28 @@ func CountryName(code string) string {
 		return n
 	}
 	return strings.ToUpper(code)
+}
+
+// cityNamesIn are the codes that mean another town in this country than they
+// do in the rest. The desktop's CITIES_IN.
+var cityNamesIn = map[string]string{
+	"ae-dub": "Dubai",
+	"cy-lim": "Limassol",
+	"il-ash": "Ashdod",
+	"ph-man": "Manila",
+	"sv-san": "San Salvador",
+	"us-chi": "Chicago",
+	"us-mon": "Monticello",
+	"us-san": "San Francisco",
+	"uy-mon": "Montevideo",
+}
+
+// CityNameIn is CityName for a code whose country is known.
+func CityNameIn(country, code string) string {
+	if n, ok := cityNamesIn[Canon(country)+"-"+strings.ToLower(code)]; ok {
+		return n
+	}
+	return CityName(code)
 }
 
 // CityName is the city behind a three-letter code, or the code in capitals.
