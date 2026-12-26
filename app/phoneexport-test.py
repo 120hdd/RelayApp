@@ -66,14 +66,6 @@ def main():
           ['de-fra-138.199.19.157', 'x-1.2.3.4'])
     check('sni never sent', outs['x-1.2.3.4']['tls']['disable_sni'], True)
 
-    # Except to Windscribe's servers, which take no uploads without it.
-    ws = pe.build([{'ip': '1.2.3.5', 'name': 'nl-024.totallyacdn.com',
-                    'user': 'w', 'password': 'wp'}])['outbounds']
-    check('windscribe is called by its name',
-          [o['tls'] for o in ws if o['type'] == 'http'],
-          [{'enabled': True, 'server_name': 'nl-024.totallyacdn.com'}])
-    check('the same exits as the worker names', pe.NAMED, m.px.NAMED_EXITS)
-
     # Through the person's relay: one plain Shadowsocks node per exit, each
     # a port on the server that leaves by that exit. No detour anywhere and
     # no relay node of its own - clients that import nodes drop a detour,

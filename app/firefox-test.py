@@ -310,8 +310,9 @@ def main():
                 pass
             check('and without it for everyone else (it always did)', seen.get('name', 1) is None, seen)
 
-            # Windscribe is called by its name: without it uploads never
-            # finish. A line that cuts the name still gets a connection.
+            # Windscribe is called by its name first: on some lines uploads
+            # never finish without it. A line that cuts the name still gets a
+            # connection, whichever way it cuts.
             asked = []
 
             class Served:
@@ -328,8 +329,12 @@ def main():
                         raise self.named
                     return Served()
 
+                def fail(self):
+                    raise self.named
+
             def windscribe_exit(named):
                 asked.clear()
+                px._unnamed_until.clear()
                 w = px.Exit('1.2.3.4', 443, 'nl-024.totallyacdn.com', 'u', 'p')
                 w.ctx = Line(named)
                 return w
@@ -338,12 +343,31 @@ def main():
             w.connect()
             check('Windscribe is asked by its name', asked == ['nl-024.totallyacdn.com'], asked)
             check('...and still takes plain requests', w.connect_only is False)
-            w = windscribe_exit(ConnectionResetError('cut'))
-            w.connect()
-            w.connect()
-            check('a line that cuts the name: without it, and remembered',
-                  asked == ['nl-024.totallyacdn.com', None, None], asked)
-            w._unnamed_until = 0.0
+            for how, cut in (
+                    ('hangs up', ConnectionResetError('cut')),
+                    ('hangs up inside TLS', ssl.SSLEOFError(8, 'EOF')),
+                    ('answers with a page of its own',
+                     ssl.SSLError(1, '[SSL: WRONG_VERSION_NUMBER]')),
+                    ('says nothing', TimeoutError('timed out'))):
+                w = windscribe_exit(cut)
+                w.connect()
+                w.connect()
+                check(f'a line that {how} at the name: without it, and '
+                      f'remembered',
+                      asked == ['nl-024.totallyacdn.com', None, None], asked)
+            other = px.Exit('1.2.3.5', 443, 'de-040.totallyacdn.com', 'u', 'p')
+            other.ctx = w.ctx
+            other.connect()
+            check('...and for the next server on that line too',
+                  asked[3:] == [None], asked)
+            other = px.Exit('1.2.3.5', 443, 'de-040.totallyacdn.com', 'u', 'p',
+                            bind='192.0.2.7')
+            other.ctx = w.ctx
+            other.connect()
+            check('...but not for another line',
+                  asked[4:] == ['de-040.totallyacdn.com', None], asked)
+            del asked[3:]
+            px._unnamed_until.clear()
             w.connect()
             check('...and the name is tried again later',
                   asked[3:] == ['nl-024.totallyacdn.com', None], asked)
@@ -355,6 +379,19 @@ def main():
                 refused = True
             check('a wrong certificate is refused, not asked again',
                   refused and len(asked) == 1, asked)
+            # A server that is down is down with and without its name, and
+            # that says nothing about the line.
+            w = windscribe_exit(None)
+            w.ctx.wrap_socket = lambda raw, server_hostname=None: (
+                asked.append(server_hostname), Line(TimeoutError()).fail())
+            try:
+                w.connect()
+            except OSError as e:
+                why = str(e)
+            check('a dead server is not taken for a cut name',
+                  asked == ['nl-024.totallyacdn.com', None]
+                  and why.startswith('filtered here')
+                  and not px._unnamed_until, (asked, why))
         finally:
             px.dial = real_dial
 

@@ -53,6 +53,19 @@ Details and history: `note.md`, "Exit certificates".
   again when it does not match (`_other_list` in `app/main.py`, `fitsFleet` in
   `RelayCore.kt`).
 
+## Windscribe and its servers' names
+
+Whether a Windscribe server has to be named depends on the line. On one line in
+Iran uploads never finished without the name; on another every handshake with
+`.totallyacdn.com` in it got the filter's page back, and uploads were fine
+without it (both measured 2026-12-26, `NAMED_EXITS` in `core/ovpn-proxy.py`).
+
+- `Exit.connect` tries the name, then goes without, and remembers that for the
+  line. A cut name comes in three ways and all three must fall back: hung up,
+  answered in plain text (TLS says "wrong version number"), or silence.
+- Anything with no second try (the phone file, `app/phoneexport.py`) must not
+  send the name.
+
 ## The desktop app on Linux
 
 One copy of the page and the engine serves both systems. `app/lin` puts Linux

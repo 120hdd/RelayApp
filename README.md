@@ -18,7 +18,7 @@ Two things are usually going on.
 
 **It gets the real address.** Relay asks for it over an encrypted channel (DNS-over-HTTPS) that nobody in the middle can rewrite, throws away forged answers, and saves the result. This is called **pinning**, and it means nothing has to be looked up when you connect.
 
-**It uses a door that looks like ordinary web traffic.** The same VPN servers also run an HTTPS proxy on port 443. Relay connects to that, so from outside it looks like any other website visit. With Surfshark and NordVPN it leaves the server's name out as well; the others do not answer without it, or upload badly. The server's certificate is still fully checked. On our own line, the same server gave 0.3 Mbit/s over OpenVPN and 99 Mbit/s this way.
+**It uses a door that looks like ordinary web traffic.** The same VPN servers also run an HTTPS proxy on port 443. Relay connects to that, so from outside it looks like any other website visit. With Surfshark and NordVPN it leaves the server's name out as well. Proton VPN and Firefox VPN do not answer without it. Windscribe is asked by name first, because on some lines uploads stall without it, and then without the name where the line blocks it. The server's certificate is still fully checked. On our own line, the same server gave 0.3 Mbit/s over OpenVPN and 99 Mbit/s this way.
 
 In the apps all of this is automatic. You sign in and press Connect.
 

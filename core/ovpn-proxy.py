@@ -549,20 +549,37 @@ ISRG_ROOTS = (
     '-----END CERTIFICATE-----\n'
 )
 
-# Exits that are called by their name, because without it they only half work.
+# Exits that are called by their name first, because on some lines they only
+# half work without it, and that are called without it where the name is cut.
+# Which of the two carries depends on the line, not on the server:
 #
-# A Windscribe server dialled with no SNI answers, checks the password and
-# sends pages down at full speed, and then takes almost nothing the other way.
-# Measured 2026-12-26 from a home line in Iran on nl-024, nl-046, de-040 and
-# ch-025: a 128 KB upload never finished, and neither did a page over HTTP/2
-# past the first 80-170 KB, because the browser's "go on" is an upload too -
-# Wikipedia and Mozilla's sign-in page hung half loaded. With the name, on
-# nl-024, de-040 and ch-025, all of them finished in about a second. The name
-# is not cut on that line, and where it is, connect() leaves it out again.
+#   - One home line in Iran, 2026-12-26: with no SNI nl-024, nl-046, de-040
+#     and ch-025 answered, took the password and sent pages down at full
+#     speed, and then took almost nothing the other way. A 128 KB upload never
+#     finished, and neither did a page over HTTP/2 past the first 80-170 KB,
+#     because the browser's "go on" is an upload too. With the name all of
+#     them finished in about a second.
+#   - Another one, the same day: every handshake with .totallyacdn.com in it
+#     was answered in 100 ms by the filter's own page, in plain text, in the
+#     server's place ("HTTP/1.1 302 found", 10.10.34.35). With no SNI six
+#     servers out of six took a 128-512 KB upload in 0.4-0.7 s.
+#
+# So neither can be left out, and connect() does both. A file for a phone has
+# no second try in it, and a cut name there is no connection at all, so those
+# go on leaving it out (app/phoneexport.py).
 NAMED_EXITS = ('.totallyacdn.com',)
-# How long an exit whose name was cut is dialled without it before the name
-# is tried again.
+# How long a line that cut a name is dialled on without it before the name is
+# tried again, and how long a name may go unanswered before that counts as cut.
 UNNAMED_FOR = 300
+NAMED_WAIT = 5
+# When that ends, by line: (local address, VIA). It is the line that cuts, so
+# what one exit found out holds for the next - Testing servers builds one Exit
+# per server, and each would otherwise walk into the same wall first.
+_unnamed_until = {}
+
+
+class Unanswered(OSError):
+    """TCP was taken and the TLS handshake got nothing back."""
 
 # What Exit takes as its "user" to mean the password is a bearer pass.
 BEARER_USER = 'bearer'
@@ -588,13 +605,12 @@ class Exit:
         # The proxies behind Fastly pick the certificate by name and speak
         # h2 unless told otherwise, so these are sent the name and asked for
         # HTTP/1.1. Proton's want the name too, and nothing else. Windscribe's
-        # are sent it as well, but can go on without (NAMED_EXITS).
+        # are sent it first, and go on without it (NAMED_EXITS).
         name = (host or '').lower().rstrip('.')
         fastly = name.endswith(FASTLY_SUFFIX)
         proton = name.endswith(PROTON_SUFFIX)
         self._needs_name = needs_name(host)
         self.sni = self._needs_name or name.endswith(NAMED_EXITS)
-        self._unnamed_until = 0.0
         self.renewed = user == BEARER_USER or proton
         # And they take CONNECT and nothing else: a plain request handed on
         # as it is ("GET http://example.com/") is answered 405 method not
@@ -656,18 +672,26 @@ class Exit:
             return self._handshake(timeout, None)
         if self._needs_name:
             return self._handshake(timeout, self.host)
-        if time.monotonic() < self._unnamed_until:
+        line = (self.bind, VIA)
+        began = time.monotonic()
+        if began < _unnamed_until.get(line, 0.0):
             return self._handshake(timeout, None)
         try:
-            return self._handshake(timeout, self.host)
+            return self._handshake(min(timeout, NAMED_WAIT), self.host)
+        except ssl.SSLCertVerificationError:
+            # Somebody answered, and it is not them. Not asked again.
+            raise
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
-                ssl.SSLEOFError) as e:
-            # Hung up on at the first word, which is what a line that cuts
-            # this name looks like. Half a connection is better than none.
-            tls = self._handshake(timeout, None)
-            self._unnamed_until = time.monotonic() + UNNAMED_FOR
-            log('WARN', f'{self.host} is cut here when it is named ({e}) - '
-                        f'going on without the name')
+                ssl.SSLError, Unanswered) as e:
+            # The three ways a line cuts a name: it hangs up, it answers in
+            # the server's place (a page in plain text, which TLS reports as
+            # a wrong version number), or it says nothing at all.
+            left = max(1.0, timeout - (time.monotonic() - began))
+            tls = self._handshake(left, None)
+            if time.monotonic() >= _unnamed_until.get(line, 0.0):
+                log('WARN', f'{self.host} is cut here when it is named ({e})'
+                            f' - going on without the name')
+            _unnamed_until[line] = time.monotonic() + UNNAMED_FOR
             return tls
 
     def _handshake(self, timeout, name):
@@ -686,7 +710,8 @@ class Exit:
             # line and no amount of retrying will change it. Re-pin the exit
             # and take a different address for it.
             raw.close()
-            raise OSError('filtered here - TCP answers, TLS gets nothing back')
+            raise Unanswered(
+                'filtered here - TCP answers, TLS gets nothing back')
         except OSError:
             raw.close()
             raise

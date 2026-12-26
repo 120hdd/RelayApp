@@ -61,28 +61,14 @@ def tag_for(name, ip):
     return name.split('.')[0] + '-' + ip
 
 
-# Exits a phone calls by their name too: without it Windscribe's servers take
-# almost nothing upwards and pages hang half loaded. The worker's NAMED_EXITS
-# has the measurements; phoneexport-test.py keeps the two the same.
-NAMED = ('.totallyacdn.com',)
-
-
-def _tls(name):
-    tls = {'enabled': True, 'server_name': name}
-    if not name.lower().rstrip('.').endswith(NAMED):
-        tls['disable_sni'] = True
-    return tls
-
-
 def build(exits, interval='30m'):
     """The config. `exits` is a list of dicts with ip, name (the exit's host
     name, which its certificate is checked against) and user/password: the
     phone dials each exit itself.
 
     The same file core/ovpn-mobile.py's build() writes without a tunnel: an
-    http-over-TLS outbound per exit with the name verified and not sent
-    (disable_sni; NAMED is the exception), a urltest group over them, DoH to
-    an address detoured
+    http-over-TLS outbound per exit with the name verified and never sent
+    (disable_sni), a urltest group over them, DoH to an address detoured
     through the group, a tun inbound, and UDP refused so QUIC falls back to
     TCP at once instead of timing out. See that file for why each is there.
     """
@@ -103,7 +89,8 @@ def build(exits, interval='30m'):
             'server_port': int(e.get('port') or 443),
             'username': e['user'],
             'password': e['password'],
-            'tls': _tls(e['name']),
+            'tls': {'enabled': True, 'server_name': e['name'],
+                    'disable_sni': True},
         })
     return _profile(outs, tags, interval)
 
