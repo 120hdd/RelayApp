@@ -157,4 +157,15 @@ class ModelsTest {
         assertEquals(listOf("nordvpn", "newvpn") to 0,
             com.erelay.relay.ui.marksOf(mapOf("newvpn" to 1, "nordvpn" to 1, "proton" to 0)))
     }
+
+    /** A mark's colour is how its provider did here, and grey until it has been asked: the desktop's providerTag. */
+    @Test fun aMarkSaysHowItWent() {
+        val of = com.erelay.relay.ui.Tally.Companion::of
+        assertEquals(com.erelay.relay.ui.Tally.UNTESTED, of(8, 0, 0))
+        assertEquals(com.erelay.relay.ui.Tally.OK, of(8, 3, 3))
+        assertEquals(com.erelay.relay.ui.Tally.SOME, of(8, 3, 1))
+        // None yet, with some not asked: not a verdict on the provider.
+        assertEquals(com.erelay.relay.ui.Tally.SOME, of(8, 3, 0))
+        assertEquals(com.erelay.relay.ui.Tally.BLOCKED, of(3, 3, 0))
+    }
 }

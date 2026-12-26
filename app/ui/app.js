@@ -8033,8 +8033,13 @@ function paintQuick() {
   run.disabled = !!state.testing && !on;
   const asking = on && !!state.quickAsk;
   if (asking) run.dataset.ask = '1'; else delete run.dataset.ask;
-  $('quickRunName').textContent = asking ? 'STOP?'
-    : on && state.quickStopping ? 'Stopping…'
+  // A run that stops at once still gets to finish saying so (stopQuick).
+  const stopping = on ? state.quickStopping : !state.quickResult && Date.now() < (state.quickStopUntil || 0);
+  if (stopping) run.dataset.stopping = '1'; else delete run.dataset.stopping;
+  // STOP? itself is drawn over this (.qstop), and the count goes on under it.
+  if (asking) run.setAttribute('aria-label', 'Stop testing? Press again to stop');
+  else run.removeAttribute('aria-label');
+  $('quickRunName').textContent = stopping ? 'Stopping…'
     : on ? `Testing ${state.quickShort || '…'}`
     : state.quickResult || 'Testing servers';
   run.style.setProperty('--p', String(on || state.quickResult ? state.quickP || 0 : 0));
@@ -8071,8 +8076,15 @@ function finishQuick(done, text) {
    left when it was started. */
 const STOP_ASK_MS = 2000;
 
-function askStop() {
+function askStop(e) {
   const run = $('quickRun');
+  // The red opens from where it was pressed; from its middle by keyboard.
+  const box = run.getBoundingClientRect();
+  const x = e && e.clientX ? e.clientX - box.left : box.width / 2;
+  const y = e && e.clientY ? e.clientY - box.top : box.height / 2;
+  run.style.setProperty('--x', `${x}px`);
+  run.style.setProperty('--y', `${y}px`);
+  run.style.setProperty('--r', `${Math.hypot(Math.max(x, box.width - x), box.height)}px`);
   // As wide as it was: the pill is held by its right edge, and a shorter
   // word would pull its left end out from under the pointer.
   run.style.minWidth = `${run.offsetWidth}px`;
@@ -8087,18 +8099,36 @@ function unaskStop() {
   $('quickRun').style.minWidth = '';
 }
 
+/* The second press, as it is seen: the red fills again and hands over to
+   Stopping, and only then does the pill draw in to the shorter word. */
+const STOP_SEEN_MS = 700;
+
+function stopQuick() {
+  const run = $('quickRun');
+  const was = run.offsetWidth;
+  unaskStop();
+  state.quickStopping = true;
+  // Until then a press is still about this run, not for starting another.
+  state.quickStopUntil = state.quickAskUntil = Date.now() + STOP_SEEN_MS;
+  setTimeout(paintQuick, STOP_SEEN_MS + 20);
+  paintQuick();
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  run.animate([{ minWidth: `${was}px` }, { minWidth: `${run.offsetWidth}px` }],
+    { duration: 280, delay: 240, fill: 'backwards', easing: 'cubic-bezier(.22, 1, .36, 1)' });
+}
+
 $('quickRun').addEventListener('pointerleave', () => { delete $('quickRun').dataset.used; });
-$('quickRun').addEventListener('click', async () => {
+$('quickRun').addEventListener('click', async (e) => {
   // Its note opens over the line that says how the run is going: not again
   // until the pointer has left and come back.
   $('quickRun').dataset.used = '1';
   if (state.testing === 'quick') {
     if (state.quickStopping) return;
-    if (!state.quickAsk) { askStop(); return; }
-    unaskStop();
-    state.quickAskUntil = 0;
-    state.quickStopping = true;
-    paintQuick();
+    if (!state.quickAsk) { askStop(e); return; }
+    // How much of the red had run out, for it to come back from there.
+    const left = (state.quickAskUntil - Date.now()) / STOP_ASK_MS;
+    $('quickRun').style.setProperty('--gone', `${Math.round(100 * Math.min(1, Math.max(0, 1 - left / 0.85)))}%`);
+    stopQuick();
     await window.pywebview.api.cancelReach();
     return;
   }

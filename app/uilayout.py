@@ -666,6 +666,16 @@ def _testing_ask(p):
     _testing_running(p)
     p.do("document.getElementById('quickRun').click();"
          "clearTimeout(state.quickAsk);", 0.6)
+    # Its red runs out as it asks: stopped half way, where both faces show.
+    p.do("document.getElementById('quickRun').getAnimations({subtree: true})"
+         ".forEach(a => { a.pause(); a.currentTime = 1150; });", 0.3)
+
+
+def _testing_stopping(p):
+    """Pressed a second time: Stopping, with the light going round in red,
+    until what is in the air has landed."""
+    _testing_running(p)
+    p.do("stopQuick();", 1.2)
 
 
 def _testing_done(p):
@@ -683,7 +693,7 @@ def _testing_tip(p):
 
 
 def _shut_testing(p):
-    p.do("unaskStop(); state.quickAskUntil = 0; state.quickStopping = false;"
+    p.do("unaskStop(); state.quickAskUntil = state.quickStopUntil = 0; state.quickStopping = false;"
          "clearTimeout(state.quickTick); state.testing = null; state.quickResult = '';"
          "const t = document.getElementById('quickTip'); t.style.opacity = ''; t.style.transform = '';"
          "document.getElementById('quickRun').dataset.phase = '';"
@@ -956,6 +966,7 @@ SCENES = [
     ('accounts-plan', _accounts_plan, _shut_accounts_plan),
     ('testing-running', _testing_running, _shut_testing),
     ('testing-ask', _testing_ask, _shut_testing),
+    ('testing-stopping', _testing_stopping, _shut_testing),
     ('testing-done', _testing_done, _shut_testing),
     ('testing-tip', _testing_tip, _shut_testing),
     ('accounts-nordvpn', _accounts_nordvpn, _shut_accounts_plan),

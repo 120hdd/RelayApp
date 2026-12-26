@@ -4248,7 +4248,6 @@ canvas.blob__body {
   color: var(--text-off);
   background: none;
 }
-.row__tag[data-provider="windscribe"] { color: var(--jade-2, var(--ok)); }
 
 /* ------------------------------------- one country, two ways into it */
 
@@ -7232,8 +7231,9 @@ canvas.blob__body {
   background: transparent; color: var(--text);
   box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.14);
   font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
-  transition: background .35s ease, color .35s ease, box-shadow .35s ease;
+  transition: box-shadow .35s ease, transform .16s ease-out;
 }
+#picker .qpill:active:not(:disabled) { transform: scale(.97); }
 /* Its ring lights like the sorts' beside it. Not while it runs or asks: it
    has a light of its own then. */
 #picker .qpill:hover:not(:disabled):not([data-busy='1']):not([data-phase='done']) {
@@ -7267,11 +7267,76 @@ canvas.blob__body {
   stroke-dasharray: 0.24 0.76;
   animation: led-run 2.2s linear infinite;
 }
-#picker .qpill[data-ask='1'] .qpill__ring { opacity: 0; transition: none; }
-/* Pressed once while it runs: red for the two seconds it asks. */
-#picker .qpill[data-ask='1'] { justify-content: center; background: #ff8f9b; color: #2b070d; }
-#picker .qpill[data-ask='1'] .quick__ico { color: #2b070d; }
-#picker .qpill b { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#picker .qpill[data-ask='1'] .qpill__ring { opacity: 0; transition-duration: .12s; }
+#picker .qpill b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#picker .qpill b, #picker .qpill .quick__ico { transition: transform .26s cubic-bezier(.22, 1, .36, 1), opacity .2s ease-out; }
+
+/* Pressed once while it runs, it asks. The red opens from under the pointer,
+   the dial gives way to a stop's square, and the count rolls up out of the
+   way of the word. Then the red runs out, right to left, over exactly the
+   time there is to press again (STOP_ASK_MS in app.js): how long is left is
+   the thing to know here, so it is what moves. The word is there twice, red
+   on dark and white on red, so its letters turn as the edge goes past. */
+#picker .qpill {
+  --stop: #e02440; --stop-ink: #ff6b7d; --stop-bed: #21080e;
+}
+:root[data-theme='white'] #picker .qpill { --stop: #d3213c; --stop-ink: #c01c36; --stop-bed: #fde8eb; }
+#picker .qstop {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden;
+  pointer-events: none; opacity: 0;
+  transition: opacity .26s ease-out;
+}
+#picker .qstop__face {
+  position: absolute; inset: 0; border-radius: inherit;
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  color: var(--stop-ink); background: var(--stop-bed);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stop) 75%, transparent);
+}
+#picker .qstop__face--lit {
+  color: #fff; background: var(--stop); box-shadow: none;
+  clip-path: inset(0 100% 0 0);
+}
+#picker .qstop i { width: 9px; height: 9px; border-radius: 2.5px; background: currentColor; }
+#picker .qstop em { font-style: normal; font-size: 12.5px; font-weight: 700; letter-spacing: .07em; }
+#picker .qstop s { text-decoration: none; display: inline-block; transition: transform .2s ease-in, opacity .16s ease-in; }
+
+#picker .qpill[data-ask='1'] { box-shadow: 0 0 14px -3px color-mix(in srgb, var(--stop) 70%, transparent); }
+#picker .qpill[data-ask='1'] b, #picker .qpill[data-ask='1'] .quick__ico { transform: translateY(-9px); opacity: 0; }
+#picker .qpill[data-ask='1'] .qstop {
+  opacity: 1; transition-duration: 0s;
+  animation: stop-open .3s cubic-bezier(.22, 1, .36, 1) both;
+}
+#picker .qpill[data-ask='1'] .qstop i { animation: stop-square .34s .04s cubic-bezier(.34, 1.56, .64, 1) both; }
+#picker .qpill[data-ask='1'] .qstop em { animation: stop-word .3s .04s cubic-bezier(.22, 1, .36, 1) both; }
+#picker .qpill[data-ask='1'] .qstop__face--lit { animation: stop-drain 1.7s .3s linear both; }
+@keyframes stop-open {
+  from { clip-path: circle(0 at var(--x, 50%) var(--y, 50%)); }
+  to   { clip-path: circle(var(--r, 200px) at var(--x, 50%) var(--y, 50%)); }
+}
+@keyframes stop-square { from { transform: scale(.4) rotate(-90deg); } to { transform: none; } }
+@keyframes stop-word { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes stop-drain { from { clip-path: inset(0); } to { clip-path: inset(0 100% 0 0); } }
+
+/* Pressed again: the red comes back over what had run out, the question mark
+   drops, and it lets go of the word for Stopping. What is in the air still
+   has to land, so the light goes on round the border, in red, until it has. */
+#picker .qpill[data-stopping='1'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stop) 38%, transparent); }
+#picker .qpill[data-stopping='1'] .qpill__ring {
+  stroke: var(--stop-ink); animation-duration: 1.4s;
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--stop) 80%, transparent))
+          drop-shadow(0 0 6px color-mix(in srgb, var(--stop) 50%, transparent));
+}
+#picker .qpill[data-stopping='1'] .quick__ico { color: var(--stop-ink); }
+#picker .qpill[data-stopping='1'] b { color: var(--text-muted); }
+#picker .qpill[data-stopping='1'] .qstop { animation: stop-leave .52s ease-out both; }
+#picker .qpill[data-stopping='1'] .qstop :is(i, em) { animation: stop-away .16s .24s ease-in both; }
+#picker .qpill[data-stopping='1'] .qstop__face--lit { animation: stop-fill .18s cubic-bezier(.22, 1, .36, 1) both; }
+#picker .qpill[data-stopping='1'] .qstop s { transform: translateY(9px) rotate(24deg); opacity: 0; }
+#picker .qpill[data-stopping='1'] b, #picker .qpill[data-stopping='1'] .quick__ico { animation: stop-back .3s .4s cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes stop-fill { from { clip-path: inset(0 var(--gone, 0%) 0 0); } to { clip-path: inset(0); } }
+@keyframes stop-away { to { transform: translateY(-10px); opacity: 0; } }
+@keyframes stop-leave { 0%, 56% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes stop-back { from { transform: translateY(9px); opacity: 0; } to { transform: none; opacity: 1; } }
 #picker .quick__ico { position: relative; flex: none; width: 15px; height: 15px; color: var(--set-teal); }
 #picker .quick__ico .ico { position: absolute; inset: 0; width: 15px; height: 15px; transition: opacity .25s, transform .25s; }
 #picker .quick__tick { opacity: 0; transform: scale(.6); }
@@ -7304,6 +7369,10 @@ canvas.blob__body {
 @media (prefers-reduced-motion: reduce) {
   #picker .quick__needle { transition: none; }
   #picker .qpill[data-busy='1'] .qpill__ring { animation: none; stroke-dasharray: 1; }
+  /* The colours and the time running out, without anything travelling. */
+  #picker .qpill:active:not(:disabled) { transform: none; }
+  #picker .qpill[data-ask='1'] .qstop, #picker .qpill[data-ask='1'] .qstop :is(i, em),
+  #picker .qpill[data-stopping='1'] :is(b, .quick__ico, i, em) { animation: none; }
 }
 #prefs #quickSaid:empty { display: none; }
 #prefs .srow--go:hover { background: var(--set-card2); }

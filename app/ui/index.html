@@ -453,6 +453,12 @@
         <svg class="ico quick__tick"><use href="#i-check"/></svg>
       </span>
       <b id="quickRunName">Testing servers</b>
+      <!-- STOP?, over the count: the same face twice, unlit and lit, and the
+           lit one drains away over the time there is to press again. -->
+      <span class="qstop" aria-hidden="true">
+        <span class="qstop__face"><i></i><em>STOP<s>?</s></em></span>
+        <span class="qstop__face qstop__face--lit"><i></i><em>STOP<s>?</s></em></span>
+      </span>
     </button>
     <span class="quick__tip" id="quickTip" role="tooltip">Shows which servers are alive
       on your line. It signs in to nothing. For the real ping, press the bolt

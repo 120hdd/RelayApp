@@ -647,7 +647,8 @@ internal fun marksOf(by: Map<String, Int>): Pair<List<String>, Int> {
 private fun Providers(c: Country) {
     val (shown, more) = marksOf(c.by)
     val columns = if (LocalMany.current) 2 else 1
-    Column(Modifier.padding(start = 8.dp, end = 2.dp).width((17 * columns + 2 * (columns - 1)).dp),
+    // Clear of the counts: closer, the numbers read as belonging to the first mark.
+    Column(Modifier.padding(start = if (LocalNarrow.current) 13.dp else 18.dp, end = 2.dp).width((17 * columns + 2 * (columns - 1)).dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (line in (shown + if (more > 0) listOf("") else emptyList()).chunked(columns)) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -655,7 +656,7 @@ private fun Providers(c: Country) {
                     if (p.isEmpty()) Text("+$more", style = Type.small.copy(fontSize = 10.sp, lineHeight = 12.sp,
                         fontWeight = FontWeight.W600, color = Tone.textMuted), maxLines = 1, softWrap = false,
                         modifier = Modifier.semantics { contentDescription = "$more more providers" })
-                    else ProviderMark(p, (c.byTested[p] ?: 0) > 0, (c.byOk[p] ?: 0) > 0)
+                    else ProviderMark(p, Tally.of(c.by[p] ?: 0, c.byTested[p] ?: 0, c.byOk[p] ?: 0))
                 }
             }
         }
@@ -699,25 +700,43 @@ internal fun failReason(why: String): String = when {
 
 /**
  * Who runs these exits, as the provider's own mark on its own - no capsule
- * round it, as the desktop's row__tag has it. The tint says what the last
- * test found here: the provider's colour untested, green when one answered,
- * amber when none did.
+ * round it, as the desktop's row__tag has it.
  */
 @Composable
-fun ProviderTag(provider: String, tested: Boolean = false, ok: Boolean = false) {
+internal fun ProviderTag(provider: String, tally: Tally = Tally.UNTESTED) {
     Box(
         Modifier.padding(end = 6.dp).size(18.dp),
         contentAlignment = Alignment.Center,
-    ) { ProviderMark(provider, tested, ok) }
+    ) { ProviderMark(provider, tally) }
 }
 
+/** How a provider's servers did here, the desktop's data-state (providerTag in app.js). */
+internal enum class Tally {
+    UNTESTED, OK, SOME, BLOCKED;
+
+    companion object {
+        /** [ok] of the [tested] answered, out of [count]. Blocked only once every one has been asked. */
+        fun of(count: Int, tested: Int, ok: Int) = when {
+            tested <= 0 -> UNTESTED
+            ok >= tested -> OK
+            ok > 0 || tested < count -> SOME
+            else -> BLOCKED
+        }
+    }
+}
+
+/**
+ * The mark in one colour, and never the brand's: down a list of ninety rows
+ * those were louder than the flags. Its shape says who; the colour is left to
+ * say how it did, and is a dim grey until it has been asked.
+ */
 @Composable
-private fun ProviderMark(provider: String, tested: Boolean, ok: Boolean) {
-    val base = brandColor(provider)
-    val c = when {
-        !tested -> base
-        ok -> Tone.ok
-        else -> Tone.work
+private fun ProviderMark(provider: String, tally: Tally) {
+    val c = when (tally) {
+        Tally.UNTESTED -> Tone.textOff
+        Tally.OK -> Tone.ok
+        Tally.SOME -> Tone.work
+        Tally.BLOCKED -> Tone.fail
     }
     when (provider) {
         "windscribe" -> Icon(Glyph.windscribe, "Windscribe", Modifier.size(17.dp), tint = c)
@@ -838,7 +857,7 @@ private fun ExitRow(e: Exit, picked: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ProviderTag(e.provider, tested = e.ok != null, ok = e.ok == true)
+        ProviderTag(e.provider, when (e.ok) { null -> Tally.UNTESTED; true -> Tally.OK; false -> Tally.BLOCKED })
         Spacer(Modifier.width(6.dp))
         // The city is the name; the server's number and address are what
         // tell two exits in it apart.
