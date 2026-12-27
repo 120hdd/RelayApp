@@ -27,6 +27,7 @@ import com.erelay.relay.Import
 import com.erelay.relay.Pin
 import com.erelay.relay.Providers
 import com.erelay.relay.RelayVpnService
+import com.erelay.relay.link.LinkAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2822,7 +2823,9 @@ class RelayCore(private val app: Application) {
             LanShareState(
                 on = j.optBoolean("on"),
                 port = j.optInt("port"),
-                addrs = List(a?.length() ?: 0) { a!!.getString(it) },
+                // Shown before there is a tunnel as well: what to type on the
+                // other device is the same then.
+                addrs = List(a?.length() ?: 0) { a!!.getString(it) }.ifEmpty { LinkAddress.everywhere() },
                 clients = j.optInt("clients"),
             )
         } catch (e: Exception) {

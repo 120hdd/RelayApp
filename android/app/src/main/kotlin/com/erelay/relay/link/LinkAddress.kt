@@ -77,6 +77,25 @@ data class LinkAddress(val host: String, val port: Int, val key: ByteArray, val 
             null
         }
 
+        /**
+         * Every address another device could type for this one: Wi-Fi first,
+         * then a hotspot or a cable. What core's LocalAddrs lists, for when
+         * no tunnel is up to ask it: tunnels are left out, and the cellular
+         * interfaces, whose address is the carrier's.
+         */
+        fun everywhere(): List<String> = try {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback && !it.isPointToPoint && reachable(it.name) }
+                .sortedBy { if (it.name.startsWith("wlan0")) 0 else 1 }
+                .flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+                .filter(::homeAddress).distinct()
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+        fun reachable(name: String) = listOf("tun", "tap", "ppp", "rmnet", "ccmni", "dummy", "lo").none(name::startsWith)
+
         private const val ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
         /** Base64 for an address, by hand: java.util's needs Android 8 and android.util's a phone. */
