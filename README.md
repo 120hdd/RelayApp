@@ -4,7 +4,9 @@
 
 [English](README.md) · [فارسی](README.fa.md)
 
-Relay gets your Surfshark, Windscribe, NordVPN or Proton VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
+Relay gets your Surfshark, Windscribe, NordVPN, Proton VPN or Firefox VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
+
+**[Download the newest version](https://github.com/120hdd/RelayApp/releases/latest)** for Windows, Android, Android TV or Ubuntu. All of them are on that one page.
 
 ## Why your VPN doesn't work
 
@@ -27,7 +29,8 @@ In the apps all of this is automatic. You sign in and press Connect.
 | Your device | Go to |
 | --- | --- |
 | Windows 10 or 11, 64-bit | [Windows](#windows) |
-| Android 7 or newer | [Android](#android) |
+| Android phone or tablet, Android 7 or newer | [Android](#android) |
+| Android TV, Google TV, a TV box or Fire TV | [On a TV](#on-a-tv) |
 | Ubuntu 24.04 or newer, 64-bit PC | [Linux](#linux) |
 | Another Linux, or no desktop | [Linux from the terminal](#from-the-terminal) |
 | iPhone or Mac | [iPhone and Mac](#iphone-and-mac) |
@@ -39,7 +42,10 @@ Any one of these is enough.
 - **Surfshark:** a window opens with Surfshark's own page. Sign in there and it closes by itself. If the page will not open, press **Paste the service login instead** (on Android, **Type the service login instead**) and use the Service credentials from Manual setup on Surfshark's website, not your email and password.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
-- **Proton VPN** (not on a TV): your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets Proton's free servers, in a handful of countries; a paid one gets all the others.
+- **Proton VPN:** your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets Proton's free servers, in a handful of countries; a paid one gets all the others.
+- **Firefox VPN:** your Firefox account, on Mozilla's own page. It is free, with 50 GB a month, and carries web pages only.
+
+On a TV you don't type any of this: the accounts [come from your phone](#on-a-tv).
 
 **Careful:** don't sign in over and over, and don't keep testing servers for no reason. Each one counts as a login, and a provider may lock an account that logs in too often.
 
@@ -50,6 +56,8 @@ To set up the app, on any system, you need some other VPN or circumvention tool 
 - You cannot download the server list without it, whichever provider you use.
 - With **NordVPN**, **Windscribe** and **Proton VPN**, you cannot even sign in without it.
 
+**On Android you can often do without.** Relay carries its own list of Surfshark, Windscribe and NordVPN servers. If a sign-in page does not open, add a Firefox VPN account first: Relay then uses it to reach the others.
+
 So turn it on, sign in to Relay, and wait until your servers are ready. Then turn it off and connect with Relay. You won't need it again: whenever you want to refresh the server list, just be connected through Relay.
 
 ## Windows
@@ -58,8 +66,8 @@ So turn it on, sign in to Relay, and wait until your servers are ready. Then tur
 
 There is no installer. It is a ZIP that you extract and run.
 
-1. Open the [downloads page](https://github.com/120hdd/RelayApp/releases). Windows and Android are released separately, so find the newest entry with `desktop` in its name.
-2. Under its **Assets**, download `Relay-windows-x64-….zip`. Don't take **Source code**: that is the raw code, not the app.
+1. Open the [downloads page](https://github.com/120hdd/RelayApp/releases/latest).
+2. Under **Assets**, download `Relay-windows-x64-….zip`. Don't take **Source code**: that is the raw code, not the app.
 3. Right-click the ZIP and choose **Extract All**. It will not work if you run it from inside the ZIP.
 4. In the extracted folder, run `Relay.exe`. Leave the files next to it where they are.
 
@@ -96,6 +104,7 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 - **Share this connection:** lets a phone or laptop on the same Wi-Fi use your computer's connection. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
 - **Connect when Relay opens** (off by default, in **Settings**, also on Android): Relay connects to the last place you picked as soon as you open it.
+- **Desktop widget** (off by default, in **Settings → Window**): a small card with the country's flag that stays over your other windows. Press the flag to connect or disconnect.
 - **Leak protection** stops your browser from quietly revealing your real address. **Geo spoof** sets Windows' time zone to match the country you are connected to.
 
 When a new version is out, an **Update** button appears at the top of the window.
@@ -120,13 +129,13 @@ Your accounts and settings are kept in `%LOCALAPPDATA%\Relay`, so you can move t
 
 ### Install
 
-1. On your phone, open the [downloads page](https://github.com/120hdd/RelayApp/releases) and find the newest entry with `android` in its name.
-2. Download the file ending in `.apk` and open it.
+1. On your phone, open the [downloads page](https://github.com/120hdd/RelayApp/releases/latest).
+2. Under **Assets**, download the file ending in `.apk` and open it.
 3. Your phone will say it is not allowed to install apps from here. That is normal for an app that is not from Google Play. Allow it, go back, and tap **Install**.
 
 ### First run
 
-Turn on your other VPN and open Relay. Pick your provider and sign in. Wait for **Getting your servers ready** to finish. Then turn the other VPN off and tap **Connect** in Relay. Android asks once whether Relay may set up a VPN connection; allow it.
+Open Relay, pick your provider and sign in. If the page does not open, see [the first time](#you-need-another-vpn-the-first-time). Wait for **Getting your servers ready** to finish. If another VPN is on, turn it off, then tap **Connect** in Relay. Android asks once whether Relay may set up a VPN connection; allow it.
 
 There is no Proxy or Tunnel choice on a phone: every app goes through Relay. Voice calls and online games usually don't work, same as on Windows.
 
@@ -138,6 +147,7 @@ Tap **Change** to pick another country.
 - **If the connection drops:** under **Routing**, the **If it drops** section takes you to Android's own VPN settings. Turn on **Always-on VPN** and **Block connections without VPN**, so the phone never goes online without Relay.
 - **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Geo spoof:** moves your phone's location to the country you are connected to. You have to select Relay once as the mock location app in Developer options; the app walks you there.
+- **Widget:** add Relay's widget to your home screen and press the flag to connect or disconnect.
 
 When a new version is out, an **Update** button appears on the home screen.
 
@@ -147,15 +157,15 @@ The same APK runs on Android TV, Google TV, TV boxes and Fire TV, from Android 7
 
 1. Put the `.apk` on the TV: with a USB stick and a file manager, or with an app such as **Downloader** or **Send Files to TV**. The TV asks once to allow installing from that app.
 2. Set up Relay on your phone first. Then open Relay on the TV; it shows a code.
-3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send.
+3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send. Proton VPN asks you to sign in once more on the phone, for the TV.
 4. Not on the same Wi-Fi? Press **Not on the same Wi-Fi** on the TV, then on the phone open **Settings → Link a TV** and scan. The phone joins the TV's own Wi-Fi for a moment. Before Android 10 you join it by hand, with the name and password the TV shows.
-5. Press **See the servers**, test them, and choose one.
+5. Press **See the servers**. **OK** on a country, a city or a server connects to it. **Right** opens a country's cities, then a city's servers.
 
-**Settings → This TV → Connect when the TV starts** connects by itself after a restart, and **Connect when Relay opens** does it when you open the app. Both are off until you turn them on.
+Under **Settings → This TV** Relay can connect by itself: after a restart, after standby, or when you open it. All three are off until you turn them on. The TV can also [share the connection](#borrow-the-connection-over-wi-fi) with the whole home.
 
 ### If something goes wrong
 
-- If signing in or downloading the server list fails, check that your other VPN is on.
+- If signing in or downloading the server list fails, add a Firefox VPN account first, or turn on another VPN and try again.
 - If it does not connect, try another country.
 - If a manual update refuses to install, uninstall the old version and install again. You will have to sign in again.
 
@@ -165,8 +175,8 @@ The same app as on Windows, for Ubuntu 24.04 and newer on a 64-bit Intel or AMD 
 
 ### Install
 
-1. Open the [downloads page](https://github.com/120hdd/RelayApp/releases) and find the newest entry with `desktop` in its name.
-2. Under its **Assets**, download `relay-vpn_…_amd64.deb`.
+1. Open the [downloads page](https://github.com/120hdd/RelayApp/releases/latest).
+2. Under **Assets**, download `relay-vpn_…_amd64.deb`.
 3. Open a terminal in the folder it is in, and run:
 
 ```bash
@@ -266,7 +276,7 @@ All the other commands are in the [full terminal guide](linux/README.md).
 
 ## iPhone and Mac
 
-There is no app for these. But if you have a Windows or Linux PC or an Android phone running Relay, there are two ways.
+There is no app for these. But if you have a Windows or Linux PC, an Android phone or a TV running Relay, there are two ways.
 
 ### Borrow the connection over Wi-Fi
 
