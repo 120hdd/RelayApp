@@ -101,6 +101,20 @@ package.
   `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
   network to break rather than this PC's.
 
+## Sharing the connection
+
+- There is no password, and the user does not want one back: Android's Wi-Fi
+  settings have nowhere to put it. A new device's connections are held until
+  the person allows it (`Guests` in `core/ovpn-proxy.py`, `mobile/core/guests.go`:
+  change both together).
+- Nothing may listen beyond the loopback without that question. The worker
+  refuses without `--guests`, and `LANProxy.Start` without its `Guests`.
+- Desktop remembers a device by hardware address and IP together; behind a
+  repeater many devices show one hardware address. Android cannot read them,
+  so there an answer lasts until sharing is turned off.
+- What a device says it is (its User-Agent) is shown only as one of our own
+  words, never as the device wrote it.
+
 ## Pinning on a filtered line (Android)
 
 Surfshark, NordVPN, Proton and every DoH resolver are blocked in Iran, so

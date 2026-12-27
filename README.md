@@ -272,19 +272,23 @@ There is no app for these. But if you have a Windows or Linux PC or an Android p
 
 The device running Relay connects, and the other one gets its internet through it. Both have to be on the same Wi-Fi (or the other one on the Android phone's hotspot).
 
-In Relay, on Windows, Linux or Android, open **Settings → Share this connection** and turn it on. The same screen shows the address, the port and the password. You can change the port and the password there. The username is always `relay`.
+In Relay, on Windows, Linux or Android, open **Settings → Share this connection** and turn it on. The same screen shows the address and the port to type, and the port can be changed there. There is no password.
 
 Then, on the other device:
 
 | Device | Where | What to enter |
 |---|---|---|
-| iPhone | **Settings → Wi-Fi →** `(i)` next to the network **→ Configure Proxy → Manual** | **Server:** the address. **Port:** the port. Turn on **Authentication**, then **Username:** `relay` and **Password:** the password. |
-| Mac | **System Settings → Wi-Fi → Details → Proxies** | Turn on **Web proxy (HTTP)** and **Secure web proxy (HTTPS)**, and give both the same address, port, username and password. |
-| Windows | **Settings → Network & internet → Proxy → Manual proxy setup → Set up** | The address and the port. The browser asks for the username and password on the first page. |
-| Android | **Settings → Wi-Fi →** the network **→** the pencil **→ Advanced options → Proxy → Manual** | **Proxy hostname:** the address. **Proxy port:** the port. The browser asks for the username and password on the first page. |
-| Telegram | **Settings → Data and Storage → Proxy → Add Proxy → SOCKS5** | The address, port, username and password. |
+| iPhone | **Settings → Wi-Fi →** `(i)` next to the network **→ Configure Proxy → Manual** | **Server:** the address. **Port:** the port. Leave **Authentication** off. |
+| Mac | **System Settings → Wi-Fi → Details → Proxies** | Turn on **Web proxy (HTTP)** and **Secure web proxy (HTTPS)**, and give both the same address and port. |
+| Windows | **Settings → Network & internet → Proxy → Manual proxy setup → Set up** | The address and the port. |
+| Android | **Settings → Wi-Fi →** the network **→** the pencil **→ Advanced options → Proxy → Manual** | **Proxy hostname:** the address. **Proxy port:** the port. |
+| Telegram | **Settings → Data and Storage → Proxy → Add Proxy → SOCKS5** | The address and the port. Leave the username and password empty. |
 
-Android has nowhere to type a proxy password, so only browsers get through this way. For every app on an Android phone, install Relay on it.
+Save, and open any page on it. Relay asks on the first device, **Let this device in?** Press **Allow** and the page opens. Only allow devices you know. The list on the same screen shows every device, and you can remove one at any time.
+
+Relay may ask about a device again when its address on the Wi-Fi changes. On Android it also asks again after you turn sharing off.
+
+Some Android apps ignore the Wi-Fi proxy. For those, install Relay on that phone.
 
 Turn the proxy off again when you stop sharing or leave that network, or the other device will have no internet.
 
