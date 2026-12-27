@@ -683,13 +683,18 @@ import proton                                                # noqa: E402
 import protonwindow                                          # noqa: E402
 from engine import Engine                                    # noqa: E402
 
+SHARE_PASSWORD_RULE = (
+    f'Choose a password of {engine.LAN_PASSWORD_MIN} to {engine.LAN_PASSWORD_MAX} '
+    'characters - English letters, digits, spaces and punctuation. Devices '
+    'give it to use this PC as their proxy.')
+
 
 # Why the proxy the exits are reached through cannot be used, by
 # pin.proxy_answer's word for it.
 UPSTREAM_SAYS = {
-    'none': 'nothing is listening on the proxy set in Proxy & sharing',
-    'auth': 'the proxy set in Proxy & sharing wants a password',
-    'refused': 'the proxy set in Proxy & sharing will not open a connection',
+    'none': 'nothing is listening on the proxy set in Settings → Proxy',
+    'auth': 'the proxy set in Settings → Proxy wants a password',
+    'refused': 'the proxy set in Settings → Proxy will not open a connection',
 }
 
 
@@ -764,7 +769,7 @@ class Api:
         self._settings_early = load_settings()
         # Sharing needs a password now. A copy that had it switched on from
         # before there was one comes up with it off, and says so in the
-        # Share on Wi-Fi panel until a password is chosen: a switch that is
+        # sharing panel until a password is chosen: a switch that is
         # off for a reason nobody saw reads as the app forgetting.
         share_pw = share_password(self._settings_early)
         self._share_notice = ''
@@ -772,7 +777,7 @@ class Api:
             self._settings_early['lanShare'] = False
             save_settings(self._settings_early)
             self._share_notice = (
-                'Share on Wi-Fi was turned off: it now needs a password, so '
+                'Sharing was turned off: it now needs a password, so '
                 'that only devices you give it to can use this connection. '
                 'Turn it on to choose one.')
         self._engine = Engine(
@@ -2022,9 +2027,9 @@ class Api:
 
     # -- Share on Wi-Fi ------------------------------------------------------
 
-    def _lan_rule_for(self, port):
-        """Make sure the firewall lets the local subnet reach `port`.
-        (ok, firewall, error). Asks nothing when the rule is already there,
+    def _lan_rule_for(self, port, drop=None):
+        """Make sure the firewall lets the local subnet reach `port`, and no
+        longer `drop`. (ok, firewall, error). Asks nothing when the rule is already there,
         and nothing when the network is Public - the rule is scoped to
         Private networks, so adding it there would cost a UAC prompt and do
         nothing; the caller reports the network instead."""
@@ -2032,13 +2037,57 @@ class Api:
         state = engine.firewall_verdict(info)
         if state in ('ok', 'public-network'):
             return True, state, None
-        ok, why = engine.change_firewall('add', port)
+        ok, why = engine.change_firewall('add', port, drop=drop)
         if not ok:
             return False, state, why
         info = engine.probe_network(port, fresh=True)
         return True, engine.firewall_verdict(info) if info else 'ok', None
 
-    def setLanShare(self, on, password=None):
+    def _share_port(self, port):
+        """`port` as one the proxy can move to, or RuntimeError with why not.
+        Asked before the firewall is, so that a no costs no prompt."""
+        port = engine.clean_port(port)
+        if port != self._engine.port:
+            if port in {s['port'] for s in self._multi.slots()}:
+                raise RuntimeError(f'{port} is used by Multi connection.')
+            if (self._engine.running()
+                    and engine.port_holder(port, paths.LAN_HOST) is not None):
+                raise RuntimeError(
+                    f'Something else is already on port {port}. Pick another.')
+        return port
+
+    def _keep_share_password(self, pw):
+        self._engine.lan_password = pw
+        self._settings['lanSharePassword'] = seal_secret(pw)
+        self._share_notice = ''
+        save_settings(self._settings)
+
+    def saveLanShare(self, password, port):
+        """The port and the password from the sharing screen, kept. While
+        sharing is on they apply now, which is setLanShare's work; while it
+        is off nothing is opened to anyone."""
+        if self._engine.lan_share:
+            return self.setLanShare(True, password, port)
+        if self._busy:
+            return {'ok': False, 'lanShare': False,
+                    'error': 'Not while it is connecting. Try once it settles.'}
+        if not engine.lan_password_ok(password):
+            return {'ok': False, 'lanShare': False, 'needPassword': True,
+                    'error': SHARE_PASSWORD_RULE}
+        try:
+            port = self._share_port(port)
+        except RuntimeError as e:
+            return {'ok': False, 'lanShare': False, 'badPort': True,
+                    'error': str(e)}
+        self._keep_share_password(password)
+        if port != self._engine.port:
+            moved = self.setPort(port)
+            if not moved['ok']:
+                return {'ok': False, 'lanShare': False, 'badPort': True,
+                        'port': self._engine.port, 'error': moved['error']}
+        return {'ok': True, 'lanShare': False, 'port': self._engine.port}
+
+    def setLanShare(self, on, password=None, port=None):
         """Offer the connection to other devices on the same Wi-Fi.
 
         A phone sets its Wi-Fi HTTP proxy to this PC's address and this
@@ -2062,14 +2111,21 @@ class Api:
         Sharing needs a password: with none kept and none given, nothing
         changes and the answer has `needPassword`, which is the page's cue
         to ask for one. A password sent with the switch replaces the kept
-        one, and a worker already sharing is restarted to take it.
+        one, and a worker already sharing is restarted to take it. A port
+        sent with it is where the whole proxy moves, for this PC as well:
+        there is one listener, not one for each side.
         """
         on = bool(on)
         was = self._engine.lan_share
         if self._busy:
             return {'ok': False, 'lanShare': was,
                     'error': 'Not while it is connecting. Try once it settles.'}
-        port = self._engine.port
+        old = self._engine.port
+        try:
+            port = old if port is None else self._share_port(port)
+        except RuntimeError as e:
+            return {'ok': False, 'lanShare': was, 'badPort': True,
+                    'error': str(e)}
         out = {}
         changed = False
         if on:
@@ -2077,15 +2133,11 @@ class Api:
             pw = given if given is not None else self._engine.lan_password
             if not engine.lan_password_ok(pw):
                 return {'ok': False, 'lanShare': was, 'needPassword': True,
-                        'error': (f'Choose a password of '
-                                  f'{engine.LAN_PASSWORD_MIN} to '
-                                  f'{engine.LAN_PASSWORD_MAX} characters - '
-                                  'English letters, digits, spaces and '
-                                  'punctuation. Devices give it to use this '
-                                  'PC as their proxy.')}
+                        'error': SHARE_PASSWORD_RULE}
             changed = pw != self._engine.lan_password
         if on:
-            ok, state, why = self._lan_rule_for(port)
+            ok, state, why = self._lan_rule_for(
+                port, drop=old if was and port != old else None)
             if not ok:
                 return {'ok': False, 'lanShare': was, 'firewall': state,
                         'error': why}
@@ -2099,10 +2151,17 @@ class Api:
         if on and changed:
             # Kept before the move, so a move that fails still leaves the
             # password chosen rather than asking for it again.
-            self._engine.lan_password = pw
-            self._settings['lanSharePassword'] = seal_secret(pw)
-            self._share_notice = ''
-            save_settings(self._settings)
+            self._keep_share_password(pw)
+        if port != old:
+            # One restart, not two: the worker this move starts already
+            # listens the way that was asked, with the password just kept.
+            self._engine.lan_share = on
+            moved = self.setPort(port)
+            if not moved['ok']:
+                self._engine.lan_share = was
+                return {'ok': False, 'lanShare': was, 'badPort': True,
+                        'port': self._engine.port, 'error': moved['error']}
+            changed = False
         try:
             # A new password for a worker already sharing means a new
             # worker: the old one holds the old password in its environment.
@@ -2128,7 +2187,7 @@ class Api:
                                       f'"{engine.firewall_rule_name(port)}" '
                                       f'could not be removed: {why}')
         return {'ok': True, 'lanShare': on, 'applied': result['applied'],
-                **out}
+                'port': self._engine.port, **out}
 
     def lanSharePassword(self):
         """The share password, for the moment someone asks to see it - to
@@ -2144,7 +2203,7 @@ class Api:
         Returns {ok, firewall, error?}."""
         if not self._engine.lan_share:
             return {'ok': False, 'firewall': 'unknown',
-                    'error': 'Share on Wi-Fi is off.'}
+                    'error': 'Sharing is off.'}
         ok, state, why = self._lan_rule_for(self._engine.port)
         out = {'ok': ok, 'firewall': state}
         if why:

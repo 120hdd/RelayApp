@@ -261,12 +261,18 @@ def probe_network(port, fresh=False):
             'adapters': adapters}
 
 
-def change_firewall(action, port, timeout=180):
+def change_firewall(action, port, timeout=180, drop=None):
     """engine.change_firewall: the ufw rule, behind the password prompt.
     With ufw off - Ubuntu's default - nothing is blocking and nothing is
-    asked."""
+    asked. `drop` is the port sharing is moving off; its rule goes once the
+    new one is in, and one that will not go is no reason to say no."""
     from lin.tunnel import ask_root
     note = _ufw_note(port)
+    if action == 'add' and drop:
+        ok, said = change_firewall('add', port, timeout)
+        if ok:
+            change_firewall('remove', drop, timeout)
+        return ok, said
     if action == 'add' and not _ufw_on():
         return True, ''
     if action == 'remove' and not os.path.exists(note):

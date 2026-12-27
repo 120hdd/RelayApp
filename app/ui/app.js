@@ -1220,7 +1220,7 @@ window.onFailed = (err) => {
     // that proxy is not taking connections - the servers were never asked.
     'upstream-proxy': `Could not connect: ${(err.detail || '')
       .replace(/^upstream-proxy:\s*/, '')}. Start it, or set the proxy to `
-      + 'lookups only in Proxy & sharing.',
+      + 'lookups only in Settings → Proxy.',
     // The upstream relay: the server itself, or its API choosing the exit.
     'relay-down': `Your relay did not answer: ${(err.detail || '')
       .replace(/^relay-down:\s*/, '')}. Turn the relay off to connect `
@@ -2865,7 +2865,7 @@ const splitPane = (() => {
            flipIran, addIran, dropIran };
 })();
 
-/* ------------------------------------------------------- share on Wi-Fi */
+/* ------------------------------------------------ share this connection */
 
 /* Off, the proxy listens on this machine only. On, it listens on the LAN
    too, which needs a Windows Firewall rule - the backend asks for it with a
@@ -3531,74 +3531,195 @@ const lanPane = (() => {
   let on = false;
   let pressing = false;
   let asking = false;
-  let applied = null;      // 'now' | 'next' from the last switch press
   let snap = null;         // the last lanShareState answer
   let timer = null;
   let note = null;         // {text, kind} from the last press, until the next
   let notice = '';         // why sharing was turned off at start, until it is on
-  let pwSet = false;       // whether a password is kept (never the password)
-  let pwShown = '';        // the password, while Show is pressed
-  let pwAsking = false;    // the password form is open
+  let pwSet = false;       // whether a password is kept
+  let pw = '';             // that password, while this screen is open and no longer
+  let shown = false;       // Show is pressed
+  // What is in the two fields and not kept yet; null is "as it is kept".
+  let port = null;
+  let typed = null;
+  let made = false;        // the password in the field is one we thought of
 
-  const supported = () => typeof api().setLanShare === 'function'
-    && typeof api().lanShareState === 'function';
-  const visible = () => state.screen === 'proxy' && $('prefs').open;
+  // HTTP on a phone asks for a name as well. Any is taken here; the Android
+  // app takes this one only, so it is the one that is always right.
+  const USER = 'relay';
+  const DOTS = '\u2022'.repeat(8);
+
+  const visible = () => state.screen === 'share' && $('prefs').open;
+  const portNow = () => (port === null ? String(state.port) : port.trim());
+  const pwNow = () => (typed === null ? pw : typed);
+  const pwValid = (t) => t.length >= 8 && t.length <= 128 && /^[\x20-\x7e]+$/.test(t);
+  const portChanged = () => portNow() !== String(state.port);
+  const pwChanged = () => typed !== null && typed !== pw;
+
+  /* A password to be read out and typed on a phone: one case, and no
+     characters that pass for each other (0/o, 1/l/i). */
+  function suggest() {
+    const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const n = new Uint32Array(10);
+    crypto.getRandomValues(n);
+    return Array.from(n, (x) => abc[x % abc.length]).join('');
+  }
+
+  /* The way there and the fields, in the words of the device itself, so
+     nothing has to be translated on the way. 'addr', 'port', 'user' and 'pw'
+     are ours; anything else is what the switch or field should read. */
+  const ASKED = 'Then the browser asks, on the first page:';
+  const HOW = {
+    iphone: {
+      path: ['Settings', 'Wi-Fi', '(i) beside this network', 'Configure Proxy', 'Manual'],
+      rows: [['Server', 'addr'], ['Port', 'port'], ['Authentication', '=On'],
+        ['Username', 'user'], ['Password', 'pw']],
+      then: 'Save, and it is through. When you stop sharing, set Configure Proxy '
+        + 'back to Off: until then that iPhone has no internet on this Wi-Fi.',
+    },
+    android: {
+      path: ['Settings', 'Wi-Fi', 'this network', 'the pencil', 'Advanced options', 'Proxy', 'Manual'],
+      rows: [['Proxy hostname', 'addr'], ['Proxy port', 'port'],
+        [ASKED], ['Username', 'user'], ['Password', 'pw']],
+      then: 'Android has no box for the password, so only browsers get through '
+        + 'this way. For every app on that phone, install Relay on it instead. '
+        + 'The menu is worded a little differently from one make to the next.',
+    },
+    windows: {
+      path: ['Settings', 'Network & internet', 'Proxy', 'Manual proxy setup', 'Set up'],
+      rows: [['Use a proxy server', '=On'], ['Proxy IP address', 'addr'], ['Port', 'port'],
+        [ASKED], ['Username', 'user'], ['Password', 'pw']],
+      then: 'When you stop sharing, turn Use a proxy server off again on that PC.',
+    },
+    mac: {
+      path: ['System Settings', 'Wi-Fi', 'Details beside this network', 'Proxies'],
+      rows: [['Web proxy (HTTP)', '=On'], ['Secure web proxy (HTTPS)', '=On'],
+        ['Server', 'addr'], ['Port', 'port'], ['Proxy server requires password', '=On'],
+        ['Username', 'user'], ['Password', 'pw']],
+      then: 'The same server, port and password go in both. Turn both off again '
+        + 'when you stop sharing.',
+    },
+    telegram: {
+      path: ['Settings', 'Data and Storage', 'Proxy', 'Add Proxy', 'SOCKS5'],
+      rows: [['Server', 'addr'], ['Port', 'port'], ['Username', 'user'], ['Password', 'pw']],
+      then: 'Any app with a proxy setting of its own takes the same four, as '
+        + 'SOCKS5 or HTTP.',
+    },
+  };
+  let way = 'iphone';
+
+  function valueOf(what) {
+    if (what === 'addr') return ((snap && snap.addrs) || [])[0] || '';
+    if (what === 'port') return portNow();
+    if (what === 'user') return USER;
+    if (what === 'pw') return pwNow();
+    return what.slice(1);
+  }
+
+  function paintHow() {
+    const how = HOW[way];
+    const opts = [...$('lanFor').querySelectorAll('.seg__opt')];
+    $('lanFor').style.setProperty('--at', opts.findIndex((b) => b.dataset.for === way));
+    for (const b of opts) b.setAttribute('aria-pressed', String(b.dataset.for === way));
+
+    const path = [];
+    for (const step of how.path) {
+      if (path.length) {
+        const arrow = document.createElement('i');
+        arrow.textContent = '›';
+        path.push(' ', arrow);
+      }
+      const b = document.createElement('b');
+      b.textContent = step;
+      path.push(b);
+    }
+    $('lanPath').replaceChildren(...path);
+
+    $('lanRows').replaceChildren(...how.rows.map(([label, what]) => {
+      const row = document.createElement('div');
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      row.append(dt);
+      if (!what) { row.className = 'lanrows__ask'; return row; }
+      const value = valueOf(what);
+      const dd = document.createElement('dd');
+      dd.textContent = what === 'pw' && value && !shown && !made ? DOTS : (value || '—');
+      row.append(dd);
+      if (what[0] !== '=') {
+        dd.classList.add('mono');
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'xbtn';
+        copy.disabled = !value;
+        copy.setAttribute('aria-label', `Copy ${label.toLowerCase()}`);
+        copy.append(icon('#i-copy', 'ico'));
+        copy.addEventListener('click', () => copyText(copy, valueOf(what)));
+        row.append(copy);
+      }
+      return row;
+    }));
+    $('lanThen').textContent = how.then;
+  }
+
+  /* One line under the switch: what is true now. */
+  function standing() {
+    if (note) return [note.text, note.kind];
+    if (!on) return [notice, notice ? 'bad' : ''];
+    if (state.mode !== 'on') return ['On. Other devices get through once Relay is connected.', ''];
+    if (!snap) return ['', ''];
+    if (snap.listening === false) return ['Applies when you reconnect.', ''];
+    const n = snap.clients | 0;
+    return [n ? `${n} device${n === 1 ? '' : 's'} used it in the last five minutes.`
+      : 'Ready. No other device has used it yet.', n ? 'good' : ''];
+  }
 
   function paint() {
     const sw = $('lanSwitch');
     sw.setAttribute('aria-checked', String(on));
     sw.dataset.busy = pressing ? '1' : '0';
     sw.disabled = pressing;
-    $('lanBody').hidden = !on || pwAsking;
     $('lanUac').hidden = on;
-    $('lanPwAsk').hidden = !pwAsking;
-    said($('lanSaid'), note ? note.text : (!on && notice ? notice : ''),
-         note ? note.kind : (notice ? 'bad' : ''));
-    if (!on) return;
-    $('lanPw').textContent = pwShown || '\u2022'.repeat(8);
-    $('lanPwShow').textContent = pwShown ? 'Hide' : 'Show';
+    $('lanTag').textContent = on ? 'On' : '';
+    said($('lanSaid'), ...standing());
 
     const s = snap || {};
     const addrs = s.addrs || [];
-    const main = addrs[0];
-    $('lanAddr').textContent = main || (snap ? 'no address found' : 'looking…');
-    $('lanPort').textContent = String(s.port || state.port);
-    $('lanCopyAddr').hidden = !main;
+    $('lanAddr').textContent = addrs[0] || (snap ? 'not on a network' : 'looking…');
+    $('lanAddr').dataset.none = addrs[0] ? '0' : '1';
+    $('lanCopyAddr').hidden = !addrs[0];
+    // Every other way in, small: a PC on a cable and on Wi-Fi has two, and
+    // either will do for a device behind the same router.
+    const names = new Map((s.adapters || []).map((a) => [a.ip, a.name]));
+    const more = addrs.slice(1).map((ip) => (names.get(ip) ? `${ip} (${names.get(ip)})` : ip));
+    $('lanOthers').textContent = more.length ? `or ${more.join(', ')}` : '';
+    $('lanOthers').title = $('lanOthers').textContent;
 
-    // Every other way in, small. adapters carry the network's name when
-    // Windows has one.
-    const names = new Map((s.adapters || []).map((a) => [a.ip, a]));
-    const more = addrs.slice(1).map((ip) => {
-      const a = names.get(ip);
-      const tag = a ? [a.name, a.network].filter(Boolean).join(', ') : '';
-      return tag ? `${ip} (${tag})` : ip;
-    });
-    $('lanOthers').textContent = more.length ? `Also reachable at ${more.join(' · ')}` : '';
-    $('lanOthers').hidden = !more.length;
-
-    const n = s.clients | 0;
-    $('lanClients').textContent = snap
-      ? (n ? `${n} device${n === 1 ? '' : 's'} used it in the last five minutes.`
-        : 'No other device has used it yet.')
-      : '';
+    if (document.activeElement !== $('lanPortIn') || port === null) $('lanPortIn').value = portNow();
+    const field = $('lanPwIn');
+    if (field.value !== pwNow()) field.value = pwNow();
+    field.type = shown || made ? 'text' : 'password';
+    $('lanPwShow').textContent = shown ? 'Hide' : 'Show';
+    $('lanPwShow').hidden = made || !pwNow();
+    const wrong = typed !== null && typed !== '' && !pwValid(typed);
+    said($('lanPwRule'), wrong
+      ? (typed.length < 8 ? 'At least 8 characters.'
+        : 'Only English letters, digits, spaces and punctuation: a phone has to be able to type it.')
+      : (made ? 'Relay made this one up. Keep it or type your own.' : ''), wrong ? 'bad' : '');
+    $('lanSave').hidden = !(portChanged() || (pwChanged() && !(made && !pwSet)));
+    $('lanSave').disabled = pressing || !pwValid(pwNow());
 
     const fw = s.firewall;
-    const fwSaid = !snap ? ''
-      : fw === 'ok' ? 'Windows lets other devices in.'
+    const fwSaid = !snap || !on ? ''
+      : fw === 'ok' ? (s.clients ? '' : 'Windows lets other devices in.')
         : fw === 'missing' ? 'Windows is blocking other devices: the firewall rule for this port is missing.'
           : fw === 'public-network' ? 'Windows treats this Wi-Fi as Public and blocks other devices. Set it to Private in Windows settings.'
             : 'Could not check the Windows firewall.';
-    said($('lanFw'), fwSaid,
-         fw === 'missing' || fw === 'public-network' ? 'bad' : (fw === 'ok' ? 'good' : ''));
-    $('lanFix').hidden = !(snap && fw === 'missing');
-
-    // On but not listening: the setting is saved and the proxy has not been
-    // restarted with it.
-    $('lanLater').hidden = !(applied === 'next' || (snap && s.listening === false));
+    said($('lanFw'), fwSaid, fw === 'missing' || fw === 'public-network' ? 'bad' : '');
+    $('lanFix').hidden = !(snap && on && fw === 'missing');
+    paintHow();
   }
 
   async function poll() {
-    if (asking || !on || !supported()) return;
+    if (asking) return;
     asking = true;
     try {
       const r = await api().lanShareState();
@@ -3619,61 +3740,54 @@ const lanPane = (() => {
     }, 10000);
   }
 
-  /* A password a phone can be typed: 14 characters from letters and digits
-     that cannot be mistaken for each other (no 0/O, 1/l/I). */
-  function suggest() {
-    const abc = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const n = new Uint32Array(14);
-    crypto.getRandomValues(n);
-    return Array.from(n, (x) => abc[x % abc.length]).join('');
-  }
-  const pwValid = (t) => t.length >= 8 && t.length <= 128 && /^[\x20-\x7e]+$/.test(t);
-
-  function askPassword() {
-    pwAsking = true;
-    note = null;
-    $('lanPwIn').value = '';
-    $('lanPwRule').classList.remove('is-bad');
+  /* The password is asked for when this screen opens and forgotten when it
+     closes. With none kept there is one ready in the field, so that turning
+     the switch is all there is to do. */
+  async function opened() {
     paint();
-    $('lanPwIn').focus();
-  }
-
-  async function set(want, password) {
-    if (pressing) return;
-    if (want && password === undefined && !pwSet) { askPassword(); return; }
-    pressing = true;
-    note = { text: want ? 'Waiting for Windows to ask permission…' : 'Turning off…', kind: 'work' };
-    paint();
-    let r;
-    try {
-      r = password === undefined ? await api().setLanShare(want)
-        : await api().setLanShare(want, password);
-    } catch (err) { r = { ok: false, error: String(err) }; }
-    pressing = false;
-    if (r && r.needPassword) {
-      pwSet = false;
-      askPassword();
-      note = { text: r.error, kind: 'bad' };
-      paint();
-      return;
+    poll();
+    if (on) schedule();
+    if (pwSet) {
+      let r;
+      try { r = await api().lanSharePassword(); } catch (err) { r = null; }
+      pw = r && r.ok ? r.password : '';
+    } else if (typed === null) {
+      typed = suggest();
+      made = true;
     }
+    paint();
+  }
+
+  function closed() {
+    stop();
+    pw = ''; port = null; typed = null; made = false; shown = false; note = null;
+  }
+
+  async function send(call, working) {
+    if (pressing) return;
+    pressing = true;
+    note = { text: working, kind: 'work' };
+    paint();
+    const sent = pwNow();
+    let r;
+    try { r = await call(); } catch (err) { r = { ok: false, error: String(err) }; }
+    pressing = false;
+    if (r && typeof r.lanShare === 'boolean') on = r.lanShare;
+    if (r && r.port) { state.port = r.port; paintPort(); }
     if (r && r.ok) {
-      if (password !== undefined) { pwSet = true; pwShown = ''; }
-      pwAsking = false;
-      notice = '';
-      on = !!r.lanShare;
-      applied = r.applied || null;
+      if (pwValid(sent)) { pw = sent; pwSet = true; }
+      port = null; typed = null; made = false;
+      if (on) notice = '';
       note = r.warning ? { text: r.warning, kind: 'bad' }
         : (r.firewallLeft
           ? { text: 'Off. The firewall rule was left behind; with nothing listening it lets nothing in.', kind: '' }
           : null);
     } else {
-      if (r && typeof r.lanShare === 'boolean') on = r.lanShare;
       note = { text: (r && r.error) || 'Could not change it.', kind: 'bad' };
     }
-    if (on) { snap = null; schedule(); }
+    if (on) schedule(); else stop();
     paint();
-    if (on) poll();
+    poll();
   }
 
   async function fix() {
@@ -3690,65 +3804,54 @@ const lanPane = (() => {
   }
 
   $('lanSwitch').addEventListener('click', () => {
-    if (pwAsking) { pwAsking = false; paint(); return; }
-    set(!on);
-  });
-  $('lanPwMake').addEventListener('click', () => {
-    $('lanPwIn').value = suggest();
-    $('lanPwRule').classList.remove('is-bad');
-  });
-  $('lanPwCancel').addEventListener('click', () => { pwAsking = false; note = null; paint(); });
-  $('lanPwAsk').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const pw = $('lanPwIn').value;
-    if (!pwValid(pw)) {
-      $('lanPwRule').classList.add('is-bad');
-      $('lanPwRule').textContent = pw.length < 8
-        ? 'At least 8 characters.'
-        : 'Only English letters, digits, spaces and punctuation: a phone has to be able to type it.';
+    if (on) { send(() => api().setLanShare(false), 'Turning off…'); return; }
+    if (!pwValid(pwNow())) {
+      note = { text: 'Set a password first: without one, anyone on the same Wi-Fi could use your connection.', kind: 'bad' };
+      paint();
+      $('lanPwIn').focus();
       return;
     }
-    $('lanPwRule').textContent = 'English letters, digits, spaces and punctuation.';
-    set(true, pw);
+    send(() => api().setLanShare(true, pwNow(), portNow()), 'Waiting for Windows to ask permission…');
   });
-  $('lanPwChange').addEventListener('click', askPassword);
-  async function fetchPw() {
-    let r;
-    try { r = await api().lanSharePassword(); } catch (err) { r = null; }
-    return r && r.ok ? r.password : '';
-  }
-  $('lanPwShow').addEventListener('click', async () => {
-    pwShown = pwShown ? '' : await fetchPw();
+  $('lanForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if ($('lanSave').hidden || $('lanSave').disabled) return;
+    send(() => api().saveLanShare(pwNow(), portNow()), 'Saving…');
+  });
+  $('lanPortIn').addEventListener('input', (e) => {
+    const digits = e.target.value.replace(/\D/g, '');
+    if (digits !== e.target.value) e.target.value = digits;
+    port = digits;
+    note = null;
     paint();
   });
-  $('lanCopyPw').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    copyText(btn, await fetchPw());
+  $('lanPwIn').addEventListener('input', (e) => {
+    typed = e.target.value; made = false; note = null;
+    // Seen while it is being chosen: a password nobody can check is a
+    // password that is wrong on the phone.
+    if (!shown) shown = true;
+    paint();
   });
+  $('lanPwMake').addEventListener('click', () => { typed = suggest(); made = true; note = null; paint(); });
+  $('lanPwShow').addEventListener('click', () => { shown = !shown; paint(); });
   $('lanFix').addEventListener('click', fix);
-  $('lanCopyAddr').addEventListener('click', (e) => {
-    copyText(e.currentTarget, (snap && snap.addrs && snap.addrs[0]) || '');
-  });
-  $('lanCopyPort').addEventListener('click', (e) => {
-    copyText(e.currentTarget, String((snap && snap.port) || state.port));
+  $('lanCopyAddr').addEventListener('click', (e) => copyText(e.currentTarget, valueOf('addr')));
+  $('lanFor').addEventListener('click', (e) => {
+    const b = e.target.closest('.seg__opt');
+    if (b) { way = b.dataset.for; paint(); }
   });
 
   return {
     take(info) {
-      const has = 'lanShare' in info && supported();
-      $('prefLan').hidden = !has;
-      if (!has) return;
+      $('prefLan').hidden = !('lanShare' in info);
       if (!pressing) on = !!info.lanShare;
       if ('lanSharePasswordSet' in info) pwSet = !!info.lanSharePasswordSet;
       if ('lanShareNotice' in info) notice = info.lanShareNotice || '';
       paint();
-      if (on && visible()) { poll(); schedule(); }
     },
-    screen(slug) {
-      if (slug === 'proxy' && on) { poll(); schedule(); } else if (slug !== 'proxy') stop();
-    },
+    screen(slug) { if (slug === 'share') opened(); else closed(); },
     /* Connected or not: whether it is listening has probably changed. */
-    refresh() { if (on && visible()) poll(); },
+    refresh() { if (visible()) { paint(); if (on) poll(); } },
   };
 })();
 
@@ -4292,15 +4395,15 @@ function paintProxyUse(plan) {
     : `The VPN servers are reached through ${where} too, from the next `
       + 'connection on.');
   said($('pinVia'), plan.route === 'direct'
-    ? 'Names are looked up directly. Change it in Proxy & sharing.'
+    ? 'Names are looked up directly. Change it in Settings → Proxy.'
     : plan.route === 'proxy'
       ? `Names are looked up through 127.0.0.1:${plan.port}. Change it in `
-        + 'Proxy & sharing.'
+        + 'Settings → Proxy.'
       : plan.systemProxy
         ? `Names are looked up through Windows' proxy, ${plan.systemProxy}. `
-          + 'Change it in Proxy & sharing.'
+          + 'Change it in Settings → Proxy.'
         : 'Windows has no proxy set, so names are looked up directly. '
-          + 'Change it in Proxy & sharing.');
+          + 'Change it in Settings → Proxy.');
 }
 
 async function refreshPin(check) {

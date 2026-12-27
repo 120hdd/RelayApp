@@ -440,6 +440,39 @@ class Programs(unittest.TestCase):
             host._key.cache_clear()
 
 
+class Sharing(unittest.TestCase):
+    """The ufw rule sharing asks for, and the one it leaves behind."""
+
+    def asked(self, there, *args, on=True, no=()):
+        said = []
+
+        def ask(what, port, timeout):
+            said.append((what, port))
+            return (what, port) not in no, ''
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(host.paths, 'STATE_DIR', d), \
+                mock.patch.object(host, '_ufw_on', return_value=on), \
+                mock.patch.object(tunnel, 'ask_root', ask):
+            for port in there:
+                open(host._ufw_note(port), 'w', encoding='ascii').close()
+            ok, _ = host.change_firewall(*args[:2], **args[2])
+            return ok, said, sorted(os.listdir(d))
+
+    def test_moving_to_another_port(self):
+        self.assertEqual(
+            self.asked([8877], 'add', 9000, {'drop': 8877}),
+            (True, [('ufw-add', 9000), ('ufw-remove', 8877)], ['ufw-9000']))
+
+    def test_the_old_rule_stays_when_the_new_is_refused(self):
+        self.assertEqual(
+            self.asked([8877], 'add', 9000, {'drop': 8877}, no=[('ufw-add', 9000)]),
+            (False, [('ufw-add', 9000)], ['ufw-8877']))
+
+    def test_nothing_is_asked_with_ufw_off(self):
+        self.assertEqual(self.asked([], 'add', 9000, {'drop': 8877}, on=False),
+                         (True, [], []))
+
+
 class Wording(unittest.TestCase):
     """Every sentence replaced is still in the source, and none is missed."""
 
@@ -449,12 +482,15 @@ class Wording(unittest.TestCase):
 
     def test_tables(self):
         import re
-        wording.page(self.read('ui', 'index.html'))
+        self.assertIn('src="clicks.js"', wording.page(self.read('ui', 'index.html')))
         js = wording.swap(self.read('ui', 'app.js'), wording.APP_JS, 'app.js')
         for name, table in wording.FRAMES.items():
             out = wording.swap(self.read('ui', name), table, name)
             if name.endswith('.js'):
                 self.assertIn('relayFrames.next(', out)
+            for part in re.findall(r'(?:src|href)="([\w.]+)"', out):
+                self.assertTrue(any(os.path.exists(os.path.join(HERE, *at, part))
+                                    for at in (('ui',), ('lin', 'ui'))), part)
         for name, table in wording.PYTHON.items():
             compile(wording.swap(self.read(name), table, name), name, 'exec')
         js = re.sub(r'/\*.*?\*/', '', js, flags=re.S)

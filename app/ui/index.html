@@ -106,6 +106,7 @@
        code deliberately does not do. -->
   <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1" /> <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /> <path d="M10 12h4" /></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01" /> <path d="M2 8.82a15 15 0 0 1 20 0" /> <path d="M5 12.859a10 10 0 0 1 14 0" /> <path d="M8.5 16.429a5 5 0 0 1 7 0" /></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2" /> <path d="M12 18h.01" /></symbol>
   <symbol id="i-split" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5" /> <path d="M8 3H3v5" /> <path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3" /> <path d="m15 9 6-6" /></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /> <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></symbol>
@@ -639,9 +640,14 @@
           <span class="menu__copy"><span class="menu__name">Routing</span><span class="menu__note">route Windows, proxy or tunnel, split tunnel</span></span>
           <svg class="ico menu__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
         </button>
+        <button class="menu__row" type="button" data-goto="share">
+          <svg class="ico menu__ico menu__ico--teal" aria-hidden="true"><use href="#i-wifi"/></svg>
+          <span class="menu__copy"><span class="menu__name">Share this connection</span><span class="menu__note">phones and laptops on the same Wi-Fi</span></span>
+          <span class="setrow__tag" id="lanTag"></span><svg class="ico menu__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+        </button>
         <button class="menu__row" type="button" data-goto="proxy">
           <svg class="ico menu__ico menu__ico--teal" aria-hidden="true"><use href="#i-socket"/></svg>
-          <span class="menu__copy"><span class="menu__name">Proxy &amp; sharing</span><span class="menu__note">port <span id="setPortTag">8877</span> · share on Wi-Fi</span></span>
+          <span class="menu__copy"><span class="menu__name">Proxy</span><span class="menu__note">port <span id="setPortTag">8877</span> · a proxy of your own</span></span>
           <svg class="ico menu__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
         </button>
         <button class="menu__row" type="button" data-goto="relay">
@@ -1468,69 +1474,72 @@
       <p class="note snote" id="proxyUseSaid"></p>
     </section>
 
-    <p class="setcap">SHARE ON WI-FI</p>
+    </section>
+
+    <!-- The connection, offered to the other devices on the Wi-Fi. What they
+         have to be told is in one card and can be changed there, and under it
+         the same values again, by the names the device itself uses. -->
+    <section class="screen" data-screen="share" hidden>
     <section class="pane scard" id="prefLan" hidden>
       <div class="srow">
-        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-phone"/></svg>
-        <span class="srow__copy"><b id="lanTitle">Share on Wi-Fi</b><small>other devices on this network</small></span>
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-wifi"/></svg>
+        <span class="srow__copy"><b id="lanTitle">Let other devices use it</b><small>phones and laptops on the same Wi-Fi</small></span>
         <button class="toggle" id="lanSwitch" type="button" role="switch"
                 aria-checked="false" aria-label="Share this connection on Wi-Fi"><span></span></button>
       </div>
       <p class="help" data-help-at="lanTitle">Another device on the same network
-        points its proxy setting at this computer and leaves by the same exit.</p>
+        points its proxy setting at this computer and leaves by the same exit.
+        Without the password a device is refused, so a stranger on the same
+        Wi-Fi cannot use your connection.</p>
       <p class="help" id="lanUac" data-help-at="lanTitle">Turning this on shows a
         Windows permission prompt, once, to open the firewall for it. Turning it
         off may ask again.</p>
-      <p class="help" data-help-at="lanTitle">On an iPhone: Settings &rarr;
-        Wi-Fi &rarr; (i) &rarr; Configure Proxy &rarr; Manual, with
-        Authentication on: any username, and the password set here. Android
-        has the same under the network's advanced options. Without the
-        password a device is refused, so a stranger on the same Wi-Fi cannot
-        use your connection.</p>
       <p class="note snote" id="lanSaid" role="status" aria-live="polite"></p>
-      <!-- Asked for the first time sharing is turned on, and again from
-           Change. Printable ASCII, 8 to 128: what a phone's proxy screen can
-           be typed into. -->
-      <form class="lanpw" id="lanPwAsk" hidden autocomplete="off">
-        <label class="lanpw__cap" for="lanPwIn">Password devices will give</label>
-        <div class="lanpw__row">
-          <input class="lanpw__in mono" id="lanPwIn" type="text" spellcheck="false"
-                 minlength="8" maxlength="128" placeholder="8 characters or more">
-          <button class="mini" id="lanPwMake" type="button" title="Suggest a password">Suggest</button>
-        </div>
-        <p class="lanpw__rule" id="lanPwRule">English letters, digits, spaces and punctuation.</p>
-        <div class="sacts">
-          <button class="lanpw__cancel" id="lanPwCancel" type="button">Cancel</button>
-          <button class="btn btn--quiet btn--auto btn--teal" id="lanPwGo" type="submit">Share</button>
-        </div>
-      </form>
-      <div class="lan" id="lanBody" hidden>
-        <div class="srow">
-          <span class="srow__copy"><b>Server</b><small id="lanOthers" hidden></small></span>
-          <span class="mono srow__val" id="lanAddr">&mdash;</span>
-          <button class="mini" id="lanCopyAddr" type="button">Copy</button>
-        </div>
-        <div class="srow">
-          <span class="srow__copy"><b>Port</b></span>
-          <span class="mono srow__val" id="lanPort">&mdash;</span>
-          <button class="mini" id="lanCopyPort" type="button">Copy</button>
-        </div>
-        <div class="srow">
-          <span class="srow__copy"><b>Password</b><small>any username</small></span>
-          <span class="mono srow__val" id="lanPw">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</span>
-          <button class="mini" id="lanPwShow" type="button">Show</button>
-          <button class="mini" id="lanCopyPw" type="button">Copy</button>
-        </div>
-        <div class="sacts">
-          <button class="btn btn--quiet btn--auto" id="lanPwChange" type="button">Change password</button>
-        </div>
-        <p class="note snote" id="lanClients"></p>
-        <p class="note snote" id="lanFw"></p>
-        <div class="sacts">
-          <button class="btn btn--quiet btn--auto" id="lanFix" type="button" hidden>Allow in Windows Firewall</button>
-        </div>
-        <p class="note snote" id="lanLater" hidden>Applies when you reconnect.</p>
+      <p class="note snote" id="lanFw"></p>
+      <div class="sacts">
+        <button class="btn btn--quiet btn--auto" id="lanFix" type="button" hidden>Allow in Windows Firewall</button>
       </div>
+    </section>
+
+    <p class="setcap">ADDRESS, PORT AND PASSWORD</p>
+    <form class="pane scard" id="lanForm" autocomplete="off">
+      <div class="srow">
+        <span class="srow__copy"><b>Address</b><small id="lanOthers"></small></span>
+        <span class="lanip" id="lanAddr">&mdash;</span>
+        <button class="xbtn" id="lanCopyAddr" type="button" aria-label="Copy the address"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg></button>
+      </div>
+      <label class="srow">
+        <span class="srow__copy"><b>Port</b><small>the one this PC uses too</small></span>
+        <input class="field__in mono portin" id="lanPortIn" type="text"
+               inputmode="numeric" maxlength="5" autocomplete="off" spellcheck="false"
+               aria-label="The port other devices use">
+      </label>
+      <div class="srow">
+        <label class="lanpwcap" for="lanPwIn">Password</label>
+        <input class="field__in mono lanpwin" id="lanPwIn" type="password" maxlength="128"
+               autocomplete="off" spellcheck="false" placeholder="8 characters or more">
+        <button class="mini" id="lanPwShow" type="button">Show</button>
+      </div>
+      <p class="note snote" id="lanPwRule"></p>
+      <div class="sacts" id="lanActs">
+        <button class="btn btn--quiet btn--auto btn--teal" id="lanSave" type="submit">Save</button>
+        <button class="btn btn--quiet btn--auto" id="lanPwMake" type="button">Suggest a password</button>
+      </div>
+    </form>
+
+    <p class="setcap">WHAT TO ENTER ON THE OTHER DEVICE</p>
+    <section class="pane scard" id="lanHow">
+      <div class="seg lanfor" id="lanFor" role="group" aria-label="The other device">
+        <i class="seg__slide" aria-hidden="true"></i>
+        <button class="seg__opt" type="button" data-for="iphone" aria-pressed="true">iPhone</button>
+        <button class="seg__opt" type="button" data-for="android" aria-pressed="false">Android</button>
+        <button class="seg__opt" type="button" data-for="windows" aria-pressed="false">Windows</button>
+        <button class="seg__opt" type="button" data-for="mac" aria-pressed="false">Mac</button>
+        <button class="seg__opt" type="button" data-for="telegram" aria-pressed="false">Telegram</button>
+      </div>
+      <p class="lanpath" id="lanPath"></p>
+      <dl class="lanrows" id="lanRows"></dl>
+      <p class="note snote" id="lanThen"></p>
     </section>
     </section>
 
@@ -1600,7 +1609,7 @@
         ever leaves the building. This asks over DoH instead, throws away the
         forged answers and writes the address into the file. A hostname with
         four addresses gives you four files.</p>
-      <!-- Which way the lookups go is chosen in Proxy & sharing, with the
+      <!-- Which way the lookups go is chosen in Proxy, with the
            rest of "which way out"; this line only says what it is now. -->
       <p class="note snote" id="pinVia"></p>
       <div class="srow">

@@ -473,6 +473,43 @@ _RELAY_ON = ("relay.info={hasKey:true,on:true,host:'46.29.34.53',transport:'ss',
              "hasClient:true,carrying:false};relayPaintChip()")
 
 
+# Sharing, with an answer of our own in place of the firewall's and the
+# network's: turning it on for a photograph would ask for administrator rights.
+_SHARED = ("api_=window.pywebview.api;"
+           "shareWas=shareWas||[api_.lanShareState,api_.lanSharePassword];"
+           "api_.lanShareState=async()=>({on:true,port:state.port,"
+           "addrs:['192.168.100.105','192.168.100.104'],adapters:["
+           "{ip:'192.168.100.105',name:'Wi-Fi'},{ip:'192.168.100.104',name:'Ethernet 2'}],"
+           "firewall:'%s',listening:true,clients:%d});"
+           "api_.lanSharePassword=async()=>({ok:true,password:'k7mwt4xq2p'})")
+
+
+def _sharing(way=None, firewall='ok', clients=2, down=False, show=False):
+    def enter(p):
+        p.do("var shareWas=window.shareWas, api_;" + _SHARED % (firewall, clients), 0.2)
+        p.do("state.mode='on'", 0.1)
+        _prefs(p)
+        # Opening the sheet read the real settings; said again over them.
+        p.do("lanPane.take({lanShare:true,lanSharePasswordSet:true})", 0.1)
+        p.click('.menu__row[data-goto="share"]', 0.9)
+        if way:
+            p.click(f'#lanFor [data-for="{way}"]', 0.5)
+        if show:
+            p.click('#lanPwShow', 0.2)
+        if down:
+            p.do("var b_=document.getElementById('prefsBody');"
+                 "b_.scrollTop=b_.scrollHeight", 0.3)
+    return enter
+
+
+def _shut_sharing(p):
+    p.do("var api_=window.pywebview.api;[api_.lanShareState,api_.lanSharePassword]=shareWas;"
+         "state.mode='off'", 0.1)
+    p.do("document.getElementById('lanFor').querySelector('[data-for=iphone]').click()", 0.1)
+    _shut_prefs(p)
+    p.do("refreshPrefs()", 0.4)
+
+
 def _log(p):
     p.click('#logOpen', 0.6)
 
@@ -954,6 +991,13 @@ SCENES = [
     ('main-relay-on', lambda p: p.do(_RELAY_ON, 0.6), lambda p: p.do('relayRefresh()', 0.4)),
     ('picker-relay-on', lambda p: (p.do(_RELAY_ON, 0.4), _picker(p)),
      lambda p: (_shut_picker(p), p.do('relayRefresh()', 0.4))),
+    ('share-on', _sharing(), _shut_sharing),
+    ('share-blocked', _sharing(firewall='missing', clients=0), _shut_sharing),
+    ('share-iphone', _sharing('iphone', down=True, show=True), _shut_sharing),
+    ('share-android', _sharing('android', down=True), _shut_sharing),
+    ('share-windows', _sharing('windows', down=True), _shut_sharing),
+    ('share-mac', _sharing('mac', down=True), _shut_sharing),
+    ('share-telegram', _sharing('telegram', down=True), _shut_sharing),
     ('relay-sheet', lambda p: p.do('relaySheet(true)', 0.8),
      lambda p: p.do("document.getElementById('relayDlg').close()")),
     ('main-proxy-ask', lambda p: p.do("proxyAsk(document.getElementById('act'),"

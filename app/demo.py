@@ -255,6 +255,27 @@ def _install_engine(engine, px):
     E.lan_clients = lan_clients
 
 
+def _install_sharing(engine):
+    """A Wi-Fi of its own and a firewall that says yes: a demo that asked for
+    administrator rights would not be one."""
+    rules = set()
+
+    def change_firewall(action, port, timeout=180, drop=None):
+        time.sleep(0.4)
+        rules.discard(drop)
+        (rules.add if action == 'add' else rules.discard)(int(port))
+        return True, ''
+
+    def probe_network(port, fresh=False):
+        return {'rule': int(port) in rules, 'found': int(port) in rules,
+                'adapters': [
+                    {'ip': '192.168.1.23', 'alias': 'Wi-Fi', 'category': 'Private'},
+                    {'ip': '192.168.1.40', 'alias': 'Ethernet', 'category': 'Private'}]}
+
+    engine.change_firewall = change_firewall
+    engine.probe_network = probe_network
+
+
 # ---------------------------------------------------------- the providers
 
 def _install_providers(surfshark, windscribe):
@@ -512,6 +533,7 @@ def install():
     oneinstance.MUTEX = 'Local\\RelayDemo.SingleInstance'
     oneinstance.EVENT = 'Local\\RelayDemo.ShowWindow'
     _install_engine(engine, px)
+    _install_sharing(engine)
     _install_providers(surfshark, windscribe)
     _install_pin(pin, sweep)
     _install_multi()

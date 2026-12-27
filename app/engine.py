@@ -396,7 +396,7 @@ class Server:
 
 # -- sharing it on the Wi-Fi -------------------------------------------------
 #
-# "Share on Wi-Fi" is two things that have to agree. The worker has to listen
+# Sharing this connection is two things that have to agree. The worker has to listen
 # on more than the loopback (paths.worker_argv, Engine.set_lan_share), and
 # Windows Firewall has to let another device reach that port, which it does
 # not by default: an unknown inbound TCP port is dropped without a word, and
@@ -475,7 +475,7 @@ def firewall_script(action, port):
         '-Action Allow -Protocol TCP -LocalPort ' + str(port) + ' '
         '-RemoteAddress LocalSubnet -Profile Private -Enabled True '
         "-Description 'Relay: lets devices on your own Wi-Fi use this PC as "
-        "their proxy. Removed when Share on Wi-Fi is turned off.' | Out-Null\n")
+        "their proxy. Removed when sharing is turned off.' | Out-Null\n")
 
 
 def firewall_probe_script(port):
@@ -667,13 +667,15 @@ def run_elevated(script, tag, refused, silent='It did not report back.',
     return False, said or silent
 
 
-def change_firewall(action, port, timeout=180):
-    """Add or remove the rule, elevated. (ok, message)."""
+def change_firewall(action, port, timeout=180, drop=None):
+    """Add or remove the rule, elevated. (ok, message). `drop` is a port whose
+    rule goes in the same prompt: the one sharing is moving off."""
     if os.name != 'nt':
         return False, 'Windows Firewall is a Windows thing.'
     try:
         return run_elevated(
-            firewall_script(action, port), f'share-{action}',
+            (firewall_script('remove', drop) if drop else '')
+            + firewall_script(action, port), f'share-{action}',
             refused=('Administrator rights were refused, so '
                      'Windows Firewall was not changed.'),
             silent='Windows Firewall did not report back.', timeout=timeout)
@@ -2580,7 +2582,7 @@ class Engine:
                 # The window never gets here - sharing cannot be turned on
                 # without a password - but the worker would refuse anyway,
                 # and this says why in words rather than in its log.
-                raise RuntimeError('Share on Wi-Fi needs a password of 8 or '
+                raise RuntimeError('Sharing needs a password of 8 or '
                                    'more characters')
             env[px.LAN_PASSWORD_ENV] = self.lan_password
         flags = 0x08 | 0x200 if os.name == 'nt' else 0   # DETACHED, NEW_GROUP
