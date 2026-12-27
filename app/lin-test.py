@@ -390,6 +390,12 @@ class About(unittest.TestCase):
         found = updates.newest(host.with_package([alone, both, 'x']))
         self.assertEqual(found[1], 'desktop-v0.5.0')
         self.assertIsNone(updates.newest(host.with_package({'message': 'limit'})))
+        # One release for every app, and one made for the phone alone.
+        shared = release('v0.7.0', 'relay-android-v0.7.0.apk', 'relay-vpn_0.7.0-1_amd64.deb')
+        phone = release('v0.8.0', 'relay-android-v0.8.0.apk')
+        with mock.patch.object(updates, 'carries', host.has_package):
+            found = updates.newest(host.with_package([phone, shared, both]))
+        self.assertEqual(found[1], 'v0.7.0')
 
     def test_system(self):
         with mock.patch('platform.freedesktop_os_release', create=True,

@@ -34,6 +34,8 @@ LIST = [
 print('reading versions')
 check('a plain number', updates.parse('1.2.3'), (1, 2, 3, 0))
 check('a tag', updates.parse('desktop-v1.10'), (1, 10, 0, 0))
+check('a tag every app shares', updates.parse('v1.10'), (1, 10, 0, 0))
+check('the phone\'s own tag is not ours', updates.parse('android-v1.10'), None)
 check('a copy from source has none', updates.parse('dev'), None)
 check('a CI build number is not a release', updates.parse('0.0.0-dev.12'), None)
 
@@ -80,6 +82,29 @@ check('the zip and its checksum', updates.downloads(REL),
 off = {'assets': [dict(a, browser_download_url='https://evil.example/a') for a in REL['assets']]}
 check('nothing from off GitHub', updates.downloads(off), ('', ''))
 check('no checksum, no download', updates.downloads({'assets': REL['assets'][:1]}), ('', ''))
+
+print('one release for every app')
+HUB = 'https://github.com/120hdd/RelayApp/releases/'
+
+
+def shared(tag, *names):
+    return {'tag_name': tag, 'html_url': HUB + 'tag/' + tag,
+            'assets': [{'name': n, 'browser_download_url': f'{HUB}download/{tag}/{n}'}
+                       for n in names]}
+
+
+ALL = shared('v0.5.0', 'install-server.sh', 'relay-android-v0.5.0.apk',
+             'relay-vpn_0.5.0-1_amd64.deb', 'relay-vpn_0.5.0-1_amd64.deb.sha256',
+             'Relay-windows-x64-v0.5.0.zip', 'Relay-windows-x64-v0.5.0.zip.sha256')
+OLD = shared('desktop-v0.4.3', 'Relay-windows-x64-desktop-v0.4.3.zip',
+             'Relay-windows-x64-desktop-v0.4.3.zip.sha256')
+PHONE = shared('v0.5.1', 'relay-android-v0.5.1.apk')
+got = updates.check('0.4.3', fetch=lambda: [PHONE, ALL, OLD])
+check('its Windows zip is offered', (got['newer'], got['latest'], got['zip'], got['sha']),
+      (True, '0.5.0', HUB + 'download/v0.5.0/Relay-windows-x64-v0.5.0.zip',
+       HUB + 'download/v0.5.0/Relay-windows-x64-v0.5.0.zip.sha256'))
+got = updates.check('0.5.0', fetch=lambda: [PHONE, ALL, OLD])
+check('one with only the phone in it is not', (got['ok'], got['newer']), (True, False))
 
 print('staging')
 import hashlib    # noqa: E402

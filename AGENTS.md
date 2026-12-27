@@ -166,10 +166,23 @@ of an account that already works (`helper.go`).
 - Calling `read_factory_settings` in Blender forgets the graphics card, and it
   goes on without a word on the processor, five times slower.
 
-## Releasing Android
+## Releasing
 
-Pushing an `android-v*` tag builds, signs and publishes the APK in CI
-(`.github/workflows/release.yml`). The tag must match `versionName` in
-`android/app/build.gradle.kts`. A new class that Go calls into needs a
+One tag, `v0.5.0`, is one release with every app in it: the Windows zip, the
+APK and the Ubuntu .deb (`.github/workflows/release.yml`). The tag must match
+`versionName` in `android/app/build.gradle.kts`, `versionCode` goes up by one,
+and `whatsnew.json` needs an entry for each app: 12 lines of 300 letters at
+most, the apps cut the rest.
+
+- Installed apps find an update by the tag and the file names
+  (`app/updates.py`, `app/lin/host.py`, `Updates.kt`). Rename a file and they
+  stop hearing of new versions.
+- Copies from before 0.5.0 know only `desktop-v*` and `android-v*`. The two
+  releases `desktop-v0.5.0` and `android-v0.5.0` are there for them: never
+  delete them.
+- The apps ask for the repository by its number, and older ones follow
+  GitHub's redirect from `ovpn-pin`. Never make a new repository of that name.
+
+A new class that Go calls into needs a
 `-keep class * implements relay.<Interface>` line in
 `android/app/proguard-rules.pro`, or R8 strips it from the release build.

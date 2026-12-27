@@ -396,12 +396,15 @@ def set_location(value):
 PACKAGE = re.compile(r'relay-vpn_[\w.+~-]+_amd64\.deb')
 
 
+def has_package(release):
+    return any(PACKAGE.fullmatch(str(a.get('name') or ''))
+               for a in release.get('assets') or () if isinstance(a, dict))
+
+
 def with_package(releases):
     """The releases that have this package in them. One made for Windows
     alone is nothing to offer here."""
-    return [r for r in releases if isinstance(r, dict) and any(
-        PACKAGE.fullmatch(str(a.get('name') or ''))
-        for a in r.get('assets') or () if isinstance(a, dict))] \
+    return [r for r in releases if isinstance(r, dict) and has_package(r)] \
         if isinstance(releases, list) else []
 
 
@@ -485,6 +488,7 @@ def install():
     pin.Pin._argv = pin_argv
 
     import updates
+    updates.carries = has_package
     newest = updates.newest
     updates.newest = lambda releases: newest(with_package(releases))
     import report

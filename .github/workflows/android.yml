@@ -23,6 +23,8 @@ on:
   # is written on - so a branch that cannot be built is a branch that cannot
   # be reviewed either.
   push:
+    # Not tags: release.yml calls this for one, and would build it twice.
+    branches: ['**']
     paths:
       - 'android/**'
       - 'mobile/**'
@@ -135,7 +137,7 @@ jobs:
       #
       # If the secret is not set the step does nothing and the build falls
       # back to the debug key, which installs fine and cannot be upgraded
-      # over.
+      # over. A release is not made that way: nobody could update to it.
       - name: unpack the signing key
         if: inputs.release
         env:
@@ -143,6 +145,9 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.RELAY_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
+            case "$GITHUB_REF" in refs/tags/*)
+              echo "::error::no signing key, so this cannot be released"; exit 1 ;;
+            esac
             echo "::warning::no signing key configured - this build is signed with the debug key"
             exit 0
           fi

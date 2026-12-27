@@ -655,7 +655,7 @@ UPSTREAM_SAYS = {
 
 
 # Where Settings -> Upstream relay server points for the server's installer:
-# attached to every desktop release by .github/workflows/desktop-release.yml.
+# attached to every release by .github/workflows/release.yml.
 RELAY_INSTALLER_URL = ('https://github.com/120hdd/RelayApp/releases/latest/'
                        'download/install-server.sh')
 

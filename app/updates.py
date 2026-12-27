@@ -42,15 +42,16 @@ def is_ours(url):
 UA = 'Relay-update-check'
 TIMEOUT = 15
 
-# Windows' own release tags (desktop-release.yml). Android's are android-v*,
-# and are not this app's to offer.
-TAG = re.compile(r'^desktop-v(\d+(?:\.\d+){0,3})$')
+# From 0.5.0 one release, v1.2.3, holds every app (release.yml). Before that
+# each app had tags of its own, desktop-v1.2.3 being this one's; android-v*
+# is not this app's to offer.
+TAG = re.compile(r'^(?:desktop-)?v(\d+(?:\.\d+){0,3})$')
 
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def parse(version):
-    """'1.2.3' (or 'desktop-v1.2.3') as (1, 2, 3); None for 'dev' and for
+    """'1.2.3' (or 'v1.2.3', or 'desktop-v1.2.3') as numbers; None for 'dev' and for
     anything that is not a plain release number."""
     text = str(version or '').strip()
     m = TAG.match(text)
@@ -84,6 +85,13 @@ def downloads(release):
     return '', ''
 
 
+def carries(release):
+    """Whether a shared release has this app in it. One may be made for the
+    phone alone, and there is nothing in that to offer here. The Linux
+    package puts its own question in place of this one (lin/host.py)."""
+    return bool(downloads(release)[0])
+
+
 def newest(releases):
     """The newest published desktop release in a GitHub releases list, as
     (version tuple, tag, page URL, the release itself) - or None."""
@@ -93,6 +101,8 @@ def newest(releases):
             continue
         tag = str(r.get('tag_name') or '')
         if not TAG.match(tag):
+            continue
+        if not tag.startswith('desktop-') and not carries(r):
             continue
         version = parse(tag)
         url = str(r.get('html_url') or PAGE)
