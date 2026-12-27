@@ -91,6 +91,8 @@ class TvLinkState {
 
 private const val LINK_SECONDS = 5 * 60
 
+private const val PROTON = "Proton VPN needs a separate sign-in for the TV, once, on the phone."
+
 /** Waits for a phone for as long as this is on the screen, and no longer. */
 @Composable
 fun rememberTvLink(core: RelayCore): TvLinkState {
@@ -158,6 +160,8 @@ fun TvLink(core: RelayCore, onSurfshark: () -> Unit, onBack: (() -> Unit)?) {
             s.again(direct = true)
         else try { ask.launch(LinkDirect.permission) } catch (e: Exception) { s.again(direct = true) }
     }
+    // On no network there is no shared one either: the TV's own, without being asked for it. Once.
+    LaunchedEffect(Unit) { if (LinkAddress.mine() == null) direct() }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { try { first.requestFocus() } catch (e: Exception) { } }
 
@@ -180,9 +184,9 @@ fun TvLink(core: RelayCore, onSurfshark: () -> Unit, onBack: (() -> Unit)?) {
                 s.expired -> "That code was only good for five minutes. Show a new one when the phone is in your hand."
                 s.direct && s.code.isEmpty() -> "Starting a Wi-Fi of its own…"
                 s.direct -> "In Relay on the phone, open Settings, then Link a TV, and scan this. The phone joins the " +
-                    "TV for a moment. No shared Wi-Fi and no internet are needed."
+                    "TV for a moment. No shared Wi-Fi and no internet are needed. $PROTON"
                 else -> "In Relay on the phone, open Settings, then Link a TV, and scan this. It asks what to send. Both " +
-                    "have to be on the same Wi-Fi. No Relay on the phone yet? Its camera opens a page that gets it."
+                    "have to be on the same Wi-Fi. No Relay on the phone yet? Its camera opens a page that gets it. $PROTON"
             }, style = TvType.body.copy(color = if (s.said?.ok == false) Tone.fail else Tone.textMuted))
             s.wifi?.let {
                 Spacer(Modifier.height(12.dp))

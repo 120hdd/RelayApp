@@ -54,7 +54,7 @@ class BootReceiver : BroadcastReceiver() {
             // Android's question can only be answered in a window, and there is
             // nobody to choose a server.
             if (VpnService.prepare(ctx) != null || !core.ready().ok) return
-            if (Device.tv && !core.picked.value.startsWith("file:")) return
+            if (Device.tv && !com.erelay.relay.ui.isChosen(core.picked.value)) return
             try {
                 ContextCompat.startForegroundService(ctx,
                     Intent(ctx, RelayVpnService::class.java).setAction(RelayVpnService.ACTION_BOOT))

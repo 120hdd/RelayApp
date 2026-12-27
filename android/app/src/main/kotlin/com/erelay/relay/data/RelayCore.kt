@@ -169,9 +169,10 @@ class RelayCore(private val app: Application) {
 
     // Germany with nothing chosen. "auto" (fastest available) is no longer
     // offered in the list, so a phone still set to it moves to the default,
-    // as the desktop does, rather than keeping a choice it cannot show.
-    private val _picked = MutableStateFlow(
-        (prefs.getString("picked", DEFAULT_PICK) ?: DEFAULT_PICK).let { if (it == "auto" || it.isBlank()) DEFAULT_PICK else it })
+    // as the desktop does, rather than keeping a choice it cannot show. A TV
+    // has no default: it goes where somebody chose, and says so until then.
+    private val _picked = MutableStateFlow(prefs.getString("picked", null).orEmpty()
+        .ifBlank { "auto" }.let { if (it == "auto" && !com.erelay.relay.Device.tv) DEFAULT_PICK else it })
     val picked: StateFlow<String> = _picked.asStateFlow()
     private val _favourites = MutableStateFlow(favouriteSet().toSet())
     val favourites: StateFlow<Set<String>> = _favourites.asStateFlow()
@@ -1410,7 +1411,10 @@ class RelayCore(private val app: Application) {
     }
 
     fun remember(code: String) {
-        prefs.edit().putString("picked", code).remove("pickedAt").apply()
+        prefs.edit().putString("picked", code).remove("pickedAt").apply {
+            // The whole country now, so its star is no longer for one server in it.
+            if (code.length == 2) remove("usedIn:$code")
+        }.apply()
         _picked.value = code
         // Whose server it is, before its file can go.
         scope.launch(io) { followPick() }
@@ -1451,18 +1455,28 @@ class RelayCore(private val app: Application) {
         nextPick(exitsNow(country), provider, host, city)?.let { remember("file:${it.file}") }
     }
 
-    /** The chosen server, for the television's screens; null when it is not in the list any more. */
-    suspend fun chosen(code: String): Exit? = withContext(io) {
-        if (!code.startsWith("file:")) null
-        else exitsNow(com.erelay.relay.ui.countryOfPick(code).lowercase()).firstOrNull { it.file == code.removePrefix("file:") }
+    /**
+     * The chosen server, for the television's screens; null when it is not in
+     * the list any more. Of a country or a city it is the one that is
+     * connected to ([up]), by its file: servers share addresses.
+     */
+    suspend fun chosen(code: String, up: Boolean = false): Exit? = withContext(io) {
+        val file = if (code.startsWith("file:")) code.removePrefix("file:")
+            else if (up) RelayVpnService.exitFile.substringAfterLast('/') else return@withContext null
+        exitsNow(com.erelay.relay.ui.countryOfPick(code).lowercase()).firstOrNull { it.file == file }
+    }
+
+    /** The town a chosen city is, "" for a country; null when it has no server left. */
+    suspend fun placeOf(code: String): String? = withContext(io) {
+        exitsNow(code).firstOrNull()?.let { if ('/' in code) it.cityName else "" }
     }
 
     /** The starred countries there is a server to go to in, for the quick panel. */
     suspend fun stars(): List<Star> = withContext(io) {
         val mine = PROVIDERS.filter { usable(it) != null }
         _favourites.value.filter { it.length == 2 }.sorted().mapNotNull { c ->
-            starPick(exitsNow(c).filter { it.provider in mine },
-                prefs.getString("usedIn:$c", null)?.split("\n"))?.let { Star(c, it.file) }
+            val there = exitsNow(c).filter { it.provider in mine }.ifEmpty { return@mapNotNull null }
+            Star(c, starPick(there, prefs.getString("usedIn:$c", null)?.split("\n"))?.let { "file:${it.file}" } ?: c)
         }
     }
 

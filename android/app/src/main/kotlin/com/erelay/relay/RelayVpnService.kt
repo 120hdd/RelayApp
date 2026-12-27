@@ -1402,8 +1402,8 @@ class RelayVpnService : VpnService() {
                 return
             }
             bootAsks = true
-            // A TV goes to a server somebody chose, and to no other.
-            val chosen = !Device.tv || core.picked.value.startsWith("file:")
+            // A TV goes where somebody chose, and nowhere else.
+            val chosen = !Device.tv || com.erelay.relay.ui.isChosen(core.picked.value)
             if (!chosen || !core.connect(core.picked.value).ok) {
                 bootAsks = false
                 stopTunnel()

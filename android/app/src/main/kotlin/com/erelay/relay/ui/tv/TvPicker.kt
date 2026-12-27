@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,6 +42,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +81,8 @@ class TvPickerModel(
     /** Both answer with why a test did not start, or "". */
     val onTest: (String) -> String, val onTestAll: () -> String,
     val onStop: () -> Unit,
-    val onChoose: (Exit) -> Unit,
+    /** A country, a city in it, or one server. */
+    val onChoose: (String) -> Unit,
 )
 
 private enum class Tab(val label: String) { SPEED("By speed"), NAME("A to Z"), STARRED("Starred") }
@@ -84,10 +92,26 @@ internal fun byAnswer(exits: List<Exit>): List<Exit> = exits.sortedWith(compareB
     { when (it.ok) { true -> 0; null -> 1; false -> 2 } }, { it.ms ?: Int.MAX_VALUE },
     { it.cityName.ifEmpty { it.city } }, { it.host.ifEmpty { it.file } }))
 
+/** A city of a country and its servers, in [byAnswer]'s order. [code]: what choosing it says. */
+internal class Town(val code: String, val name: String, val servers: List<Exit>)
+
+/** The cities, the one with the quickest server first. [servers] in [byAnswer]'s order. */
+internal fun townsOf(country: Country, servers: List<Exit>): List<Town> =
+    servers.groupBy { it.cityName.ifEmpty { it.city } }.map { (name, all) ->
+        Town(country.cities.firstOrNull { it.name == name }?.code
+            ?: "${country.code}/${name.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }}", name, all)
+    }
+
+/** What a search was for: a city, where no name of the country's is meant. */
+internal fun cityMeant(c: Country, q: String) = if (q.length < 2 || (listOf(c.name) + c.alias)
+        .any { it.lowercase().contains(q) }) null
+    else c.cities.firstOrNull { it.name.lowercase().startsWith(q) }
+
 /**
- * Countries on the left; the one the remote is on, with every server in it,
- * on the right. A server is chosen by hand, off its own time: test the whole
- * list or one country, and press OK on the one to use.
+ * Countries on the left; the one the remote is on, with its cities, on the
+ * right; and in a city its servers. OK connects, on any of the three: to that
+ * server, or to whichever answers first in that city or country. Right goes
+ * a step in and Left a step back, which connects to nothing.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -110,7 +134,7 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
     val byCode = remember(m.countries) { m.countries.associateBy { it.code } }
     val list = order.mapNotNull { byCode[it] }
 
-    val start = remember { countryOfPick(m.picked).lowercase().takeIf { m.picked.startsWith("file:") && it in order }
+    val start = remember { countryOfPick(m.picked).lowercase().takeIf { it in order }
         ?: order.firstOrNull().orEmpty() }
     var shown by remember { mutableStateOf(start) }
     if (shown !in byCode || (shown !in order && list.isNotEmpty())) shown = order.firstOrNull().orEmpty()
@@ -123,13 +147,26 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
         exits = shown to byAnswer(m.exitsIn(shown))
     }
     val servers = exits?.takeIf { it.first == shown }?.second
-    // The server the remote is on.
-    var on by remember { mutableStateOf<Exit?>(null) }
-    LaunchedEffect(shown) { on = null }
+    val towns = remember(country, servers) { if (country == null || servers == null) emptyList() else townsOf(country, servers) }
+    // The city gone into, and the one last come out of. A country with one has only its servers.
+    var inTown by remember(shown) { mutableStateOf<String?>(null) }
+    var left by remember(shown) { mutableStateOf<String?>(null) }
+    val town = towns.firstOrNull { it.code == inTown }
+    val asTowns = towns.size > 1 && town == null
+    val rows = town?.servers ?: servers.orEmpty()
+    // The server the remote is on, the city, or neither: it is among the countries.
+    var on by remember(shown) { mutableStateOf<Exit?>(null) }
+    var onTown by remember(shown) { mutableStateOf<Town?>(null) }
 
     val leftAt = rememberLazyListState(order.indexOf(start).coerceAtLeast(0).let { (it - 2).coerceAtLeast(0) })
     val here = remember { FocusRequester() }
     val rightIn = remember { FocusRequester() }
+    val listIn = remember { FocusRequester() }
+    fun goIn() { try { listIn.requestFocus() } catch (e: Exception) { try { rightIn.requestFocus() } catch (e: Exception) { } } }
+    val out = { left = inTown; inTown = null }
+    BackHandler(enabled = inTown != null, onBack = out)
+    // In or out of a city: the row the remote was on went with the list it was in.
+    LaunchedEffect(inTown) { if (inTown != null || left != null) { delay(40); goIn() } }
     val field = remember { FocusRequester() }
     LaunchedEffect(list.isNotEmpty()) {
         if (list.isNotEmpty()) { delay(60); try { here.requestFocus() } catch (e: Exception) { } }
@@ -140,7 +177,7 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Tone.bg)) {
         val land by rememberLand(shown.take(2))
         TownsLand(land?.takeIf { it.of == shown.take(2) }?.art, remember(servers) { servers.orEmpty().map { it.cityName }.distinct() },
-            on?.cityName.orEmpty(), Modifier.fillMaxSize()) { sideFrame(it, 420f, 300f, right = 960f, top = -14f, over = 22f) }
+            on?.cityName ?: onTown?.name ?: town?.name.orEmpty(), Modifier.fillMaxSize()) { sideFrame(it, 420f, 300f, right = 960f, top = -14f, over = 22f) }
         // Down to nothing where the list runs, and at the left where the countries are.
         Box(Modifier.fillMaxSize().veil(solid = 0.42f, half = 0.54f, clear = 0.76f, foot = 1f).drawBehind {
             drawRect(Brush.verticalGradient(0.26f to Color.Transparent, 0.48f to Tone.bg.copy(alpha = 0.9f)))
@@ -173,11 +210,11 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
                     if (list.isEmpty()) item { Text(if (starred) "No starred countries yet. Star one from its page."
                         else "Nothing matches.", style = TvType.note, modifier = Modifier.padding(14.dp)) }
                     items(list, key = { it.code }) { c ->
-                        TvRow(c.name, Modifier.then(if (c.code == shown) Modifier.focusRequester(here) else Modifier)
-                            .onFocusChanged { if (it.isFocused) { shown = c.code; said = "" } },
-                            lit = c.code == shown, end = { CountryEnd(c, m) }) {
-                            try { rightIn.requestFocus() } catch (e: Exception) { }
-                        }
+                        val city = cityMeant(c, q)
+                        TvRow(if (city == null) c.name else "${city.name}, ${c.name}", Modifier.then(if (c.code == shown) Modifier.focusRequester(here) else Modifier)
+                            .onFocusChanged { if (it.isFocused) { shown = c.code; said = ""; on = null; onTown = null } }
+                            .onArrow(Key.DirectionRight) { goIn() },
+                            lit = c.code == shown, end = { CountryEnd(c, m) }) { m.onChoose(city?.code ?: c.code) }
                     }
                 }
             }
@@ -186,15 +223,17 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
                 BasicText(country?.name.orEmpty(), maxLines = 1, softWrap = false,
                     style = TvType.display(46), modifier = Modifier.widthIn(max = 370.dp),
                     autoSize = FitText(46.sp, floor = 22.dp))
-                Text(country?.let { c -> listOfNotNull("${c.count} server${if (c.count == 1) "" else "s"}",
+                Text(if (town != null) "${town.name}, ${town.servers.size} server${if (town.servers.size == 1) "" else "s"}"
+                    else country?.let { c -> listOfNotNull("${c.count} server${if (c.count == 1) "" else "s"}",
                     c.cities.size.takeIf { it > 1 }?.let { "in $it cities" }).joinToString(" ") }.orEmpty(),
                     style = TvType.note)
-                val testing = m.reach.running && m.reach.code == shown
+                val place = town?.code ?: shown
+                val testing = m.reach.running && m.reach.code == place
                 // Close together, so that most of the land stays clear of them.
                 Row(Modifier.padding(top = 8.dp).focusRestorer(rightIn).focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // What is running can always be stopped from the button that started it.
                     TvButton(if (testing) "Stop · ${m.reach.done}/${m.reach.total}" else "Test these",
-                        { said = if (testing) { m.onStop(); "" } else m.onTest(shown) },
+                        { said = if (testing) { m.onStop(); "" } else m.onTest(place) },
                         Modifier.width(128.dp).focusRequester(rightIn), height = 46.dp, enabled = country != null && !quick,
                         progress = if (testing && m.reach.total > 0) m.reach.done.toFloat() / m.reach.total else null)
                     TvButton(if (quick) "Stop · ${(m.reach.progress * 100).toInt()}%" else "Test all",
@@ -208,23 +247,41 @@ fun TvPicker(m: TvPickerModel, onClose: () -> Unit) {
                     said.isNotEmpty() -> said
                     m.reach.running -> stageNote(m.reach)
                     on?.ok == false -> failReason(on!!.why)
-                    m.reach.said.isNotEmpty() && (m.reach.code == shown || m.reach.code == QUICK) -> m.reach.said
-                    servers != null && servers.all { it.ok == null } -> "Not tested yet. A test shows how fast each one answers you."
-                    else -> "Press OK on a server to use it."
+                    m.reach.said.isNotEmpty() && (m.reach.code == place || m.reach.code == QUICK) -> m.reach.said
+                    on != null -> "OK connects to this server."
+                    onTown != null -> "OK connects to ${onTown!!.name}. Right shows its servers."
+                    country == null -> ""
+                    towns.size > 1 -> "OK connects to ${country.name}. Right shows its cities."
+                    else -> "OK connects to ${country.name}. Right shows its servers."
                 }, style = TvType.note, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 9.dp).widthIn(max = 310.dp))
-                LazyColumn(Modifier.weight(1f).focusRestorer().focusGroup(),
+                // A list of its own for each country and city, from its top; back out of one, at that city.
+                val from = if (asTowns) towns.indexOfFirst { it.code == left }.coerceAtLeast(0) else 0
+                key(shown, inTown) { LazyColumn(Modifier.weight(1f).focusRestorer().focusGroup(),
+                    state = rememberLazyListState((from - 2).coerceAtLeast(0)),
                     contentPadding = PaddingValues(top = 12.dp, bottom = TV_TOP),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items(servers.orEmpty(), key = { it.file }) { e ->
-                        ServerRow(e, m.picked == "file:${e.file}", Modifier.onFocusChanged { if (it.isFocused) on = e }) {
-                            m.onChoose(e)
+                    if (asTowns) itemsIndexed(towns, key = { _, t -> t.code }) { i, t ->
+                        TownRow(t, m.picked == t.code, Modifier.then(if (i == from) Modifier.focusRequester(listIn) else Modifier)
+                            .onFocusChanged { if (it.isFocused) { onTown = t; on = null } }
+                            .onArrow(Key.DirectionRight) { inTown = t.code }) { m.onChoose(t.code) }
+                    } else itemsIndexed(rows, key = { _, e -> e.file }) { i, e ->
+                        ServerRow(e, m.picked == "file:${e.file}", Modifier
+                            .then(if (i == 0) Modifier.focusRequester(listIn) else Modifier)
+                            .onFocusChanged { if (it.isFocused) { on = e; onTown = null } }
+                            .then(if (town != null) Modifier.onArrow(Key.DirectionLeft, out) else Modifier)) {
+                            m.onChoose("file:${e.file}")
                         }
                     }
-                }
+                } }
             }
         }
     }
+}
+
+/** An arrow that does something of its own here. */
+private fun Modifier.onArrow(key: Key, go: () -> Unit) = onKeyEvent {
+    if (it.key != key) false else { if (it.type == KeyEventType.KeyDown) go(); true }
 }
 
 @Composable
@@ -244,20 +301,36 @@ private fun CountryEnd(c: Country, m: TvPickerModel) {
 }
 
 @Composable
+private fun TownRow(t: Town, picked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val best = t.servers.first()
+    TvRow(t.name, modifier, lit = picked, end = {
+        if (picked) Chosen()
+        Text("${t.servers.size} server${if (t.servers.size == 1) "" else "s"}", style = TvType.note.copy(color = Tone.textOff), maxLines = 1)
+        Time(best)
+    }, onClick = onClick)
+}
+
+@Composable
+private fun Chosen() = Text("chosen", style = TvType.note.copy(color = Tone.mint, fontWeight = FontWeight.W600),
+    modifier = Modifier.padding(end = 14.dp))
+
+@Composable
+private fun Time(e: Exit) = Text(when {
+    e.ok == true && e.ms != null -> "${e.ms} ms"
+    e.ok == true -> "alive"
+    e.ok == false -> "no answer"
+    else -> ""
+}, style = TvType.mono.copy(fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+    color = if (e.ok == false) Tone.fail else e.ms?.let(::pingTone) ?: Tone.ok), maxLines = 1,
+    modifier = Modifier.width(94.dp))
+
+@Composable
 private fun ServerRow(e: Exit, picked: Boolean, modifier: Modifier, onClick: () -> Unit) {
     TvRow(listOfNotNull(e.cityName.ifEmpty { e.host.ifEmpty { e.file } }, e.nick.ifEmpty { null },
         serverNumber(e.host.ifEmpty { e.file })).joinToString("  "), modifier,
         icon = brandMark(e.provider), iconTint = brandColor(e.provider), lit = picked, end = {
-            if (picked) Text("chosen", style = TvType.note.copy(color = Tone.mint, fontWeight = FontWeight.W600),
-                modifier = Modifier.padding(end = 14.dp))
+            if (picked) Chosen()
             Text(e.ip, style = TvType.mono.copy(fontSize = 14.sp, color = Tone.textOff), maxLines = 1)
-            Text(when {
-                e.ok == true && e.ms != null -> "${e.ms} ms"
-                e.ok == true -> "alive"
-                e.ok == false -> "no answer"
-                else -> ""
-            }, style = TvType.mono.copy(fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                color = if (e.ok == false) Tone.fail else e.ms?.let(::pingTone) ?: Tone.ok), maxLines = 1,
-                modifier = Modifier.width(94.dp))
+            Time(e)
         }, onClick = onClick)
 }

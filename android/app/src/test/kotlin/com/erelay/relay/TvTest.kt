@@ -1,12 +1,17 @@
 package com.erelay.relay
 
+import com.erelay.relay.data.City
+import com.erelay.relay.data.Country
 import com.erelay.relay.data.Exit
 import com.erelay.relay.data.Mode
 import com.erelay.relay.data.mayConnectOnOpen
 import com.erelay.relay.data.nextPick
 import com.erelay.relay.data.starPick
+import com.erelay.relay.ui.isChosen
 import com.erelay.relay.ui.refusalSaid
 import com.erelay.relay.ui.tv.byAnswer
+import com.erelay.relay.ui.tv.cityMeant
+import com.erelay.relay.ui.tv.townsOf
 import com.erelay.relay.ui.tv.perCityStep
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -27,7 +32,7 @@ class TvTest {
         exit("b", true, 31), exit("d", null, null, "Amsterdam"))).map { it.file })
 
     /** A server whose address changed is the same server; one that is gone gives way to its neighbours. */
-    @Test fun aStarGoesWhereItWasLastUsedOrTested() {
+    @Test fun aStarGoesWhereItWasLastUsed() {
         fun exit(file: String, host: String, ok: Boolean?, ms: Int?) =
             Exit(file, "nl/ams", "Amsterdam", "", "surfshark", host, "", ok, ms, "")
         val all = listOf(exit("a", "h1", null, null), exit("b", "h2", true, 90), exit("c", "h3", true, 40),
@@ -35,10 +40,35 @@ class TvTest {
         assertEquals("a", starPick(all, listOf("surfshark", "h1", "nl/ams"))?.file)
         // Its address moved out of the list: another of the same provider's.
         assertEquals("c", starPick(all, listOf("surfshark", "gone", "nl/ams"))?.file)
-        assertEquals("c", starPick(all, null)?.file)
-        // Nothing used or tested there: nothing to go to.
-        assertNull(starPick(all.take(1), null))
-        assertEquals("c", starPick(all, listOf("nordvpn", "h9", "nl/ams"))?.file)
+        // None chosen by hand there, or none of that provider's left: the country itself.
+        assertNull(starPick(all, null))
+        assertNull(starPick(all, listOf("nordvpn", "h9", "nl/ams")))
+    }
+
+    private fun country(vararg cities: Pair<String, String>) = Country("de", "Germany", listOf("Deutschland"), cities.map { (code, name) ->
+        City(code, "de", name, "", 1, 0, 0, null, null, null, null, emptyMap()) },
+        cities.size, emptyMap(), 0, 0, null, emptyMap(), emptyMap(), emptyMap())
+
+    /** The city with the quickest server first, and each city's servers in the same order. */
+    @Test fun citiesComeByTheirQuickestServer() {
+        val towns = townsOf(country("de/frankfurt" to "Frankfurt"), byAnswer(listOf(exit("a", true, 90, "Frankfurt"),
+            exit("b", true, 20, "Bad Homburg"), exit("c", true, 30, "Frankfurt"), exit("d", false, null, "Berlin"))))
+        assertEquals(listOf("de/badhomburg", "de/frankfurt", "de/berlin"), towns.map { it.code })
+        assertEquals(listOf("c", "a"), towns[1].servers.map { it.file })
+    }
+
+    /** Frankfurt searched for and OK pressed is Frankfurt, not all of Germany. */
+    @Test fun aSearchedCityIsWhatIsConnectedTo() {
+        val c = country("de/frankfurt" to "Frankfurt", "de/berlin" to "Berlin")
+        assertEquals("de/frankfurt", cityMeant(c, "frank")?.code)
+        assertNull(cityMeant(c, "ger"))
+        assertNull(cityMeant(c, "deu"))
+        assertNull(cityMeant(c, ""))
+    }
+
+    @Test fun aTvConnectsToWhatWasChosen() {
+        assertTrue(listOf("de", "de/frankfurt", "file:de-fra.x.ovpn").all(::isChosen))
+        assertFalse(isChosen("auto") || isChosen(""))
     }
 
     @Test fun theChoiceGoesWithTheServer() {

@@ -78,7 +78,7 @@ fun TvQuick(core: RelayCore, began: Boolean, onConnect: (String) -> Unit, onWind
     val picked by core.picked.collectAsStateWithLifecycle()
     val favourites by core.favourites.collectAsStateWithLifecycle()
     val stars by produceState(emptyList<Star>(), favourites, picked) { value = core.stars() }
-    val server by produceState<TvServer?>(null, picked) { value = TvServer.of(core.chosen(picked)) }
+    val server by rememberServer(core, picked, conn)
     val land by rememberLand(countryOfPick(picked).lowercase())
     val city = server?.city.orEmpty()
     val mode = conn.mode
@@ -172,8 +172,8 @@ fun TvQuick(core: RelayCore, began: Boolean, onConnect: (String) -> Unit, onWind
                 .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
                 for (s in stars) TvWord(countryName(s.country), {
                     if (s.country != code || (mode != Mode.ON && mode != Mode.BUSY)) {
-                        core.remember("file:${s.file}")
-                        start("file:${s.file}")
+                        core.remember(s.pick)
+                        start(s.pick)
                     }
                 }, Modifier.semantics { contentDescription = "Connect to ${countryName(s.country)}" },
                     if (s.country == code) Tone.text else Tone.textMuted)

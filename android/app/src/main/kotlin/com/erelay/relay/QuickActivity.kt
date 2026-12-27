@@ -1,5 +1,6 @@
 package com.erelay.relay
 
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -7,10 +8,12 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.erelay.relay.data.Mode
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.ui.countryOfPick
+import com.erelay.relay.ui.isChosen
 import com.erelay.relay.ui.theme.Palette
 import com.erelay.relay.ui.theme.RelayTheme
 import com.erelay.relay.ui.theme.Tone
@@ -21,29 +24,50 @@ import kotlinx.coroutines.launch
  * Quick connect on a television, from [HomeRow]'s cards or an icon of its
  * own: a small panel over whatever is up, connecting as it opens. With a
  * connection up already it only shows it, or goes to the country its card
- * was for; it can never be what ended one. Whatever it cannot do by itself -
- * an account, a server, Android's question - is the window's.
+ * was for; it can never be what ended one. What it cannot do by itself - an
+ * account, a server - is the window's.
  */
 class QuickActivity : ComponentActivity() {
+
+    /** Where to, once Android's question is answered; kept through this being rebuilt under it. */
+    private var asking = ""
+
+    private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val core = (application as RelayApp).core
+        val to = asking
+        asking = ""
+        if (r.resultCode != RESULT_OK) core.consentRefused()
+        else if (!core.connect(to).ok) return@registerForActivityResult openWindow()
+        if (!shown) show(core, r.resultCode == RESULT_OK)
+    }
+    private var shown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val core = (application as RelayApp).core
         if (!Device.tv) return openWindow()
+        asking = savedInstanceState?.getString("asking").orEmpty()
+        if (asking.isNotEmpty()) return
         val up = core.conn.value.mode.let { it == Mode.ON || it == Mode.BUSY }
         val to = intent.getStringExtra(EXTRA_COUNTRY).orEmpty()
-        if (to.isEmpty() || savedInstanceState != null) return show(core, savedInstanceState == null && !up)
+        if (to.isEmpty() || savedInstanceState != null) return begin(core, savedInstanceState == null && !up)
         lifecycleScope.launch {
             // Starred ones only: any app on the television can start this.
             val star = core.stars().firstOrNull { it.country == to } ?: return@launch openWindow()
             val there = up && countryOfPick(core.picked.value).lowercase() == to
-            if (!there) core.remember("file:${star.file}")
-            show(core, !there)
+            if (!there) core.remember(star.pick)
+            begin(core, !there)
         }
     }
 
+    private fun begin(core: RelayCore, connect: Boolean) = when {
+        !connect -> show(core, false)
+        connect(core, core.picked.value) -> if (asking.isEmpty()) show(core, true) else Unit
+        else -> openWindow()
+    }
+
     private fun show(core: RelayCore, began: Boolean) {
-        if (began && !connect(core, core.picked.value)) return openWindow()
+        shown = true
         Tone.palette = Palette.of(core.feel.value.theme)
         Tone.signal = core.feel.value.orbColors != "desktop"
         setContent {
@@ -57,12 +81,31 @@ class QuickActivity : ComponentActivity() {
     /** Left for something else, it is over: the icon starts a new one. */
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) finish()
+        if (!isChangingConfigurations && asking.isEmpty()) finish()
     }
 
-    /** Whether it could be started at all. To a chosen server only, as everywhere on a TV. */
-    private fun connect(core: RelayCore, code: String): Boolean =
-        code.startsWith("file:") && core.ready().ok && core.consent() == null && core.connect(code).ok
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("asking", asking)
+    }
+
+    /**
+     * Whether it could be started at all, or Android is asked first: that is
+     * its own window, over this one, and no reason to open Relay's. To what
+     * somebody chose only, as everywhere on a TV.
+     */
+    private fun connect(core: RelayCore, code: String): Boolean {
+        if (!isChosen(code) || !core.ready().ok) return false
+        val ask = core.consent() ?: return core.connect(code).ok
+        return try {
+            asking = code
+            consent.launch(ask)
+            true
+        } catch (e: ActivityNotFoundException) {
+            asking = ""
+            false
+        }
+    }
 
     private fun openWindow() {
         startActivity(Intent(this, if (Device.tv) TvActivity::class.java else MainActivity::class.java)

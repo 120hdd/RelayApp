@@ -34,6 +34,7 @@ android {
         // The same id as the Flutter build, so this installs over it and
         // keeps its accounts, configs and VPN consent.
         applicationId = "com.erelay.relay"
+        manifestPlaceholders["appName"] = "Relay"
         // 24: VpnService.Builder.setMetered wants it.
         minSdk = 24
         targetSdk = 36
@@ -64,6 +65,9 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // An app of its own beside the real one, with none of its accounts:
+            // two icons that both said Relay could not be told apart.
+            manifestPlaceholders["appName"] = "Relay test"
         }
         release {
             // R8 matters to how this feels, not only to its size: Compose in a
@@ -81,6 +85,7 @@ android {
         create("fast") {
             initWith(getByName("release"))
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["appName"] = "Relay test"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }

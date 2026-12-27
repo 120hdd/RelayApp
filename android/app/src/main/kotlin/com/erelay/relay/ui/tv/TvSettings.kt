@@ -256,7 +256,7 @@ private fun TvPageItself(core: RelayCore) {
     val open by core.connectOnOpen.collectAsStateWithLifecycle()
     TvSwitch("Connect when Relay opens", "to your chosen server, without pressing Connect", open) {
         core.setConnectOnOpen(it)
-        said = if (it && !core.picked.value.startsWith("file:"))
+        said = if (it && !com.erelay.relay.ui.isChosen(core.picked.value))
             "Choose a server first, or there is nothing to connect to." else ""
     }
     var boot by remember { mutableStateOf(com.erelay.relay.BootReceiver.on(ctx)) }
@@ -265,7 +265,7 @@ private fun TvPageItself(core: RelayCore) {
         boot = it
         said = when {
             !it -> ""
-            !core.picked.value.startsWith("file:") -> "Choose a server first, or there is nothing to connect to."
+            !com.erelay.relay.ui.isChosen(core.picked.value) -> "Choose a server first, or there is nothing to connect to."
             android.net.VpnService.prepare(ctx) != null -> "Connect once by hand first, so that Android can ask its question."
             else -> "This is for a full restart. Standby is the switch below."
         }

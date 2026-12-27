@@ -42,6 +42,7 @@ import com.erelay.relay.data.Way
 import com.erelay.relay.ui.HomeState
 import com.erelay.relay.ui.LocalFeel
 import com.erelay.relay.ui.hintOf
+import com.erelay.relay.ui.isChosen
 import com.erelay.relay.ui.providerName
 import com.erelay.relay.ui.rememberConnector
 import com.erelay.relay.ui.theme.Tone
@@ -101,9 +102,9 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
     }
     LaunchedEffect(conn.mode, conn.since) { if (conn.mode != Mode.OFF) connector.said = null }
     LaunchedEffect(way, tunnel.ready) { if (way != Way.PROVIDER && !tunnel.ready) core.setWay(Way.PROVIDER) }
-    // Opened with "Connect when Relay opens" on. A TV connects to a chosen server only.
+    // Opened with "Connect when Relay opens" on. A TV connects to what was chosen only.
     LaunchedEffect(loaded) {
-        if (loaded && core.takeOpened() && core.picked.value.startsWith("file:")) connector.connect(core.picked.value)
+        if (loaded && core.takeOpened() && isChosen(core.picked.value)) connector.connect(core.picked.value)
     }
     LaunchedEffect(Unit) { core.refreshList() }
     LaunchedEffect(Unit) { core.events.collect { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
@@ -116,16 +117,13 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
         if (loaded && hasAccount && serverCount == 0 && !setup.running && setup.step != "failed") core.prepareServers()
     }
 
-    // A server chosen or tested can be the first there is to go to in a starred country.
-    LaunchedEffect(favourites, usable, picked, reach.running) {
+    LaunchedEffect(favourites, usable, picked) {
         delay(600)
-        if (usable) core.stars().let { withContext(Dispatchers.IO) { HomeRow.sync(context, it.map { s -> s.country }) } }
+        if (usable) core.stars().let { withContext(Dispatchers.IO) { HomeRow.sync(context, it.map { s -> s.country }, isChosen(picked)) } }
     }
 
     // The chosen server itself, for its town and whose it is.
-    val server by androidx.compose.runtime.produceState<TvServer?>(null, picked, countries) {
-        value = if (picked.startsWith("file:")) TvServer.of(core.chosen(picked)) else null
-    }
+    val server by rememberServer(core, picked, conn, countries)
     val names = remember(countries) { countries.associate { it.code to it.name } }
     val (hint, bad) = connector.said ?: hintOf(conn, way, seen, seenFailed, loaded, serverCount, countries.size,
         hasAccount, picked, names, null)
@@ -151,11 +149,11 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
                     onTest = { code -> core.testReach(code).let { if (it.ok) "" else it.text } },
                     onTestAll = { core.quickTest().let { if (it.ok) "" else it.text } },
                     onStop = { core.cancelReach() },
-                    onChoose = { e ->
-                        core.remember("file:${e.file}")
+                    onChoose = { code ->
+                        core.remember(code)
                         spot = HomeSpot.GO
                         at = At.HOME
-                        connector.connect("file:${e.file}")
+                        connector.connect(code)
                     })) { at = At.HOME }
                 else -> TvHome(HomeState(conn = conn, realIp = realIp, realIpAsked = realIpAsked, seen = seen,
                     seenFailed = seenFailed, traffic = traffic, way = way, tunnelReady = tunnel.ready, picked = picked,

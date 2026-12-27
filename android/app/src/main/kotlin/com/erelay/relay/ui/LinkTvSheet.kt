@@ -81,7 +81,11 @@ fun LinkTvSheet(
             Btn("Done", onClose, Modifier.fillMaxWidth().height(52.dp), strong = true)
             return@Sheet
         }
-        Text("Relay on the TV will sign in with what you send, the way this phone does. It goes " +
+        // Send stood here grey, with nothing to say what it was waiting for.
+        val none = usable.isEmpty() && proton == null
+        Text(if (none) "Relay on this phone is not signed in to anything yet, so there is nothing to send. Sign in " +
+            "to an account first. The TV's code lasts five minutes: if it runs out meanwhile, scan the new one."
+            else "Relay on the TV will sign in with what you send, the way this phone does. It goes " +
             "straight to the TV, encrypted for the code on its screen.", style = Type.body)
         SetCap("Accounts")
         SetGroup {
@@ -95,14 +99,16 @@ fun LinkTvSheet(
             val given = proton
             if (given != null) SRow("Proton VPN", given.name, brandMark("proton"), iconTint = brandColor("proton"),
                 end = { Toggle(withProton, { withProton = it }, !busy) })
-            else SRow("Proton VPN", "sign in once more, for the TV", brandMark("proton"), iconTint = brandColor("proton")) {
+            else SRow("Proton VPN", "needs a separate sign-in for the TV", brandMark("proton"), iconTint = brandColor("proton")) {
                 if (!busy) onProton()
             }
-            RowLine()
-            SRow(if (usable.isEmpty()) "Sign in to an account" else "Sign in to another", null, Glyph.plus) {
-                if (!busy) onAdd()
+            if (!none) {
+                RowLine()
+                SRow("Sign in to another", null, Glyph.plus) { if (!busy) onAdd() }
             }
         }
+        if (proton == null) SaidLine("Proton VPN keeps a sign-in on one device only, so the TV needs its own, even if this " +
+            "phone is signed in. You do it once, here on the phone. The other accounts are sent as they are.")
         SetCap("With them")
         SetGroup {
             SRow("Sites that go around Relay", "your split tunnel and Iranian sites, not its apps", Glyph.route,
@@ -110,7 +116,8 @@ fun LinkTvSheet(
         }
         Spacer(Modifier.height(20.dp))
         val anything = chosen.isNotEmpty() || (withProton && proton != null)
-        Btn(if (busy) "Sending…" else "Send to $tv", {
+        if (none) Btn("Sign in to an account", onAdd, Modifier.fillMaxWidth().height(52.dp), strong = true, enabled = !covered)
+        else Btn(if (busy) "Sending…" else if (!anything) "Turn on an account to send" else "Send to $tv", {
             val at = to
             if (at != null) {
                 busy = true

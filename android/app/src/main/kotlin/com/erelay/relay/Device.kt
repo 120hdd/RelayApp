@@ -46,6 +46,18 @@ object Device {
     fun isTv(leanback: Boolean, fire: Boolean, television: Boolean, touch: Boolean) =
         leanback || fire || television || !touch
 
+    /**
+     * Whether this may be a TV box that says it is a tablet: a socket for a
+     * network cable and nothing to telephone with. The one place TV layout is
+     * offered; on a phone it was a switch with nothing to do there.
+     */
+    fun mayBeBox(ctx: Context) = ctx.packageManager.run {
+        mayBeBox(cable = hasSystemFeature("android.hardware.ethernet"),
+            telephone = hasSystemFeature(PackageManager.FEATURE_TELEPHONY))
+    }
+
+    fun mayBeBox(cable: Boolean, telephone: Boolean) = cable && !telephone
+
     /** The device as somebody would know it, for the other end of a link. */
     fun name(ctx: Context): String {
         val given = try {

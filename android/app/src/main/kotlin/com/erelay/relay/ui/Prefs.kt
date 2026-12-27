@@ -1080,7 +1080,7 @@ private fun Look(feel: com.erelay.relay.data.Feel, onFeel: (com.erelay.relay.dat
 
     // A box that says it is a tablet opens here, and has a remote and no finger.
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    Pane(icon = Glyph.tv, title = "Television") {
+    if (remember { com.erelay.relay.Device.mayBeBox(ctx) }) Pane(icon = Glyph.tv, title = "Television") {
         ToggleRow("TV layout",
             "For a TV box that opened this phone layout: one made for a remote. It is switched back " +
                 "there, under Settings, This TV.",

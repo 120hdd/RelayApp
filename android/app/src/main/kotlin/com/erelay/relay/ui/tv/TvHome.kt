@@ -19,7 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +46,7 @@ import com.erelay.relay.ui.Lands
 import com.erelay.relay.ui.RelayMark
 import com.erelay.relay.ui.countryName
 import com.erelay.relay.ui.countryOfPick
+import com.erelay.relay.ui.isChosen
 import com.erelay.relay.ui.providerName
 import com.erelay.relay.ui.rate
 import com.erelay.relay.ui.retrySaid
@@ -58,10 +61,29 @@ import kotlinx.coroutines.delay
 /** What on the home screen the remote was on, so that coming back lands there. */
 enum class HomeSpot { GO, PICK, SETTINGS, UPDATE }
 
+/**
+ * What was chosen, as a server to show: that server; or, with a country or a
+ * city, the one it is connected to now, and before that any of them.
+ */
+@Composable
+internal fun rememberServer(core: RelayCore, picked: String, conn: Conn, vararg again: Any?): State<TvServer?> {
+    val at = if (conn.mode == Mode.ON) conn.exitAddress else ""
+    return produceState<TvServer?>(null, picked, at, *again) {
+        val e = if (isChosen(picked)) core.chosen(picked, at.isNotEmpty()) else null
+        value = when {
+            !isChosen(picked) -> null
+            e != null || picked.startsWith("file:") -> TvServer.of(e)
+            else -> core.placeOf(picked)?.let { TvServer(it, "", "", null, any = true) } ?: TvServer.of(null)
+        }
+    }
+}
+
 /** The chosen server as the television says it. [gone]: it is not in the list any more. */
-class TvServer(val city: String, val number: String, val by: String, val ms: Int?, val gone: Boolean = false) {
+class TvServer(val city: String, val number: String, val by: String, val ms: Int?, val gone: Boolean = false,
+               /** A country or a city was chosen, and which of its servers it will be is not known yet. */
+               val any: Boolean = false) {
     /** "Frankfurt #812, through NordVPN". */
-    val whole get() = listOf(listOf(city, number).filter { it.isNotEmpty() }.joinToString(" "), through)
+    val whole get() = if (any) "Whichever server ${if (city.isEmpty()) "there" else "in $city"} answers first" else listOf(listOf(city, number).filter { it.isNotEmpty() }.joinToString(" "), through)
         .filter { it.isNotEmpty() }.joinToString(", ")
     val through get() = if (by.isEmpty()) "" else "through $by"
 
@@ -87,8 +109,8 @@ fun TvHome(
     onGo: () -> Unit, onPick: () -> Unit, onSettings: () -> Unit, onUpdate: () -> Unit,
 ) {
     val mode = s.conn.mode
-    // Only a server somebody chose is connected to: there is no picking for them here.
-    val chosen = s.picked.startsWith("file:")
+    // Only what somebody chose is connected to: there is no picking for them here.
+    val chosen = isChosen(s.picked)
     val code = countryOfPick(s.picked).lowercase().takeIf { chosen && it.length == 2 } ?: ""
     // Not in the list any more: there is nothing to connect to until another is chosen.
     val gone = chosen && server?.gone == true && mode != Mode.BUSY && mode != Mode.ON
@@ -108,7 +130,7 @@ fun TvHome(
         ModeLand(art, mode, Modifier.fillMaxSize(), city, ::homeFrame)
         Box(Modifier.fillMaxSize().veil())
         // Not before its land is there to stand on.
-        if (chosen && server != null && !server.gone && land?.of == mine) {
+        if (chosen && server != null && !server.gone && !(server.any && server.city.isEmpty()) && land?.of == mine) {
             val shape = art?.shape
             val town = remember(shape, city) { shape?.town(city) }
             // Some of Firefox's say no more than the country, which is written large already.

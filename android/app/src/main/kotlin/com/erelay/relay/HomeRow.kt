@@ -25,11 +25,11 @@ import com.erelay.relay.ui.countryName
 object HomeRow {
 
     /** Blocking. Does nothing while the cards are what they were. */
-    fun sync(ctx: Context, countries: List<String>) {
+    fun sync(ctx: Context, countries: List<String>, chosen: Boolean) {
         if (!Device.tv || Build.VERSION.SDK_INT < 26 ||
             !ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return
         try {
-            put(ctx, countries.take(MOST))
+            put(ctx, countries.take(MOST), chosen)
         } catch (e: Exception) {
             // A box whose maker left the home screen's part of Android out.
             Log.w(RelayVpnService.TAG, "the home screen's row: ${e.message}")
@@ -39,16 +39,18 @@ object HomeRow {
     private const val MOST = 8
 
     @androidx.annotation.RequiresApi(26)
-    private fun put(ctx: Context, countries: List<String>) {
+    private fun put(ctx: Context, countries: List<String>, chosen: Boolean) {
         val prefs = ctx.getSharedPreferences("relay", Context.MODE_PRIVATE)
         val db = ctx.contentResolver
-        val now = "${CardArt.LOOK} ${countries.joinToString(" ")}"
+        // No card for a choice nobody has made: it could only open the app.
+        val cards = (if (chosen) listOf("" to "Quick connect") else emptyList()) + countries.map { it to countryName(it) }
+        val now = "${CardArt.LOOK} ${cards.joinToString(" ") { it.first.ifEmpty { "-" } }}"
         var row = prefs.getLong("homeRow", -1)
         // An app is given its own rows here and nobody else's.
         val rows = mutableMapOf<Long, Boolean>()
         db.query(TvContract.Channels.CONTENT_URI, arrayOf(TvContract.Channels._ID, TvContract.Channels.COLUMN_BROWSABLE),
             null, null, null)?.use { while (it.moveToNext()) rows[it.getLong(0)] = it.getInt(1) != 0 }
-        if (row in rows && prefs.getString("homeRowOf", "") == now) return
+        if (row in rows && prefs.getString("homeRowOf", "") == now || row !in rows && cards.isEmpty()) return
         if (row !in rows) {
             // Relay's data was cleared and the rows outlive that. The one on the
             // screen is taken up again: a second one would not be shown there.
@@ -70,14 +72,13 @@ object HomeRow {
             TvContract.requestChannelBrowsable(ctx, row)
         }
         db.delete(TvContract.buildPreviewProgramsUriForChannel(row), null, null)
-        val cards = listOf("" to "Quick connect") + countries.map { it to countryName(it) }
         cards.forEachIndexed { i, (code, name) ->
             db.insert(TvContract.PreviewPrograms.CONTENT_URI, ContentValues().apply {
                 put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, row)
                 put(TvContract.PreviewPrograms.COLUMN_TYPE, TvContract.PreviewPrograms.TYPE_CLIP)
                 put(TvContract.PreviewPrograms.COLUMN_TITLE, name)
                 put(TvContract.PreviewPrograms.COLUMN_SHORT_DESCRIPTION,
-                    if (code.isEmpty()) "Connects to your chosen server" else "Connects to $name")
+                    if (code.isEmpty()) "Connects to what you chose" else "Connects to $name")
                 put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI,
                     CardArt.uri(ctx, code.ifEmpty { CardArt.QUICK }).toString())
                 put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_ASPECT_RATIO,

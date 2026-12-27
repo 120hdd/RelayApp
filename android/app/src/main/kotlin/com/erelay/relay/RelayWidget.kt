@@ -20,6 +20,7 @@ import com.erelay.relay.data.RelayCore
 import com.erelay.relay.ui.WidgetArt
 import com.erelay.relay.ui.countryName
 import com.erelay.relay.ui.countryOfPick
+import com.erelay.relay.ui.isChosen
 import com.erelay.relay.ui.theme.Palette
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,15 +76,17 @@ class RelayWidget : AppWidgetProvider() {
             core.disconnect()
             return
         }
-        val said = if (VpnService.prepare(ctx) != null) null else try {
+        val said = if (VpnService.prepare(ctx) != null || Device.tv && !isChosen(core.picked.value)) null else try {
             core.connect(core.picked.value)
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "connecting from the widget: ${e.message}")
             null
         }
         // Android's question, or a missing account: the window's to ask.
+        // On a TV the small panel puts it, and goes on to connect.
         if (said?.ok != true) try {
-            ctx.startActivity(window(ctx))
+            ctx.startActivity(if (Device.tv && isChosen(core.picked.value) && core.ready().ok)
+                Intent(ctx, QuickActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else window(ctx))
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "opening from the widget: ${e.message}")
         }
@@ -133,9 +136,9 @@ class RelayWidget : AppWidgetProvider() {
 
         private fun faceNow(ctx: Context, core: RelayCore): Face {
             val able = try {
-                // A TV connects to a chosen server and to nothing else.
+                // A TV connects to what was chosen and to nothing else.
                 VpnService.prepare(ctx) == null && core.ready().ok &&
-                    (!Device.tv || core.picked.value.startsWith("file:"))
+                    (!Device.tv || isChosen(core.picked.value))
             } catch (e: Exception) {
                 false
             }

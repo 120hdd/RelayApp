@@ -620,17 +620,16 @@ fun nextPick(exits: List<Exit>, provider: String, host: String, city: String): E
     exits.filter { it.provider == provider }.minWithOrNull(compareBy(
         { host.isEmpty() || it.host != host }, { it.city != city }, { it.ok != true }, { it.ms ?: Int.MAX_VALUE }))
 
-/** A starred country and the server the quick panel takes there. */
-data class Star(val country: String, val file: String)
+/** A starred country, and what the quick panel goes to there: a server, or any in it. */
+data class Star(val country: String, val pick: String)
 
 /**
- * Which of a country's servers its star stands for: the one last used there
- * ([used]: provider, host, city), or else the quickest that has answered a
- * test. None of either is null, because a TV connects to nothing unproven.
+ * Which of a country's servers its star stands for: the one last chosen there
+ * by hand ([used]: provider, host, city). Null is none of them in particular,
+ * and the country itself is connected to.
  */
 fun starPick(exits: List<Exit>, used: List<String>?): Exit? =
     used?.takeIf { it.size == 3 }?.let { (provider, host, city) -> nextPick(exits, provider, host, city) }
-        ?: exits.filter { it.ok == true }.minByOrNull { it.ms ?: Int.MAX_VALUE }
 
 fun parseExits(json: String): List<Exit> = try {
     JSONObject(json).optJSONArray("exits").objects().map { e ->
