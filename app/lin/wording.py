@@ -77,6 +77,7 @@ APP_JS = [
     ('Windows would not say what is running.', 'Could not read what is running.'),
     ('Windows may ask for approval.', 'Ubuntu may ask for your password.'),
     ('Windows lets other devices in.', 'Nothing here is blocking other devices.'),
+    ('`Windows lets other devices in, but not from', '`Other devices get in, but not from'),
     ('Windows is blocking other devices: the firewall rule for this port is missing.',
      'The firewall may be blocking other devices: Relay has not opened this port.'),
     ('Windows treats this Wi-Fi as Public and blocks other devices. Set it to '

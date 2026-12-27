@@ -155,6 +155,22 @@ check('off: kept for later, and nothing is opened', r['ok'] and not r['lanShare'
 check('...and the address is there before it is on',
       api.lanShareState()['addrs'] == ['192.168.1.23'] and not api.lanShareState()['on'])
 
+# A cable that is Private and a Wi-Fi that is Public, on one router: the
+# Wi-Fi's address was the one shown, and nobody could reach it.
+cable = {'ip': '192.168.100.4', 'prefix': 24, 'alias': 'Ethernet', 'category': 'Private'}
+wifi = {'ip': '192.168.100.5', 'prefix': 24, 'alias': 'Wi-Fi', 'category': 'Public'}
+check('the address shown is one Windows lets in',
+      [a[0] for a in engine.usable_lan_adapters([wifi, cable])] == ['192.168.100.4'])
+check('...with nothing to say about the other, on the same network',
+      engine.shut_lan_adapters([wifi, cable]) == [])
+check('...and its name where it is another network',
+      engine.shut_lan_adapters([dict(wifi, ip='192.168.8.5'), cable]) == ['Wi-Fi'])
+check('two that are open: the Wi-Fi first', [a[0] for a in engine.usable_lan_adapters(
+    [cable, dict(wifi, category='Private')])] == ['192.168.100.5', '192.168.100.4'])
+check('only a Public one: shown, and said to be blocked',
+      [a[0] for a in engine.usable_lan_adapters([wifi])] == ['192.168.100.5']
+      and engine.firewall_verdict({'rule': True, 'adapters': [wifi]}) == 'public-network')
+
 wide = paths.worker_argv('1.2.3.4', 'x', 8877, 'a', listen=paths.LAN_HOST)
 check('the worker is told where the answers are', wide[wide.index('--guests') + 1] == engine.guests_path())
 check('...only when it is shared', '--guests' not in paths.worker_argv('1.2.3.4', 'x', 8877, 'a'))

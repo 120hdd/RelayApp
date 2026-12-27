@@ -490,7 +490,8 @@ def firewall_probe_script(port):
         '$ads = @(Get-NetIPAddress -AddressFamily IPv4 | '
         "Where-Object { $_.IPAddress -notlike '127.*' } | ForEach-Object {\n"
         '  $p = Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex\n'
-        '  [pscustomobject]@{ip = $_.IPAddress; alias = $_.InterfaceAlias; '
+        '  [pscustomobject]@{ip = $_.IPAddress; prefix = $_.PrefixLength; '
+        'alias = $_.InterfaceAlias; '
         'category = "$($p.NetworkCategory)"}\n'
         '})\n'
         '[pscustomobject]@{rule = $good; found = ($found.Count -gt 0); '
@@ -501,7 +502,33 @@ def usable_lan_adapters(adapters):
     """[(address, alias, category)] for the addresses worth giving to a phone:
     private IPv4 on a real adapter. Not loopback, not link-local (what an
     adapter gives itself when it has no network), not CGNAT (a VPN's), and not
-    anything on an adapter that is plainly virtual. The Wi-Fi first."""
+    anything on an adapter that is plainly virtual. The Wi-Fi first.
+
+    One that Windows calls Public is left out while there is another: the
+    rule lets nobody in there. A PC on a cable and on Wi-Fi to one router can
+    be Private on the first and Public on the second, and the Wi-Fi's
+    address, shown first, was the one nobody could reach."""
+    lan = _lan_adapters(adapters)
+    return [a for a in lan if a[2].lower() != 'public'] or lan
+
+
+def shut_lan_adapters(adapters):
+    """The names of the networks nobody gets in from, though they do from
+    another: Public ones, and not the same network as one that is open."""
+    nets = {}
+    for a in adapters or []:
+        try:
+            nets[str(a.get('ip'))] = ipaddress.ip_network(
+                f"{a.get('ip')}/{int(a.get('prefix') or 24)}", strict=False)
+        except (ValueError, TypeError):
+            pass
+    used = usable_lan_adapters(adapters)
+    here = [nets.get(ip) for ip, _, _ in used]
+    return [alias for ip, alias, kind in _lan_adapters(adapters)
+            if (ip, alias, kind) not in used and nets.get(ip) not in here]
+
+
+def _lan_adapters(adapters):
     out = []
     for a in adapters or []:
         try:

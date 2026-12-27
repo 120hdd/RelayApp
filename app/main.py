@@ -2233,6 +2233,9 @@ class Api:
         with no network, and not the virtual ones (the TUN adapter, Hyper-V,
         WSL, VM hosts, other VPNs) that a phone can never reach.
 
+        `shut` names the networks Windows calls Public and lets nobody in
+        from, when there is another that works.
+
         `firewall` is 'ok', 'missing' (no rule for the current port),
         'public-network' (Windows treats the Wi-Fi as Public and will block
         it whatever the rules say) or 'unknown'. `listening` is whether the
@@ -2249,14 +2252,17 @@ class Api:
             if isinstance(adapters, dict):
                 adapters = [adapters]
             lan = engine.usable_lan_adapters(adapters)
+            shut = engine.shut_lan_adapters(adapters)
         else:
             lan = engine.socket_addresses()
+            shut = []
         return {'on': self._engine.lan_share,
                 'port': port,
                 'addrs': [a for a, _, _ in lan],
                 'adapters': [{'ip': a, 'name': n, 'network': c}
                              for a, n, c in lan],
                 'firewall': engine.firewall_verdict(info),
+                'shut': shut,
                 'listening': self._engine.lan_listening(),
                 'asking': self._lan_asking(),
                 'guests': self._guest_rows(),

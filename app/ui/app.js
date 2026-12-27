@@ -3766,7 +3766,9 @@ const lanPane = (() => {
 
     const fw = s.firewall;
     const fwSaid = !snap || !on ? ''
-      : fw === 'ok' ? (s.clients ? '' : 'Windows lets other devices in.')
+      : fw === 'ok' ? ((s.shut || []).length
+        ? `Windows lets other devices in, but not from ${s.shut.join(' or ')}: it treats that network as Public.`
+        : s.clients ? '' : 'Windows lets other devices in.')
         : fw === 'missing' ? 'Windows is blocking other devices: the firewall rule for this port is missing.'
           : fw === 'public-network' ? 'Windows treats this Wi-Fi as Public and blocks other devices. Set it to Private in Windows settings.'
             : 'Could not check the Windows firewall.';
