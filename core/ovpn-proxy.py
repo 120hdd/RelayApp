@@ -19,7 +19,8 @@ Two things have to stay off the wire for that to hold:
   the name      not sent as SNI. A handshake that names *.prod.surfshark.com
                 in the clear gets killed on the way out - which is worth
                 knowing, because it is the same inspection that makes the
-                tunnel unusable, just at a different layer.
+                tunnel unusable, just at a different layer. Windscribe is
+                the exception: see NAMED_EXITS.
 
 Dropping SNI would normally cost you authentication, so the certificate is
 checked by hand instead: the chain still has to verify against the system
@@ -180,16 +181,70 @@ def talk_on(stream):
     C = _colours(stream)
 
 
+# The log's size: this much in proxy.log, and as much again of what came
+# before it in proxy.log.1. Without an end it was 7 MB and 74,000 lines, two
+# thirds of them one program retrying one address up to 41 times a second.
+LOG_MAX = 1_000_000
+# A line said again within this many seconds is counted rather than written.
+LOG_REPEAT = 60
+# What happens once: never counted, always written.
+LOG_ONCE = ('START', 'STOP', 'MOVED')
+_log_seen = {}                    # (level, msg) -> [first at, how many since]
+_log_lock = threading.Lock()
+
+
+def _log_trim():
+    """proxy.log over its size becomes proxy.log.1, and that is cut to its
+    last part. Several workers write the one file: Windows refuses to move it
+    while another has it open, and then the next line tries again."""
+    if os.path.getsize(LOG_PATH) <= LOG_MAX:
+        return
+    old = LOG_PATH + '.1'
+    os.replace(LOG_PATH, old)
+    if os.path.getsize(old) > LOG_MAX * 3 // 2:
+        with open(old, 'rb') as f:
+            f.seek(-LOG_MAX, os.SEEK_END)
+            f.readline()          # the rest of a line cut in half
+            tail = f.read()
+        with open(old, 'wb') as f:
+            f.write(tail)
+
+
+def _log_counted(now, every=False):
+    """The lines whose minute is over, as "(N more like it)", and forgets
+    them. `every` for all of them, when the worker stops."""
+    out = []
+    for key in [k for k, v in _log_seen.items()
+                if every or now - v[0] >= LOG_REPEAT]:
+        n = _log_seen.pop(key)[1]
+        if n:
+            out.append((key[0], f'{key[1]} ({n} more like it)'))
+    return out
+
+
 def log(level, msg):
     """Every warning and failure also goes to .state/proxy.log, because the
     interesting ones happen while a browser is using this and the terminal
     has scrolled. Best effort - a proxy that cannot write its log should
     still proxy."""
     try:
-        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
-        with open(LOG_PATH, 'a', encoding='utf-8') as f:
-            f.write(f'{stamp}  {level:<5} {msg}\n')
+        now = time.monotonic()
+        with _log_lock:
+            lines = _log_counted(now, every=level in LOG_ONCE)
+            seen = None if level in LOG_ONCE else _log_seen.get((level, msg))
+            if seen:
+                seen[1] += 1
+            else:
+                lines.append((level, msg))
+                if level not in LOG_ONCE and len(_log_seen) < 1000:
+                    _log_seen[(level, msg)] = [now, 0]
+            if not lines:
+                return
+            os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+            stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+            with open(LOG_PATH, 'a', encoding='utf-8') as f:
+                f.writelines(f'{stamp}  {a:<5} {b}\n' for a, b in lines)
+            _log_trim()
     except OSError:
         pass
 
@@ -444,32 +499,133 @@ FASTLY_ROOT = (
     'CAezNIm8BZ/3Hobui3A=\n'
     '-----END CERTIFICATE-----\n')
 
+# Proton VPN's proxies (app/proton.py), which hang up on a handshake with no
+# name in it. Their certificates are Let's Encrypt's, seen 2026-12-26 under
+# ISRG Root X2 cross-signed by X1. Both roots are carried for the same reason
+# as Fastly's: Windows adds a root to its store the first time one of its own
+# programs meets it, and Python only sees the ones already there.
+PROTON_SUFFIX = '.protonvpn.net'
+ISRG_ROOTS = (
+    # ISRG Root X1
+    '-----BEGIN CERTIFICATE-----\n'
+    'MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAwTzELMAkGA1UE\n'
+    'BhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2VhcmNoIEdyb3VwMRUwEwYDVQQD\n'
+    'EwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQG\n'
+    'EwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMT\n'
+    'DElTUkcgUm9vdCBYMTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54r\n'
+    'Vygch77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+0TM8ukj1\n'
+    '3Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6UA5/TR5d8mUgjU+g4rk8K\n'
+    'b4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sWT8KOEUt+zwvo/7V3LvSye0rgTBIlDHCN\n'
+    'Aymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyHB5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ\n'
+    '4Q7e2RCOFvu396j3x+UCB5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf\n'
+    '1b0SHzUvKBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWnOlFu\n'
+    'hjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTnjh8BCNAw1FtxNrQH\n'
+    'usEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbwqHyGO0aoSCqI3Haadr8faqU9GY/r\n'
+    'OPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CIrU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4G\n'
+    'A1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY\n'
+    '9umbbjANBgkqhkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL\n'
+    'ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ3BebYhtF8GaV\n'
+    '0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KKNFtY2PwByVS5uCbMiogziUwt\n'
+    'hDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJw\n'
+    'TdwJx4nLCgdNbOhdjsnvzqvHu7UrTkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nx\n'
+    'e5AW0wdeRlN8NwdCjNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZA\n'
+    'JzVcoyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq4RgqsahD\n'
+    'YVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPAmRGunUHBcnWEvgJBQl9n\n'
+    'JEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57demyPxgcYxn/eR44/KJ4EBs+lVDR3veyJ\n'
+    'm+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n'
+    '-----END CERTIFICATE-----\n'
+    # ISRG Root X2
+    '-----BEGIN CERTIFICATE-----\n'
+    'MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQswCQYDVQQGEwJV\n'
+    'UzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElT\n'
+    'UkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVT\n'
+    'MSkwJwYDVQQKEyBJbnRlcm5ldCBTZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNS\n'
+    'RyBSb290IFgyMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0H\n'
+    'ttwW+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9ItgKbppb\n'
+    'd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV\n'
+    'HQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZIzj0EAwMDaAAwZQIwe3lORlCEwkSHRhtF\n'
+    'cP9Ymd70/aTSVaYgLXTWNLxBo1BfASdWtL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5\n'
+    'U6VR5CmD1/iQMVtCnwr1/q4AaOeMSQ+2b1tbFfLn\n'
+    '-----END CERTIFICATE-----\n'
+)
+
+# Exits that are called by their name first, because on some lines they only
+# half work without it, and that are called without it where the name is cut.
+# Which of the two carries depends on the line, not on the server:
+#
+#   - One home line in Iran, 2026-12-26: with no SNI nl-024, nl-046, de-040
+#     and ch-025 answered, took the password and sent pages down at full
+#     speed, and then took almost nothing the other way. A 128 KB upload never
+#     finished, and neither did a page over HTTP/2 past the first 80-170 KB,
+#     because the browser's "go on" is an upload too. With the name all of
+#     them finished in about a second.
+#   - Another one, the same day: every handshake with .totallyacdn.com in it
+#     was answered in 100 ms by the filter's own page, in plain text, in the
+#     server's place ("HTTP/1.1 302 found", 10.10.34.35). With no SNI six
+#     servers out of six took a 128-512 KB upload in 0.4-0.7 s.
+#
+# So neither can be left out, and connect() does both. A file for a phone has
+# no second try in it, and a cut name there is no connection at all, so those
+# go on leaving it out (app/phoneexport.py).
+NAMED_EXITS = ('.totallyacdn.com',)
+# How long a line that cut a name is dialled on without it before the name is
+# tried again, and how long a name may go unanswered before that counts as cut.
+UNNAMED_FOR = 300
+NAMED_WAIT = 5
+# When that ends, by line: (local address, VIA). It is the line that cuts, so
+# what one exit found out holds for the next - Testing servers builds one Exit
+# per server, and each would otherwise walk into the same wall first.
+_unnamed_until = {}
+
+
+class Unanswered(OSError):
+    """TCP was taken and the TLS handshake got nothing back."""
+
 # What Exit takes as its "user" to mean the password is a bearer pass.
 BEARER_USER = 'bearer'
+
+
+def needs_name(host):
+    """Whether this exit hangs up on a handshake with no name in it."""
+    return (host or '').lower().rstrip('.').endswith(
+        (FASTLY_SUFFIX, PROTON_SUFFIX))
 
 
 class Exit:
     def __init__(self, ip, port, host, user, password, bind=None, warm=0):
         self.ip, self.port, self.host, self.bind = ip, port, host, bind
-        # Surfshark, Windscribe and NordVPN take a username and a password.
-        # Firefox VPN takes a pass that Mozilla re-issues every ten minutes,
-        # sent as `Bearer`, and read again from `follow` as it is replaced.
-        self.scheme = 'Basic'
+        # Everyone takes a username and a password, except Firefox VPN: a
+        # pass that Mozilla re-issues every ten minutes, sent as `Bearer`.
+        # Proton VPN's username and password are replaced as often. Both are
+        # read again from `follow` as they are.
         self.follow = None
         self._seen = None
         self._asked = 0.0
-        if user == BEARER_USER:
-            self.scheme, self.auth = 'Bearer', password
-        else:
-            self.auth = base64.b64encode(f'{user}:{password}'.encode()).decode()
+        self._sign_in_as(user, password)
         # The proxies behind Fastly pick the certificate by name and speak
-        # h2 unless told otherwise, so these two - and only these - send the
-        # name and ask for HTTP/1.1.
-        self.sni = (host or '').lower().endswith(FASTLY_SUFFIX)
+        # h2 unless told otherwise, so these are sent the name and asked for
+        # HTTP/1.1. Proton's want the name too, and nothing else. Windscribe's
+        # are sent it first, and go on without it (NAMED_EXITS).
+        name = (host or '').lower().rstrip('.')
+        fastly = name.endswith(FASTLY_SUFFIX)
+        proton = name.endswith(PROTON_SUFFIX)
+        self._needs_name = needs_name(host)
+        self.sni = self._needs_name or name.endswith(NAMED_EXITS)
+        self.renewed = user == BEARER_USER or proton
+        # And they take CONNECT and nothing else: a plain request handed on
+        # as it is ("GET http://example.com/") is answered 405 method not
+        # allowed. Measured 2026-12-16 on muc139; CONNECT example.com:80 to
+        # the same exit served the page. With the Windows proxy set, every
+        # http:// page and Windows' own connectivity check arrive that way,
+        # so the machine said "No internet" while Tunnel mode, which CONNECTs
+        # everything, went on working. See serve_plain_via_connect.
+        self.connect_only = fastly
         self.ctx = ssl.create_default_context()
-        if self.sni:
+        if fastly:
             self.ctx.load_verify_locations(cadata=FASTLY_ROOT)
             self.ctx.set_alpn_protocols(['http/1.1'])
+        if proton:
+            self.ctx.load_verify_locations(cadata=ISRG_ROOTS)
         # The chain is still verified - only the name check is taken over
         # below, because doing it in OpenSSL would mean sending the name.
         self.ctx.check_hostname = False
@@ -483,10 +639,17 @@ class Exit:
         self._gate = threading.Semaphore(OUT_MAX)
         self.tally = collections.Counter()
 
+    def _sign_in_as(self, user, password):
+        if user == BEARER_USER:
+            self.scheme, self.auth = 'Bearer', password
+        else:
+            self.scheme = 'Basic'
+            self.auth = base64.b64encode(f'{user}:{password}'.encode()).decode()
+
     def authz(self):
         """The Proxy-Authorization value, or '' where there is none.
 
-        A bearer pass is replaced by the app every few minutes in the file it
+        A renewed one is replaced by the app every few minutes in the file it
         came from, so it is looked for again here - at most once a second,
         and only when the file's time has moved.
         """
@@ -498,18 +661,45 @@ class Exit:
                     with open(self.follow, encoding='utf-8') as f:
                         lines = [l.strip() for l in f if l.strip()]
                     if len(lines) >= 2:
-                        self.auth, self._seen = lines[1], stamp
+                        self._sign_in_as(lines[0], lines[1])
+                        self._seen = stamp
             except OSError:
                 pass
         return f'{self.scheme} {self.auth}' if self.auth else ''
 
     def connect(self, timeout=20):
+        if not self.sni:
+            return self._handshake(timeout, None)
+        if self._needs_name:
+            return self._handshake(timeout, self.host)
+        line = (self.bind, VIA)
+        began = time.monotonic()
+        if began < _unnamed_until.get(line, 0.0):
+            return self._handshake(timeout, None)
+        try:
+            return self._handshake(min(timeout, NAMED_WAIT), self.host)
+        except ssl.SSLCertVerificationError:
+            # Somebody answered, and it is not them. Not asked again.
+            raise
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                ssl.SSLError, Unanswered) as e:
+            # The three ways a line cuts a name: it hangs up, it answers in
+            # the server's place (a page in plain text, which TLS reports as
+            # a wrong version number), or it says nothing at all.
+            left = max(1.0, timeout - (time.monotonic() - began))
+            tls = self._handshake(left, None)
+            if time.monotonic() >= _unnamed_until.get(line, 0.0):
+                log('WARN', f'{self.host} is cut here when it is named ({e})'
+                            f' - going on without the name')
+            _unnamed_until[line] = time.monotonic() + UNNAMED_FOR
+            return tls
+
+    def _handshake(self, timeout, name):
         raw = dial(self.ip, self.port, timeout, self.bind)
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            # No server_hostname - no SNI - except where Fastly needs it.
-            tls = self.ctx.wrap_socket(
-                raw, server_hostname=self.host if self.sni else None)
+            # No server_hostname - no SNI - unless this exit is called by it.
+            tls = self.ctx.wrap_socket(raw, server_hostname=name)
         except (socket.timeout, TimeoutError):
             # A third thing, and worth telling apart from the other two: the
             # TCP handshake completes at the normal round trip and then the
@@ -520,7 +710,8 @@ class Exit:
             # line and no amount of retrying will change it. Re-pin the exit
             # and take a different address for it.
             raw.close()
-            raise OSError('filtered here - TCP answers, TLS gets nothing back')
+            raise Unanswered(
+                'filtered here - TCP answers, TLS gets nothing back')
         except OSError:
             raw.close()
             raise
@@ -841,6 +1032,72 @@ def one_per_exit(names):
     return kept
 
 
+def carry_rate(exit_, timeout=6, size=128 << 10, host='speed.cloudflare.com'):
+    """How fast this exit carries an upload, in bytes a second; 0 when the
+    whole of it is not through within timeout.
+
+    The question a handshake cannot answer. From the relay server in Iran
+    some exits complete TLS and answer small requests at a normal round trip
+    and then carry nothing bulk at all - 149.88.19.84 topped the Frankfurt
+    list at 186 ms and moved 0 bytes of a 10 MB download (2026-12-22) - so
+    the time on a row said nothing about whether connecting would work.
+
+    Timed to Cloudflare's answer, which only comes once every byte has
+    arrived, so buffers on the way cannot flatter a slow exit. Raises what
+    the exit itself says (407, a refusal) the way fetch does.
+    """
+    started = time.monotonic()
+    outer = exit_.connect()
+    try:
+        outer.settimeout(timeout)
+        outer.sendall((
+            f'CONNECT {host}:443 HTTP/1.1\r\n'
+            f'Host: {host}:443\r\n'
+            + proxy_auth(exit_) + '\r\n').encode())
+        head = b''
+        while b'\r\n\r\n' not in head:
+            chunk = outer.recv(4096)
+            if not chunk:
+                raise OSError('the exit closed the connection on CONNECT')
+            head += chunk
+            if len(head) > 32768:
+                raise OSError('the exit answered CONNECT with nothing usable')
+        line = head.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
+        code = line.split(' ')[1] if ' ' in line else '?'
+        if code == '407':
+            raise OSError('no proxy for this account')
+        if not code.startswith('2'):
+            raise OSError(f'CONNECT refused: {line.strip()}')
+        left = timeout - (time.monotonic() - started)
+        if left <= 0:
+            return 0
+        try:
+            inner = InnerTLS(outer, host, left)
+            sent = time.monotonic()
+            inner.sendall((
+                f'POST /__up HTTP/1.1\r\n'
+                f'Host: {host}\r\n'
+                f'User-Agent: {UA_BROWSER}\r\n'
+                f'Content-Type: application/octet-stream\r\n'
+                f'Content-Length: {size}\r\n'
+                f'Connection: close\r\n\r\n').encode())
+            block = os.urandom(16384)
+            for at in range(0, size, len(block)):
+                inner.sendall(block[:size - at])
+            answer = inner.recv(4096)
+        except (socket.timeout, TimeoutError):
+            return 0
+        took = time.monotonic() - sent
+        if not answer.startswith(b'HTTP/') or took >= timeout:
+            return 0
+        return size / max(took, 1e-3)
+    finally:
+        try:
+            outer.close()
+        except OSError:
+            pass
+
+
 def can_connect(exit_, timeout):
     """Whether the exit runs a proxy that takes these credentials, and how
     long it took to say so. Stops at the `200` - nothing is fetched, so this
@@ -924,7 +1181,7 @@ def sweep_one(path, auth, sites, timeout, connect_only=False, bind=None,
         # measurements cannot overlap. do_sweep is what keeps them from it.
         try:
             tunnel_set_exit(saved, ip, auth[0], auth[1],
-                            name=base_of(name) or 'sweep')
+                            name=base_of(name) or 'sweep', host=host)
         except RuntimeError as e:
             row['verdict'] = str(e)[:60]
             return row
@@ -1211,6 +1468,69 @@ class Ledger:
 
 
 LEDGER = Ledger()
+
+
+#--------------------------------------------------------- the exit's health
+
+# Whether the exit is still there, as this process sees it.
+#
+# The window could already tell when this worker went, and when the adapter
+# did. What it could not tell is the case that cost the most: both still up,
+# and the exit behind them gone quiet. On 2026-12-15, from 21:19 to 21:27,
+# every connection timed out at the exit - 1.1.1.1 and Telegram with the rest
+# - while the window said Connected, until it was reconnected by hand.
+#
+# Two kinds of evidence, kept apart on purpose:
+#
+#   The exit answered. Any answer, a 502 or a 403 included: that is the exit
+#   saying it could not or would not reach that one site, which is a fact
+#   about the site. Most of the failures in that same log were one Iranian
+#   server that turns foreign addresses away; counted as silence, they would
+#   have switched a working exit away every few minutes.
+#
+#   The exit said nothing: the connection to it timed out, was refused, or
+#   was closed before a word of an answer.
+#
+# How many different places went unanswered is kept beside how many times:
+# one program retrying one dead address is one failure, however often it
+# asks. This only says what was seen; what is enough to act on is the
+# window's to decide (main.exit_stalled).
+
+class ExitHealth:
+    # Different places counted up to here. Past a handful the number stops
+    # telling anything apart, and a set fed by every connection of a silent
+    # exit should not grow for as long as the silence lasts.
+    TARGETS_MAX = 32
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        # From the start, as though it had just answered: a worker that has
+        # carried nothing yet has not been silent, it has not been asked.
+        self.answered = time.monotonic()
+        self.misses = 0
+        self.targets = set()
+
+    def answer(self):
+        with self.lock:
+            self.answered = time.monotonic()
+            self.misses = 0
+            self.targets.clear()
+
+    def miss(self, target):
+        with self.lock:
+            self.misses += 1
+            if len(self.targets) < self.TARGETS_MAX:
+                self.targets.add(str(target or '').lower())
+
+    def reading(self):
+        """Seconds since the exit last answered, and what went unanswered
+        since: {'quiet', 'misses', 'targets'}."""
+        with self.lock:
+            return {'quiet': round(time.monotonic() - self.answered, 1),
+                    'misses': self.misses, 'targets': len(self.targets)}
+
+
+EXIT_HEALTH = ExitHealth()
 
 
 class Carried:
@@ -1591,8 +1911,8 @@ def origin_form(head):
 
 #------------------------------------------------------------ who asked for it
 
-# Which program opened the connection, on Windows, by looking its source port
-# up in the machine's own TCP table.
+# Which program opened the connection, on Windows and Linux, by looking its
+# source port up in the machine's own TCP table.
 #
 # Worth the ctypes because it is the difference between "something on this
 # machine sent 400MB to a CDN" and "your backup client did". Nothing else the
@@ -1602,8 +1922,8 @@ def origin_form(head):
 #
 # Best effort, everywhere. A connection can be gone from the table before it
 # is asked about, the process can be one this one is not allowed to open, and
-# on anything but Windows there is no table here at all - all of which end as
-# a row with no program against it rather than as a failure.
+# on anything else there is no table here at all - all of which end as a row
+# with no program against it rather than as a failure.
 
 _OWNERS = {'at': 0.0, 'ports': {}}
 _NAMES = {}
@@ -1612,17 +1932,49 @@ _NAMES = {}
 # thirty threads through opened_by() in the same millisecond, and without
 # this every one of them finds the table stale and goes off to read it -
 # thirty passes over the machine's whole TCP table to answer one question.
+#
+# A port the table does not have is looked for again unless that reading began
+# after the connection was already open: then it is not there to be found. So
+# a burst still shares one reading or two, and nobody in it goes unnamed. This
+# used to be "at most every 0.7 seconds", and every connection opened that
+# soon after another had no program - which split tunnelling by program then
+# sent the wrong way. A reading takes 0.4 ms on Windows and 12 ms on Ubuntu.
 _OWNERS_LOCK = threading.Lock()
 
-# How stale the table may be. A connection accepted within this of the last
-# read is looked up in what is already in hand; anything older reads it
-# again. Short enough that a program starting up is named correctly, long
-# enough that a burst of fifty connections reads the table once.
-OWNERS_FRESH = 0.7
+
+def _read_proc_table():
+    """The same on Linux: /proc says which socket holds a port, and each
+    process's open files say whose socket it is. Other users' processes keep
+    theirs to themselves, so those come back unnamed."""
+    holds = {}
+    for name in ('/proc/net/tcp', '/proc/net/tcp6'):
+        try:
+            with open(name, encoding='ascii') as f:
+                rows = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            part = row.split()
+            if len(part) > 9 and part[9] != '0':
+                holds[f'socket:[{part[9]}]'] = int(part[1].rsplit(':', 1)[1], 16)
+    out = {}
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            for fd in os.scandir(f'/proc/{pid}/fd'):
+                port = holds.get(os.readlink(fd.path))
+                if port:
+                    out[port] = int(pid)
+        except OSError:
+            continue
+    return out
 
 
 def _read_tcp_table():
     """Every IPv4 TCP endpoint on the machine and the pid that owns it."""
+    if os.name != 'nt':
+        return _read_proc_table()
     import ctypes
     from ctypes import wintypes
 
@@ -1659,6 +2011,10 @@ def _process_name(pid):
         return _NAMES[pid]
     name = None
     try:
+        if os.name != 'nt':
+            path = os.readlink(f'/proc/{int(pid)}/exe')
+            _NAMES[pid] = os.path.basename(path.replace(' (deleted)', ''))
+            return _NAMES[pid]
         import ctypes
         from ctypes import wintypes
         # PROCESS_QUERY_LIMITED_INFORMATION: the one right that works against
@@ -1683,20 +2039,22 @@ def _process_name(pid):
 
 def opened_by(source_port):
     """(program, pid) for whatever holds that local port, or (None, 0)."""
-    if os.name != 'nt' or not source_port:
+    if not (os.name == 'nt' or sys.platform.startswith('linux')) \
+            or not source_port:
         return None, 0
+    asked = time.monotonic()
     pid = _OWNERS['ports'].get(source_port)
     if pid is None:
         with _OWNERS_LOCK:
             # Asked again inside the lock: whoever held it may have been
             # reading the table this call was about to read.
             pid = _OWNERS['ports'].get(source_port)
-            if pid is None and time.time() - _OWNERS['at'] > OWNERS_FRESH:
+            if pid is None and _OWNERS['at'] <= asked:
+                _OWNERS['at'] = time.monotonic()
                 try:
                     _OWNERS['ports'] = _read_tcp_table()
                 except Exception:
                     _OWNERS['ports'] = {}
-                _OWNERS['at'] = time.time()
                 pid = _OWNERS['ports'].get(source_port)
     if not pid:
         return None, 0
@@ -1822,6 +2180,21 @@ def with_our_auth(head, exit_):
         at = next((i for i, l in enumerate(lines) if l.strip()), 0) + 1
         lines.insert(at, b'Proxy-Authorization: ' + exit_.authz().encode())
     return b'\r\n'.join(lines) + HEAD_END
+
+
+# What the window's own check of the exit (Engine.verify) carries where a
+# client's credentials would be. It asks who the far side sees, and whether
+# the exit is still there at all, so split tunnelling must not take it around
+# the exit - which "Only these" did to everything that is not listed: the
+# window then said "seen as" the person's own address, and an exit that had
+# died always looked well. Never sent on: serve_http asks the exit in a
+# CONNECT of its own.
+OWN_CHECK = 'Relay check'
+
+
+def is_own_check(head):
+    want = b'proxy-authorization: ' + OWN_CHECK.lower().encode()
+    return any(l.strip().lower() == want for l in head.split(b'\r\n')[1:])
 
 
 def body_size(head):
@@ -2055,13 +2428,12 @@ def recv_exactly(sock, n):
     return buf
 
 
-def socks_target(client, need_password=False):
+def socks_target(client):
     """The SOCKS5 greeting and request, as far as the address being asked for.
 
-    No authentication is offered or wanted on the loopback: a password
-    between a program and a proxy on the same machine protects nothing that
-    the machine itself does not already. A client from the Wi-Fi
-    (`need_password`) is another matter - see "who may use it".
+    No authentication is offered or wanted. On the loopback a password
+    protects nothing that the machine itself does not already, and a device
+    on the Wi-Fi has been let in by hand before this - see "who may use it".
 
     A name stays a name. Whatever the client sends goes into the CONNECT
     untouched and the exit resolves it - which is what the socks5h form of
@@ -2072,25 +2444,8 @@ def socks_target(client, need_password=False):
     ver, nmethods = struct.unpack('!BB', recv_exactly(client, 2))
     if ver != 5:
         raise OSError(f'not SOCKS5 (version byte {ver:#04x})')
-    methods = recv_exactly(client, nmethods)
-    if need_password:
-        # Shared on the Wi-Fi: username/password (RFC 1929) or nothing. A
-        # client that offers only "no authentication" is told no method is
-        # acceptable, which is how SOCKS5 says "this one needs a password".
-        if 2 not in methods:
-            client.sendall(b'\x05\xff')
-            raise PermissionError('a shared client offered no password')
-        client.sendall(b'\x05\x02')
-        ver, ulen = struct.unpack('!BB', recv_exactly(client, 2))
-        recv_exactly(client, ulen)
-        plen = recv_exactly(client, 1)[0]
-        given = recv_exactly(client, plen).decode('utf-8', 'replace')
-        if ver != 1 or not lan_password_ok(given):
-            client.sendall(b'\x01\x01')
-            raise PermissionError('a shared client gave the wrong password')
-        client.sendall(b'\x01\x00')
-    else:
-        client.sendall(b'\x05\x00')
+    recv_exactly(client, nmethods)
+    client.sendall(b'\x05\x00')
 
     ver, cmd, _, atyp = struct.unpack('!BBBB', recv_exactly(client, 4))
     if ver != 5:
@@ -2199,8 +2554,12 @@ def serve_socks(client, exit_, quiet, note):
     message - and the exit still only ever sees a CONNECT.
     """
     shared = bool(getattr(_CALLER, 'lan', False))
+    if shared and not GUESTS.admit(client, _CALLER.ip):
+        client.close()
+        return
     try:
-        host, port = socks_target(client, need_password=shared)
+        client.settimeout(IDLE)
+        host, port = socks_target(client)
     except (OSError, ValueError, UnicodeError) as e:
         log('FAIL', f'socks5 handshake: {e}')
         if not quiet:
@@ -2232,12 +2591,14 @@ def serve_socks(client, exit_, quiet, note):
     try:
         upstream, reply, spare = open_tunnel(exit_, target)
     except (OSError, ssl.SSLError) as e:
+        EXIT_HEALTH.miss(target)
         log('FAIL', f'socks5 {target}: {e}')
         if not quiet:
             print(f'  socks5   {target}  {e}', file=sys.stderr, flush=True)
         socks_refuse(client)
         client.close()
         return
+    EXIT_HEALTH.answer()
 
     said = reply.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
     if not (said.split(' ') + [''])[1].startswith('2'):
@@ -2265,19 +2626,20 @@ def serve_http(client, exit_, quiet, first, note):
     verb = head.split(b'\r\n', 1)[0].decode('latin-1', 'replace').split(' ')[0].upper()
 
     shared = bool(getattr(_CALLER, 'lan', False))
-    if shared and not lan_password_ok(basic_password(head)):
-        # 407 with a challenge is what makes a phone's proxy screen ask for
-        # the password it has not been given - or say it was the wrong one.
-        log('SHARE', f'asked {verb} for the share password')
+    if shared and not GUESTS.admit(client, _CALLER.ip, device_kind(head)):
         try:
-            client.sendall(b'HTTP/1.1 407 Proxy Authentication Required\r\n'
-                           b'Proxy-Authenticate: Basic realm="'
-                           + LAN_REALM.encode() + b'"\r\n'
-                           b'Connection: close\r\nContent-Length: 0\r\n\r\n')
+            client.sendall(b'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n'
+                           b'Content-Type: text/plain\r\n\r\n'
+                           b'Relay has not let this device in.\n')
         except OSError:
             pass
         client.close()
         return
+    if shared:
+        try:
+            client.settimeout(IDLE)
+        except OSError:
+            pass
 
     if verb == 'CONNECT':
         try:
@@ -2296,7 +2658,7 @@ def serve_http(client, exit_, quiet, first, note):
             client.close()
             return
         note.going_to(target)
-        if SPLIT.straight(host, note.app):
+        if not is_own_check(head) and SPLIT.straight(host, note.app):
             serve_straight(client, note, host, port, quiet, target,
                            b'HTTP/1.1 200 Connection established\r\n\r\n',
                            rest)
@@ -2306,10 +2668,21 @@ def serve_http(client, exit_, quiet, first, note):
         # tunnel and not to the proxy. Sent before the 200 arrives, a refusal
         # would leave those bytes in front of the exit's parser to be read as
         # a second request.
+        #
+        # And the exit is asked in a CONNECT of our own, not the client's
+        # with our credentials put in: the request line, a Host with its
+        # port, the credentials, nothing else - what SOCKS5 has always sent
+        # every exit. Measured 2026-12-16, Firefox VPN's exits answer 400 to
+        # a CONNECT carrying "Content-Length: 0" (which Windows' own HTTP
+        # stacks add - Office, and everything else that follows the system
+        # proxy), a Host without its port, or HTTP/1.0 (Telegram). Tunnel
+        # mode never showed it: sing-box sends the plain form. Nothing else
+        # in a client's CONNECT head means anything to the exit.
+        target = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
         try:
-            upstream, reply, spare = open_tunnel(
-                exit_, target, with_our_auth(head, exit_))
+            upstream, reply, spare = open_tunnel(exit_, target)
         except (OSError, ssl.SSLError) as e:
+            EXIT_HEALTH.miss(target)
             log('FAIL', f'CONNECT {target}: {e}')
             if not quiet:
                 print(f'  CONNECT  {e}', file=sys.stderr, flush=True)
@@ -2321,6 +2694,7 @@ def serve_http(client, exit_, quiet, first, note):
                 pass
             client.close()
             return
+        EXIT_HEALTH.answer()
         said = reply.split(b'\r\n', 1)[0].decode('latin-1', 'replace')
         if status_of(reply) == '407':
             # Never handed on as it is. A 407 to a browser is a request for
@@ -2376,10 +2750,18 @@ def serve_http(client, exit_, quiet, first, note):
         serve_straight(client, note, host, port, quiet, f'{verb} {host}',
                        origin_form(head), rest, to_site=True)
         return
+    if host and getattr(exit_, 'connect_only', False):
+        serve_plain_via_connect(client, exit_, note, host, port, quiet, verb,
+                                head, rest)
+        return
 
     try:
         upstream, warm = exit_.take()
     except (OSError, ssl.SSLError) as e:
+        # No answer is counted on this path: take() can hand out a connection
+        # held ready without the exit saying anything new. CONNECT, which is
+        # nearly everything, and the window's own check carry the answers.
+        EXIT_HEALTH.miss(f'{host}:{port}')
         log('FAIL', f'{verb}: {e}')
         if not quiet:
             print(f'  {verb:<8} {e}', file=sys.stderr, flush=True)
@@ -2427,6 +2809,64 @@ def serve_http(client, exit_, quiet, first, note):
 
     note.leave()
     shut(client, upstream)
+
+
+def serve_plain_via_connect(client, exit_, note, host, port, quiet, verb,
+                            head, rest):
+    """A plain-HTTP request through an exit that only tunnels (Exit.
+    connect_only): a CONNECT to the site's port, and the request sent inside
+    it the way it would go to the site itself - origin_form, one request per
+    connection, as serve_straight sends it on this machine's own line.
+
+    The same one connection to the exit as forwarding would have taken, from
+    the same pool, so nothing is slower for it.
+    """
+    target = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+    what = f'{verb} {target}'
+    note.going_to(target)
+
+    def refuse(said):
+        log('FAIL', f'{what}: {said}')
+        if not quiet:
+            print(f'  {verb:<8} {said}', file=sys.stderr, flush=True)
+        try:
+            client.sendall(b'HTTP/1.1 502 Bad Gateway\r\n'
+                           b'Connection: close\r\n'
+                           b'Content-Length: 0\r\n\r\n')
+        except OSError:
+            pass
+
+    try:
+        upstream, reply, spare = open_tunnel(exit_, target)
+    except (OSError, ssl.SSLError) as e:
+        EXIT_HEALTH.miss(target)
+        refuse(e)
+        client.close()
+        return
+    EXIT_HEALTH.answer()
+    if not status_of(reply).startswith('2'):
+        # A 407 included: to the browser that is a gateway that failed, not
+        # a request for a password Relay does not have (see serve_http).
+        refuse('the exit said '
+               + reply.split(b'\r\n', 1)[0].decode('latin-1', 'replace'))
+        shut(client, upstream)
+        return
+    try:
+        said = origin_form(head)
+        upstream.sendall(said)
+        note.moved('up', len(said))
+        if rest:
+            upstream.sendall(rest)
+            note.moved('up', len(rest))
+        if spare:
+            # Pipelined behind the exit's 200: already the site's answer.
+            client.sendall(spare)
+            note.moved('down', len(spare))
+    except (OSError, ssl.SSLError) as e:
+        log('FAIL', f'{what}: {e}')
+        shut(client, upstream)
+        return
+    relay(client, upstream, note)
 
 
 def serve_straight(client, note, host, port, quiet, what, said, rest,
@@ -2490,8 +2930,9 @@ class Pushback:
         return getattr(self._sock, name)
 
 
-def serve_one(client, exit_, quiet, source_port=0, from_lan=False):
-    _CALLER.lan = from_lan
+def serve_one(client, exit_, quiet, source_port=0, from_lan=None):
+    _CALLER.lan = bool(from_lan)
+    _CALLER.ip = from_lan
     # Asked once, here, and never again for this connection. The machine's
     # TCP table still has the row while the connection is being set up; by
     # the time it closes the row may be gone, and a program that is named at
@@ -2503,7 +2944,9 @@ def serve_one(client, exit_, quiet, source_port=0, from_lan=False):
     # connected and then said nothing held a thread for as long as the proxy
     # ran - not for IDLE, but forever.
     try:
-        client.settimeout(IDLE)
+        # A device nobody has let in yet has to say what it wants, soon.
+        client.settimeout(GUEST_HEAD if from_lan and not GUESTS.known(from_lan)
+                          else IDLE)
     except OSError:
         pass
 
@@ -2531,6 +2974,8 @@ def serve_one(client, exit_, quiet, source_port=0, from_lan=False):
         # of the run and the window shows a connection that closed hours ago
         # as live.
         note.leave()
+        if from_lan:
+            GUESTS.gone(client)
 
 
 #--------------------------------------------------------------- what is up
@@ -2654,19 +3099,26 @@ def read_traffic(port):
         return None
 
 
-def write_traffic(port, up, down, up_bps, down_bps, since):
+def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None):
     """To one side and then moved into place, like the state file - a reader
-    that catches this half-written gets a JSON error rather than a number."""
+    that catches this half-written gets a JSON error rather than a number.
+
+    The exit's health (ExitHealth.reading) rides in the same file: the window
+    already reads it once a second, and a second file would be a second
+    thing to keep in step with this one."""
     path = traffic_path(port)
     tmp = f'{path}.{os.getpid()}'
+    reading = {'pid': os.getpid(), 'port': int(port),
+               'up': up, 'down': down,
+               'up_bps': round(up_bps, 1),
+               'down_bps': round(down_bps, 1),
+               'since': since, 'at': time.time()}
+    if exit_health is not None:
+        reading['exit'] = exit_health
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump({'pid': os.getpid(), 'port': int(port),
-                       'up': up, 'down': down,
-                       'up_bps': round(up_bps, 1),
-                       'down_bps': round(down_bps, 1),
-                       'since': since, 'at': time.time()}, f)
+            json.dump(reading, f)
         os.replace(tmp, path)
     except (OSError, ValueError):
         try:
@@ -2749,7 +3201,7 @@ def meter_writer(port, stop):
     was_up = was_down = 0
     was_at = since
     listed = 0.0
-    write_traffic(port, 0, 0, 0, 0, since)
+    write_traffic(port, 0, 0, 0, 0, since, EXIT_HEALTH.reading())
     write_hosts(port, [], 0, since)
     while not stop.wait(1.0):
         now = time.time()
@@ -2757,12 +3209,15 @@ def meter_writer(port, stop):
             up, down = METER['up'], METER['down']
         span = max(now - was_at, 1e-3)
         write_traffic(port, up, down,
-                      (up - was_up) / span, (down - was_down) / span, since)
+                      (up - was_up) / span, (down - was_down) / span, since,
+                      EXIT_HEALTH.reading())
         was_up, was_down, was_at = up, down, now
         if now - listed >= LEDGER_EVERY:
             listed = now
             rows, total = LEDGER.snapshot(LEDGER_ROWS)
             write_hosts(port, rows, total, since)
+        if GUESTS:
+            GUESTS.tick()
 
 
 def alive(pid):
@@ -2804,9 +3259,19 @@ def alive(pid):
             return False
     try:
         os.kill(pid, 0)
-        return True
+    except PermissionError:
+        return True                 # somebody else's, and there
     except (OSError, ProcessLookupError):
         return False
+    # The same trap as the handle above: a child that has ended goes on being
+    # answered for until its parent collects it. The state after the name in
+    # brackets says Z.
+    try:
+        with open(f'/proc/{int(pid)}/stat', encoding='utf-8',
+                  errors='replace') as f:
+            return f.read().rpartition(')')[2].split()[0] not in 'ZX'
+    except (OSError, IndexError):
+        return True
 
 
 def strays():
@@ -3210,6 +3675,8 @@ def do_detach(args, exit_):
                 '--auth', args.auth, '--warm', str(exit_.warm)]
     if exit_.bind:
         argv += ['--bind', exit_.bind]
+    if getattr(args, 'guests', None):
+        argv += ['--guests', args.guests]
     if getattr(args, 'via', None):
         argv += ['--via', args.via]
     if args.quiet:
@@ -3384,12 +3851,11 @@ def pick_live(folder, auth, jobs, timeout, bind=None, limit=140):
 #   itself when there is no network at all, and neither is a LAN somebody
 #   chose to share with.
 #
-#   Whether they know the password. Sharing cannot be turned on without one
-#   (the window asks for it, and main() refuses to listen beyond the loopback
-#   with none). HTTP clients send it as Proxy-Authorization: Basic, SOCKS5
-#   clients through username/password authentication (RFC 1929). The user
-#   name is not checked - phones' proxy screens disagree about whether it may
-#   be empty - only the password is.
+#   Whether they have been let in. The first time a device calls, its
+#   connections are held while the window asks the person whether to let it
+#   in (Guests, below). There used to be a password instead. Android's Wi-Fi
+#   settings have nowhere to put one, so nothing on such a phone but its
+#   browser ever got through.
 #
 #   Where to. A shared client is not at this keyboard, so it may not use the
 #   proxy to reach this machine: loopback, link-local, the unspecified address
@@ -3397,19 +3863,11 @@ def pick_live(folder, auth, jobs, timeout, bind=None, limit=140):
 #   literally or, on the path that goes around the exit, by what a name
 #   resolves to.
 #
-# The loopback is always allowed and never asked for a password: it is this
-# machine, and the window itself checks the connection through it.
+# The loopback is always allowed and never asked about: it is this machine, and the window itself checks the connection through it.
 
 LAN_PRIVATE = tuple(ipaddress.ip_network(n) for n in (
     '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
 LOOPBACK_NET = ipaddress.ip_network('127.0.0.0/8')
-
-# The password a shared proxy asks for, from the environment rather than the
-# command line: a command line is printed by `stop`, listed by the process
-# table and copied into logs, and an environment block is none of those.
-LAN_PASSWORD_ENV = 'OVPN_LAN_PASSWORD'
-LAN_PASSWORD = None
-LAN_REALM = 'Relay'
 
 # How long a reading of this machine's adapters is trusted. A laptop moves
 # between networks; a phone on the new one should not be refused for long.
@@ -3613,41 +4071,294 @@ def target_is_this_machine(host, resolve=False, own=None):
     return False
 
 
-def lan_password_valid(text):
-    """The rule a share password has to meet - the window's rule too
-    (engine.lan_password_ok), and the phone's (Go and Android): 8 to 128
-    characters of printable ASCII, 0x20-0x7E. ASCII so that a password set
-    on one device can be typed into any other's proxy screen."""
-    return (isinstance(text, str) and 8 <= len(text) <= 128
-            and all(0x20 <= ord(c) <= 0x7e for c in text))
+def _windows_neighbour(ip):
+    """The hardware address behind an IPv4 one, from Windows' own table."""
+    import ctypes
+
+    class ROW(ctypes.Structure):
+        _fields_ = [('index', ctypes.c_ulong), ('len', ctypes.c_ulong),
+                    ('mac', ctypes.c_ubyte * 8), ('addr', ctypes.c_ubyte * 4),
+                    ('type', ctypes.c_ulong)]
+    size = ctypes.c_ulong(0)
+    get = ctypes.windll.iphlpapi.GetIpNetTable
+    get(None, ctypes.byref(size), False)
+    for _ in range(3):
+        buf = ctypes.create_string_buffer(max(size.value, 4))
+        got = get(buf, ctypes.byref(size), False)
+        if got != 122:                       # ERROR_INSUFFICIENT_BUFFER
+            break
+    if got != 0:
+        return None
+    want = socket.inet_aton(ip)
+    n = ctypes.c_ulong.from_buffer(buf).value
+    for row in (ROW * n).from_buffer(buf, ctypes.sizeof(ctypes.c_ulong)):
+        # 2 is a row that has gone stale and been struck out.
+        if bytes(row.addr) == want and row.len == 6 and row.type != 2:
+            return bytes(row.mac)[:6].hex(':')
+    return None
 
 
-def lan_password_ok(given):
-    """Constant-time, and never true when no password is set."""
-    import hmac
-    want = LAN_PASSWORD
-    if not want or given is None:
-        return False
-    return hmac.compare_digest(str(given).encode('utf-8'),
-                               want.encode('utf-8'))
+def _linux_neighbour(ip):
+    with open('/proc/net/arp', encoding='ascii') as f:
+        for line in f.read().splitlines()[1:]:
+            part = line.split()
+            if len(part) >= 4 and part[0] == ip:
+                return part[3].lower()
+    return None
 
 
-def basic_password(head):
-    """The password half of a Proxy-Authorization: Basic header, or None."""
+def neighbour(ip):
+    """The hardware address of a device on this network, or None."""
+    try:
+        mac = (_windows_neighbour if os.name == 'nt' else _linux_neighbour)(ip)
+    except Exception:
+        return None
+    return None if mac in (None, '00:00:00:00:00:00') else mac
+
+
+def device_id(ip):
+    """What a device is remembered by: its hardware address and its address
+    here, together. Either alone is too little. An address is handed to
+    another device tomorrow, or to a stranger on the next Wi-Fi; and behind a
+    repeater, or on a network whose router answers for everybody, many devices
+    show the same hardware address. One whose hardware address cannot be read
+    is known by its address alone, which the window forgets with the session.
+    """
+    mac = neighbour(ip)
+    return f'mac:{mac}|{ip}' if mac else f'ip:{ip}'
+
+
+# What a device says it is, in its own request. Only ever one of these words:
+# it is the device's own claim, and it is shown to somebody making up their
+# mind, so nothing it wrote is repeated.
+DEVICE_KINDS = ((b'iphone', 'iPhone'), (b'ipad', 'iPad'), (b'android', 'Android'),
+                (b'windows', 'Windows'), (b'macintosh', 'Mac'), (b'mac os x', 'Mac'),
+                (b'darwin', 'Apple'), (b'linux', 'Linux'))
+
+
+def device_kind(head):
     for line in head.split(b'\r\n')[1:]:
         name, _, value = line.partition(b':')
-        if name.strip().lower() != b'proxy-authorization':
-            continue
-        kind, _, token = value.strip().partition(b' ')
-        if kind.lower() != b'basic':
-            return None
+        if name.strip().lower() == b'user-agent':
+            value = value.lower()
+            return next((k for mark, k in DEVICE_KINDS if mark in value), '')
+    return ''
+
+
+def asking_path(port):
+    return os.path.join(os.path.dirname(STATE_PATH), f'asking-{port}.json')
+
+
+def read_asking(port):
+    """The devices waiting to be let in: [{id, ip, kind, at}]."""
+    try:
+        with open(asking_path(port), encoding='utf-8') as f:
+            got = json.load(f)['asking']
+        return [r for r in got if isinstance(r, dict) and r.get('id') and r.get('ip')]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def clear_asking(port):
+    try:
+        os.remove(asking_path(port))
+    except OSError:
+        pass
+
+
+GUESTS = None            # a Guests while shared, and only then
+GUEST_HEAD = 15          # seconds a device not yet let in has to say hello
+
+
+class Guests:
+    """Which devices on the network may use this proxy.
+
+    The person decides, in the window. What they decided is one JSON file,
+    {"in": [ids], "out": [ids]}, which the window writes and this reads again
+    whenever it changes, so an answer counts at once and nothing restarts.
+    Who is waiting for an answer is another file, written here.
+
+    A device nobody has decided about has its connections held rather than
+    refused: the page it asked for opens by itself once it is let in. With no
+    file, or one that cannot be read, nobody is in.
+    """
+
+    WAIT = 60.0          # how long one connection is held
+    LINGER = 90.0        # how long a device that stopped trying is still asked about
+    HELD_EACH = 12       # connections held for one device: the newest
+    HELD_ALL = 64
+    ASKING_MAX = 8       # devices asked about at once
+
+    def __init__(self, path, port):
+        self.path = path
+        self.port = int(port)
+        self.lock = threading.Condition()
+        self.stamp = None
+        self.checked = 0.0
+        self.let_in = frozenset()
+        self.out = frozenset()
+        self.asking = {}         # id -> {'ip', 'kind', 'at', 'seen'}
+        self.held = []           # (id, ticket), oldest first
+        self.live = {}           # client socket -> id
+        self.ids = {}            # ip -> (id, until)
+        with self.lock:
+            self._write()
+
+    def _id(self, ip):
+        now = time.monotonic()
+        got = self.ids.get(ip)
+        if got and now < got[1]:
+            return got[0]
+        dev = device_id(ip)
+        if len(self.ids) > 512:
+            self.ids.clear()
+        self.ids[ip] = (dev, now + 2.0)
+        return dev
+
+    def _read(self):
+        """The person's answers, if they have changed. Under the lock."""
+        now = time.monotonic()
+        if now - self.checked < 0.2:
+            return
+        self.checked = now
         try:
-            pair = base64.b64decode(token.strip(), validate=True).decode(
-                'utf-8', 'replace')
-        except (ValueError, TypeError):
-            return None
-        return pair.partition(':')[2]
-    return None
+            st = os.stat(self.path)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        if stamp == self.stamp:
+            return
+        data = {}
+        if stamp is not None:
+            try:
+                with open(self.path, encoding='utf-8') as f:
+                    data = json.load(f)
+            except ValueError:
+                data = {}
+            except OSError:
+                return            # being written this instant: next time
+        if not isinstance(data, dict):
+            data = {}
+        self.stamp = stamp
+        self.let_in = frozenset(str(i) for i in data.get('in') or ())
+        self.out = frozenset(str(i) for i in data.get('out') or ()) - self.let_in
+        for dev in [d for d in self.asking if d in self.let_in or d in self.out]:
+            del self.asking[dev]
+        self._write()
+        # Taken back while it was using the connection: cut now, not when it
+        # next opens a page.
+        for sock, dev in list(self.live.items()):
+            if dev not in self.let_in:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        self.lock.notify_all()
+
+    def _write(self):
+        path = asking_path(self.port)
+        tmp = f'{path}.{os.getpid()}'
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'pid': os.getpid(), 'asking': [
+                    {'id': dev, 'ip': a['ip'], 'kind': a['kind'], 'at': a['at']}
+                    for dev, a in self.asking.items()]}, f)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    def known(self, ip):
+        dev = self._id(ip)
+        with self.lock:
+            self._read()
+            return dev in self.let_in
+
+    def admit(self, client, ip, kind=''):
+        """Whether this connection may go on. Waits for the person to say."""
+        dev = self._id(ip)
+        until = time.monotonic() + self.WAIT
+        ticket = [True]
+        with self.lock:
+            self._read()
+            if dev not in self.let_in and dev not in self.out:
+                if not self._ask(dev, ip, kind):
+                    return False
+                mine = [h for h in self.held if h[0] == dev]
+                if len(mine) >= self.HELD_EACH:
+                    mine[0][1][0] = False
+                    self.held.remove(mine[0])
+                    self.lock.notify_all()
+                elif len(self.held) >= self.HELD_ALL:
+                    return False
+                spot = (dev, ticket)
+                self.held.append(spot)
+                try:
+                    while (ticket[0] and dev not in self.let_in
+                           and dev not in self.out):
+                        left = until - time.monotonic()
+                        if left <= 0:
+                            break
+                        self.lock.wait(min(left, 0.25))
+                        self._read()
+                finally:
+                    if spot in self.held:
+                        self.held.remove(spot)
+            if dev not in self.let_in:
+                return False
+            self.live[client_socket(client)] = dev
+        note_client(self.port, ip)
+        return True
+
+    def _ask(self, dev, ip, kind):
+        now = time.time()
+        got = self.asking.get(dev)
+        if got:
+            got['seen'] = now
+            if kind and not got['kind']:
+                got['kind'] = kind
+                self._write()
+            return True
+        if len(self.asking) >= self.ASKING_MAX:
+            return False
+        self.asking[dev] = {'ip': ip, 'kind': kind, 'at': now, 'seen': now}
+        log('SHARE', f'{ip} asks to be let in')
+        self._write()
+        return True
+
+    def gone(self, client):
+        with self.lock:
+            self.live.pop(client_socket(client), None)
+
+    def tick(self):
+        """Once a second: an answer nobody was waiting for, and a device that
+        has stopped trying."""
+        now = time.time()
+        with self.lock:
+            self._read()
+            waiting = {dev for dev, _ in self.held}
+            old = [d for d, a in self.asking.items()
+                   if d not in waiting and now - a['seen'] > self.LINGER]
+            for dev in old:
+                del self.asking[dev]
+            if old:
+                self._write()
+
+
+def from_here(client, ip):
+    """Whether this machine is calling itself by its address on the network."""
+    try:
+        return client.getsockname()[0] == ip
+    except OSError:
+        return False
+
+
+def client_socket(client):
+    """The socket itself, out of the wrapper SOCKS5 reads through."""
+    return client._sock if isinstance(client, Pushback) else client
 
 
 def is_loopback_host(host):
@@ -3721,19 +4432,17 @@ def clear_clients(port):
         pass
 
 
-def serve(listen_host, listen_port, exit_, quiet):
-    global LAN_PASSWORD
-    # Before anything binds. A proxy open to the network with no password
+def serve(listen_host, listen_port, exit_, quiet, guests=None):
+    global GUESTS
+    # Before anything binds. A proxy open to the network with nobody asked
     # would be the open proxy "who may use it" exists to prevent, so it does
     # not start at all - whatever asked for it, the window or a terminal.
     if not is_loopback_host(listen_host):
-        LAN_PASSWORD = os.environ.get(LAN_PASSWORD_ENV) or None
-        if not lan_password_valid(LAN_PASSWORD):
-            LAN_PASSWORD = None
-            die(f'will not listen on {listen_host} without a password',
-                f'Sharing beyond this machine needs a password of 8 to 128 '
-                f'printable ASCII characters in ${LAN_PASSWORD_ENV}. Devices then '
-                'give it as the proxy password.')
+        if not guests:
+            die(f'will not listen on {listen_host} with nobody to ask',
+                'Beyond this machine every device is let in by hand, in '
+                "Relay's window: Settings, Share this connection.")
+        GUESTS = Guests(guests, listen_port)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     # Not on Windows. There SO_REUSEADDR does not mean "reuse the port I just
     # stopped listening on" - it means "bind it even though someone else is
@@ -3776,7 +4485,8 @@ def serve(listen_host, listen_port, exit_, quiet):
     else:
         field('exit', f'{exit_.ip}:{exit_.port}   {exit_.host}')
         field('certificate',
-              f'checked against {exit_.host}, and the name is not sent')
+              f'checked against {exit_.host}, and the name is '
+              + ('sent' if getattr(exit_, 'sni', False) else 'not sent'))
     if exit_.bind:
         field('leaving via', exit_.bind)
     # Said plainly, because the whole point of a second port is that the
@@ -3801,8 +4511,7 @@ def serve(listen_host, listen_port, exit_, quiet):
     print(f'  {C["head"]}In Telegram, choose SOCKS5 rather than HTTP{C["off"]}')
     print(f'      {C["bold"]}{listen_host}{C["off"]}   port '
           f'{C["bold"]}{listen_port}{C["off"]}   '
-          + ('any username, the share password' if LAN_PASSWORD
-             else 'no username, no password'))
+          'no username, no password')
     print(f'      {C["dim"]}Same port. On HTTP it sends a request per message;'
           f'{C["off"]}')
     print(f'      {C["dim"]}on SOCKS5 it keeps one connection and is quicker.'
@@ -3840,7 +4549,7 @@ def serve(listen_host, listen_port, exit_, quiet):
     if shared:
         log('SHARE', f'open to the local network on {listen_host}:{listen_port}'
                      ' - clients on this PC\'s own private subnets only, '
-                     'with the share password')
+                     'each let in by hand')
     try:
         while True:
             try:
@@ -3853,7 +4562,7 @@ def serve(listen_host, listen_port, exit_, quiet):
                 warn('could not accept a connection', str(e))
                 continue
             source_port = who[1]
-            from_lan = False
+            from_lan = None
             if shared:
                 if not client_allowed(who[0]):
                     # Closed before a byte is read. Said once per address: a
@@ -3867,14 +4576,13 @@ def serve(listen_host, listen_port, exit_, quiet):
                     except OSError:
                         pass
                     continue
-                if not is_loopback_host(who[0]):
-                    note_client(listen_port, who[0])
+                if not is_loopback_host(who[0]) and not from_here(client, who[0]):
                     # The machine's TCP table is looked up by local port, and
                     # a phone's ephemeral port means nothing there - it could
                     # even match some unrelated local program's, and the
                     # activity list would name the wrong one.
                     source_port = 0
-                    from_lan = True
+                    from_lan = who[0]
             served += 1
             threading.Thread(target=serve_one,
                              args=(client, exit_, quiet, source_port, from_lan),
@@ -3896,6 +4604,7 @@ def serve(listen_host, listen_port, exit_, quiet):
         clear_traffic(listen_port)
         clear_hosts(listen_port)
         clear_clients(listen_port)
+        clear_asking(listen_port)
         clear_state()
         try:
             srv.close()
@@ -4563,7 +5272,36 @@ def tunnel_way_in(saved, force=False, quiet=False):
     return 'repaired'
 
 
-def tunnel_set_exit(saved, ip, user, password, name='current'):
+# The exit hop's TLS, from the user's server to the provider's proxy.
+#
+# Only for these names. From this PC an exit is dialled with no SNI and its
+# name proved by hand (see the top of the file; NAMED_EXITS is the exception
+# there, for the same reason as here): a handshake that names *.prod.surfshark.com
+# or *.proxy.nordvpn.com is killed on the user's line - measured 2026-12-18,
+# Nord de1154 with no SNI 2.9 MB/s down, with its name cut in 90 ms.
+#
+# From the server in Iran it is the other way round for Windscribe. Measured
+# 2026-12-18 on 46.29.34.53, de-045 and de-047: with no SNI, 6-7 KB/s down
+# and a 256 KB upload never answered - the relay "Connected" and Claude would
+# not load through it; with the real .totallyacdn.com name, ~930 KB/s down
+# and ~330 KB/s up. secure: true was just as fast, and it is the part worth
+# having anyway: without it the server sends the account's password to
+# whoever answers at that address. (Nord fails from that server either way,
+# and Surfshark keeps the no-name dial it has always used there.)
+SNI_FROM_SERVER = ('.totallyacdn.com',)
+
+
+def exit_chain_tls(host):
+    """The `tls` block of an exit-chain node, for an exit whose certificate
+    serves `host`: the name sent and the certificate checked where that is
+    what carries, nothing announced everywhere else."""
+    host = (host or '').strip().lower().rstrip('.')
+    if host.endswith(SNI_FROM_SERVER):
+        return {'secure': True, 'serverName': host}
+    return {'secure': False}
+
+
+def tunnel_set_exit(saved, ip, user, password, name='current', host=''):
     """Point the server's exit chain at one address, live.
 
     One request, and it takes effect on the next connection through the
@@ -4571,6 +5309,8 @@ def tunnel_set_exit(saved, ip, user, password, name='current'):
     open keep the exit they were made through. Written once here because
     three callers want it now: the country verb, the window, and the sweep
     that measures each exit from the far side of the tunnel.
+
+    host is the name the exit's certificate serves (exit_chain_tls).
 
     Soft, because the sweep asks this once per config and a server that
     refuses one of them is a row in the table rather than the end of the run.
@@ -4583,7 +5323,7 @@ def tunnel_set_exit(saved, ip, user, password, name='current'):
                        'connector': {'type': 'http',
                                      'auth': {'username': user,
                                               'password': password}},
-                       'dialer': {'type': 'tls', 'tls': {'secure': False}},
+                       'dialer': {'type': 'tls', 'tls': exit_chain_tls(host)},
                    }]}],
                })
     return True
@@ -4718,7 +5458,7 @@ def do_tunnel(argv):
         want = argv[1].lower()
         ip, name = pick_country(want)
         user, password = read_auth(os.path.join(ROOT, '.ovpn-auth'))
-        tunnel_set_exit(saved, ip, user, password, name=want)
+        tunnel_set_exit(saved, ip, user, password, name=want, host=name)
         head('Tunnel')
         field('country', f'{want} - {name}')
         field('exit', ip)
@@ -5264,6 +6004,9 @@ def main():
                    help='address to listen on (127.0.0.1)')
     p.add_argument('--split', help='split-tunnelling rules, as the window '
                    'writes them (JSON). Read again whenever the file changes.')
+    p.add_argument('--guests', help='which devices on the network have been '
+                   'let in, as the window writes them (JSON). Needed to '
+                   'listen beyond this machine.')
     p.add_argument('--warm', type=int, default=WARM_DEFAULT,
                    help=f'connections to the exit opened before they are '
                         f'asked for ({WARM_DEFAULT}, at most {WARM_MAX}). '
@@ -5372,7 +6115,7 @@ def main():
                 'come\nup healthy and answer 502 to everything.')
         if args.detach:
             raise SystemExit(do_detach(args, exit_))
-        serve(args.listen, args.port, exit_, args.quiet)
+        serve(args.listen, args.port, exit_, args.quiet, args.guests)
         return
 
     user, password = read_auth(args.auth)
@@ -5397,7 +6140,7 @@ def main():
 
     exit_ = Exit(ip, args.exit_port, host, user, password, args.bind,
                  warm=args.warm)
-    if user == BEARER_USER:
+    if exit_.renewed:
         exit_.follow = args.auth
 
     # Ask once before listening. Without this the proxy comes up looking
@@ -5416,7 +6159,7 @@ def main():
     if args.detach:
         raise SystemExit(do_detach(args, exit_))
 
-    serve(args.listen, args.port, exit_, args.quiet)
+    serve(args.listen, args.port, exit_, args.quiet, args.guests)
 
 
 if __name__ == '__main__':

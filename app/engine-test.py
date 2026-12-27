@@ -293,6 +293,80 @@ def test_one_city_two_names():
     check('New Delhi and Delhi are one city', a == b == 'Delhi', f'{a} / {b}')
 
 
+def test_towns_by_their_own_names():
+    section('towns that were called something else')
+    import gzip
+    import json
+    import countries
+    import firefox as fx
+    with gzip.open(os.path.join(HERE, '..', 'mobile', 'core', 'fleet',
+                                'fleet.json.gz')) as f:
+        hosts = {s['h'][:6] for s in json.load(f)['surfshark']}
+    bare = sorted(h for h in hosts if not countries.known_city(h[3:], h[:2]))
+    check('every Surfshark town has a name', not bare, str(bare))
+    check('one code, two countries',
+          [countries.city_name('dub', 'ae'), countries.city_name('dub', 'ie'),
+           countries.city_name('chi', 'us'), countries.city_name('chi', 'md')]
+          == ['Dubai', 'Dublin', 'Chicago', 'Chisinau'])
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ('de-muc.fx.muc139.m1.fastly-masque.net_1.2.3.4.ovpn',
+                     'us-usx.fx.us.m1.fastly-masque.net_1.2.3.5.ovpn',
+                     'ae-dub.prod.surfshark.com_tcp_1.2.3.6.ovpn',
+                     'pe-lim.prod.surfshark.com_tcp_1.2.3.7.ovpn'):
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write('# h -> 1.2.3.4\nclient\nremote 1.2.3.4 443\n')
+        meta = os.path.join(tmp, 'fx.json')
+        with open(meta, 'w', encoding='utf-8') as f:
+            json.dump({'de-muc.fx.muc139.m1.fastly-masque.net': {'city': 'Germany'},
+                       'us-usx.fx.us.m1.fastly-masque.net': {'city': 'United States'}}, f)
+        old = fx.META_PATH
+        fx.META_PATH = meta
+        engine._PLACES['stamp'] = None
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            got = {s.country: e.city_of(s)[1] for s in e.servers()}
+            check('each is its own town', got == {
+                'de': 'Munich', 'us': 'United States', 'ae': 'Dubai', 'pe': 'Lima'}, str(got))
+            picks = ('de/germany', 'de/munich', 'ae/dublin', 'ae/dubai', 'pe/lim', 'pe/lima')
+            lost = [p for p in picks if len(e.candidates(p[:2], city=p[3:])) != 1]
+            check('and a pick saved under the old name still finds it', not lost, str(lost))
+            check('while a town nobody has finds nothing', not e.candidates('de', city='berlin'))
+        finally:
+            fx.META_PATH = old
+            engine._PLACES['stamp'] = None
+
+
+def test_nords_codes_are_not_surfsharks():
+    section("Nord's codes, which are not Surfshark's")
+    import json
+    import nordvpn as nv
+    towns = {'la-vie': 'Vientiane', 'us-mil': 'Milwaukee', 'pr-san': 'San Juan',
+             'at-vie': 'Vienna'}
+    with tempfile.TemporaryDirectory() as tmp:
+        notes = {}
+        for i, (code, town) in enumerate(towns.items(), 1):
+            stem = f'{code}{nv.MARK}{code[:2]}{i}.proxy.nordvpn.com'
+            notes[stem] = {'city': town}
+            with open(os.path.join(tmp, f'{stem}_1.2.3.{i}.ovpn'), 'w',
+                      encoding='utf-8') as f:
+                f.write(f'# h -> 1.2.3.{i}\nclient\nremote 1.2.3.{i} 443\n')
+        meta = os.path.join(tmp, 'nv.json')
+        with open(meta, 'w', encoding='utf-8') as f:
+            json.dump(notes, f)
+        old = nv.META_PATH
+        nv.META_PATH = meta
+        engine._PLACES['stamp'] = None
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            got = {f'{s.country}-{s.city}': e.city_of(s)[1] for s in e.servers()}
+            check("each has the name Nord's own list gives it", got == towns, str(got))
+            check('and a pick saved as Vienna, in Laos, still finds Vientiane',
+                  len(e.candidates('la', city='vienna')) == 1)
+        finally:
+            nv.META_PATH = old
+            engine._PLACES['stamp'] = None
+
+
 def test_old_failures_forgotten():
     section('failures that stopped being true')
     import json
@@ -308,6 +382,8 @@ def test_old_failures_forgotten():
             'c.ovpn': {'ok': False, 'why': 'timed out', 'at': now - 8 * 86400},
             'd.ovpn': {'ok': False, 'why': 'timed out', 'at': now - 86400},
             'e.ovpn': {'ok': True, 'ms': 90, 'at': now - 30 * 86400},
+            'f.ovpn': {'ok': True, 'ms': 0, 'at': now - 60},
+            'g.ovpn': {'ok': None, 'ms': 0, 'at': now - 60},
         }
         path = os.path.join(tmp, 'reach.json')
         with open(path, 'w', encoding='utf-8') as f:
@@ -323,7 +399,11 @@ def test_old_failures_forgotten():
             check('a failure older than a week is dropped', 'c.ovpn' not in got)
             check('a recent failure stays', 'd.ovpn' in got)
             check('an old success stays', 'e.ovpn' in got)
-            check('and the file itself is untouched', len(e.reach()) == 5)
+            check('an answer in no time keeps its answer and not its time',
+                  got.get('f.ovpn', {}).get('ok') is True
+                  and got['f.ovpn']['ms'] is None)
+            check('and with nothing else to it is dropped', 'g.ovpn' not in got)
+            check('and the file itself is untouched', len(e.reach()) == 7)
         finally:
             engine.REACH_PATH = old
 
@@ -354,6 +434,8 @@ def test_race_says_why_and_learns():
                 got = str(err)
             check('every failure counted by kind',
                   got == 'all-refused: 3 timed out, 1 filtered', got)
+            check('and what each said is kept for the log',
+                  sorted(e.failures) == sorted(said.items()), str(e.failures))
             kept = e.reach()
             check('filtering is kept for the list', kept.get(names[2], {}).get('ok') is False)
             check('a timeout in the race is not', names[0] not in kept)
@@ -369,6 +451,111 @@ def test_race_says_why_and_learns():
                   rec.get('ok') is True and not rec.get('why'), str(rec))
         finally:
             engine.REACH_PATH = old
+
+
+def test_a_failure_is_named():
+    section('what a failed exit said, as something to act on')
+    for why, want in (
+            ('no proxy for this account', 'refused'),
+            ('filtered here - TCP answers, TLS gets nothing back', 'filtered'),
+            ('timed out', 'timed out'),
+            ('[WinError 10060] A connection attempt failed because', 'timed out'),
+            ('[WinError 10013] Der Zugriff auf einen Socket', 'blocked on this PC'),
+            ('[WinError 10053] An established connection was aborted',
+             'blocked on this PC'),
+            ('[WinError 10051] A socket operation was attempted to an '
+             'unreachable network', 'no internet'),
+            ('[Errno 11001] getaddrinfo failed', 'no internet'),
+            ('[WinError 10054] An existing connection was forcibly closed',
+             'hung up'),
+            ('the exit closed the connection on CONNECT', 'hung up'),
+            ('[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred', 'hung up'),
+            ('[WinError 10061] No connection could be made', 'not listening'),
+            ('CONNECT refused: HTTP/1.1 403 Forbidden', 'answered 403'),
+            ('the exit answered 502 through the tunnel', 'answered 502'),
+            ('the certificate at 1.2.3.4 does not serve h', 'bad certificate'),
+            ('something new', 'other'), ('', 'other')):
+        got = engine.failure_kind(why)
+        check(f'{why[:44] or "(nothing)"} -> {want}', got == want, got)
+    e = engine.Engine(_NoProxy())
+    e.failures = [(f'{i}.ovpn', 'why') for i in range(14)]
+    text = e.failures_text('all-refused')
+    check('the words are kept for the log, a dozen of them',
+          text.count('why') == 12 and 'and 2 more' in text, text)
+    check('and not for a failure that is not about them',
+          e.failures_text('relay-down') == '')
+
+
+def test_a_quiet_exit_is_replaced_from_its_country():
+    section('an exit that went quiet, replaced while it is still up')
+    # 2026-12-15: nine minutes of a connected exit answering nothing. The
+    # replacement is raced with the old one still up, from the same country,
+    # and never by asking the one that went quiet.
+    names = [f'de-fra.prod.surfshark.com_tcp_1.2.3.{i}.ovpn' for i in (1, 2)]
+    away = 'fr-par.prod.surfshark.com_tcp_1.2.3.9.ovpn'
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in names + [away]:
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write('# h -> 1.2.3.4\nclient\nremote 1.2.3.4 443\n')
+        old = engine.REACH_PATH
+        engine.REACH_PATH = os.path.join(tmp, 'reach.json')
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            e.with_credentials = lambda pool: (pool, {})
+            asked = []
+
+            def answers(s, creds, timeout=6):
+                asked.append(s.file)
+                return 0.2, '1.2.3.2', 'h'
+            e.ask_exit = answers
+            quiet = names[0]
+            e.exit_info = {'country': 'de', 'file': quiet}
+            got = e.replacement({quiet})
+            check('another exit in the same country is found', got == names[1], str(got))
+            check('the quiet one is never asked', quiet not in asked, str(asked))
+            check('nor one in another country', away not in asked, str(asked))
+
+            def nobody(s, creds, timeout=6):
+                raise OSError('timed out')
+            e.ask_exit = nobody
+            check('nothing answering is None, not an error - the line may be down',
+                  e.replacement({quiet}) is None)
+            e.exit_info = {'country': 'de', 'file': quiet, 'tunnel': True}
+            check('a connection through the relay is left to the relay',
+                  e.replacement({quiet}) is None)
+            e.exit_info = {'country': 'de', 'file': names[1]}
+            e.ask_exit = answers
+            check('a country with only the quiet one left has none',
+                  e.replacement(set(names)) is None)
+        finally:
+            engine.REACH_PATH = old
+
+
+def test_exit_health_reading():
+    section("what the worker says of its exit, read by the window")
+    empty = tempfile.mkdtemp()
+    e = engine.Engine(_NoProxy(), folder=empty)
+    e.port = 18779
+    e.running = lambda: {'pid': os.getpid()}
+    try:
+        px.write_traffic(e.port, 0, 0, 0, 0, time.time(),
+                         {'quiet': 42.0, 'misses': 9, 'targets': 4})
+        check('read as it was written',
+              e.exit_health() == {'quiet': 42.0, 'misses': 9, 'targets': 4},
+              str(e.exit_health()))
+        e.STALE_AFTER = -1
+        check('a stale reading is no reading - it decides whether to leave',
+              e.exit_health() is None)
+        e.STALE_AFTER = engine.Engine.STALE_AFTER
+        e.running = lambda: {'pid': os.getpid() + 1}
+        check("another worker's file is not this one's", e.exit_health() is None)
+        e.running = lambda: {'pid': os.getpid()}
+        px.write_traffic(e.port, 0, 0, 0, 0, time.time())
+        check('a worker that does not say is nothing, not healthy',
+              e.exit_health() is None)
+    finally:
+        px.clear_traffic(e.port)
+        os.rmdir(empty)
 
 
 def test_place_is_not_the_account():
@@ -437,6 +624,78 @@ def test_place_is_not_the_account():
                   got.startswith('credentials-refused') and bool(e.refused_by))
         finally:
             engine.REACH_PATH = old
+
+
+def test_a_refusal_is_said_and_rested():
+    section('one server refusing the account')
+    nord = [f'de-ber.nv.de{i}.proxy.nordvpn.com_1.2.3.{i}.ovpn' for i in range(3)]
+    surf = 'de-fra.prod.surfshark.com_tcp_5.6.7.8.ovpn'
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in nord + [surf]:
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write('# h -> 1.2.3.4\nclient\nremote 1.2.3.4 443\n')
+        auth, nauth = os.path.join(tmp, 'auth'), os.path.join(tmp, 'nord')
+
+        def put(path, text):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+        put(auth, 'someone\npw\n')
+        put(nauth, 'nord\npw\n')
+        old, old_auth = engine.REACH_PATH, engine.nordvpn.AUTH_FILE
+        engine.REACH_PATH = os.path.join(tmp, 'reach.json')
+        engine.nordvpn.AUTH_FILE = nauth
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp, auth_file=auth)
+            e.with_credentials = lambda pool: (pool, {})
+            asked, takes = [], set()
+
+            def ask(s, creds, timeout=6):
+                asked.append(s.file)
+                if s.file in takes:
+                    return 0.3, '1.2.3.4', 'h'
+                raise OSError(engine.REFUSED)
+            e.ask_exit = ask
+
+            def press(name):
+                asked.clear()
+                try:
+                    e.find_exit(None, lambda p: None, only=name)
+                    return ''
+                except RuntimeError as err:
+                    return str(err)
+
+            got = press(nord[0])
+            check('it is said as a refusal, with how long to wait',
+                  got == 'turned-away: 1 of 1 refused this account; wait 240s', got)
+            got = press(nord[0])
+            check('pressed again, it is not asked', not asked and 'wait 2' in got, got)
+            check('and who refused is still known', e.refused_by == {'nordvpn': 1})
+            press(nord[1])
+            check('another server is still tried', asked == [nord[1]], str(asked))
+            got = press(nord[2])
+            check('two that refused are the account: a third is not asked',
+                  not asked and 'wait' in got, got)
+
+            got = press(surf)
+            check('a provider without a wait is asked every time',
+                  got == 'turned-away: 1 of 1 refused this account'
+                  and press(surf) and asked == [surf], got)
+
+            for held in e.resting.values():
+                for f in held:
+                    held[f] -= engine.nordvpn.REFUSAL_REST + 1
+            takes.add(nord[0])
+            check('after the wait it is asked, and let in',
+                  press(nord[0]) == '' and asked == [nord[0]])
+            check('being let in clears the rest', not e.resting, str(e.resting))
+
+            takes.clear()
+            press(nord[0])
+            put(nauth, 'other\npw\n')
+            press(nord[0])
+            check('new credentials are asked straight away', asked == [nord[0]])
+        finally:
+            engine.REACH_PATH, engine.nordvpn.AUTH_FILE = old, old_auth
 
 
 def test_signin_budget():
@@ -509,6 +768,7 @@ def test_timing_signs_in_to_nothing():
                 return FakeTls()
             was = px.Exit.connect
             px.Exit.connect = connect
+            e.answered_here = lambda: False
             e.tcp_ping = lambda ip, port=443, timeout=4, bind=None: 0.05
             try:
                 out = e.test_reach(lambda p: None, check='tls')
@@ -526,6 +786,55 @@ def test_timing_signs_in_to_nothing():
             check('the run says how many answered', out['ok'] == 2 and out['refused'] == 0, str(out))
         finally:
             engine.REACH_PATH = old
+
+
+def test_a_tunnel_that_answers_for_everyone():
+    section('another app\'s tunnel answering every address itself')
+    import socket
+    import threading
+    said = socket.socket()
+    said.bind(('127.0.0.1', 0))
+    said.listen(8)
+
+    def accept_and_hang_up():
+        while True:
+            try:
+                conn, _ = said.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                try:
+                    conn.recv(600)
+                except OSError:
+                    pass
+    threading.Thread(target=accept_and_hang_up, daemon=True).start()
+    real = socket.create_connection
+    asked = []
+
+    def tunnel(address, *a, **k):
+        asked.append(address)
+        return real(said.getsockname(), 5)
+    E = engine.Engine
+    try:
+        socket.create_connection = tunnel
+        check('it is noticed', E.answered_here() is True)
+        check('with an address that is nobody\'s', asked[0][0] == '192.0.2.1')
+        check('the connection alone would pass for an answer', E.tcp_ping('1.2.3.4') < 5)
+        try:
+            E.tcp_ping('1.2.3.4', hello=True)
+            passed = True
+        except OSError:
+            passed = False
+        check('a TLS hello does not', not passed)
+
+        def nobody(*a, **k):
+            raise OSError('timed out')
+        socket.create_connection = nobody
+        check('without one, nothing is noticed', E.answered_here() is False)
+    finally:
+        socket.create_connection = real
+        said.close()
 
 
 def test_the_bolt_only_signs_in_to_what_is_alive():
@@ -558,6 +867,7 @@ def test_the_bolt_only_signs_in_to_what_is_alive():
                 return 0.3, '1.2.3.1', 'h'
 
             e.tls_check, e.ask_exit = tls_check, ask_exit
+            e.answered_here = lambda: False
             e.tcp_ping = lambda ip, port=443, timeout=4, bind=None: (
                 (_ for _ in ()).throw(OSError('no answer')) if ip.endswith('.3') else 0.05)
             out = e.test_reach(lambda p: None)
@@ -578,6 +888,134 @@ def test_the_bolt_only_signs_in_to_what_is_alive():
             engine.REACH_PATH = old
 
 
+def test_a_stopped_run_keeps_the_times_it_got():
+    section('stopped part way: what was pinged is kept, and in order')
+    names = [f'{cc}-aaa.nv.{cc}{i}.proxy.nordvpn.com_1.2.3.{i}.ovpn'
+             for i, cc in enumerate(('de', 'fr', 'nl', 'se', 'at', 'it'))]
+    now = int(time.time())
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, name in enumerate(names):
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write(f'# pinned\n#   x{i}.proxy.nordvpn.com -> 1.2.3.{i}\n'
+                        f'client\nremote 1.2.3.{i} 89\n')
+        old = engine.REACH_PATH
+        engine.REACH_PATH = os.path.join(tmp, 'reach.json')
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            e._save_reach({
+                # 1 shook hands before; 2 answered a ping and then failed;
+                # 3 was alive and misses this one ping.
+                names[1]: {'ok': True, 'ms': 300, 'at': now - 90, 'check': 'tls'},
+                names[2]: {'ok': False, 'ms': 20, 'at': now - 90, 'why': 'timed out'},
+                names[3]: {'ok': True, 'ms': 70, 'at': now - 90, 'check': 'tls'}})
+            times = {0: 0.12, 1: 0.05, 2: 0.01, 4: 0.03, 5: 0.02}
+
+            def tcp_ping(ip, port=443, timeout=4, bind=None):
+                i = int(ip.rsplit('.', 1)[1])
+                if i not in times:
+                    raise OSError('timed out')
+                return times[i]
+            e.tcp_ping = tcp_ping
+            e.answered_here = lambda: False
+            handshaken = []
+            e.tls_check = lambda s, timeout=6: handshaken.append(s.file)
+
+            def stop_after_the_pings(p):
+                if p.get('phase') == 'pinging' and p['done'] == 6:
+                    e.cancelled.set()
+            out = e.test_reach(stop_after_the_pings, check='tls')
+            rec = e.reach()
+            check('it says it was stopped, and counts what it asked',
+                  out['cancelled'] and out['tested'] == 6 and out['ok'] == 4, str(out))
+            check('nothing was handshaken after the stop', not handshaken)
+            check('one that only answered a ping counts, marked as a ping',
+                  rec[names[0]]['ok'] is True and rec[names[0]]['check'] == 'ping'
+                  and rec[names[0]]['ms'] == 120, str(rec[names[0]]))
+            check('an earlier handshake stands, with the new time',
+                  rec[names[1]]['check'] == 'tls' and rec[names[1]]['ms'] == 50
+                  and rec[names[1]]['at'] == now - 90, str(rec[names[1]]))
+            check('one that lately failed after a ping is still failed',
+                  rec[names[2]]['ok'] is False, str(rec[names[2]]))
+            check('one missed ping does not kill an exit',
+                  rec[names[3]]['ok'] is True and rec[names[3]]['ms'] == 70, str(rec[names[3]]))
+            rows = {c['code']: c for c in e.catalogue()}
+            check('and the countries have the times to be sorted by',
+                  [rows[c]['ping'] for c in ('it', 'at', 'fr', 'se', 'de')]
+                  == [20, 30, 50, 70, 120],
+                  str({c: rows[c]['ping'] for c in rows}))
+
+            # A bolt after it still shakes hands before it signs in.
+            signed_in = []
+            e.with_credentials = lambda pool: (pool, {})
+            e.tls_check = lambda s, timeout=6: (
+                handshaken.append(s.file), (0.2, '1.2.3.0', 'h'))[1]
+            e.ask_exit = lambda s, creds, timeout=6: (
+                signed_in.append(s.file), (0.3, '1.2.3.0', 'h'))[1]
+            e.test_reach(lambda p: None, only={names[0]})
+            check('a kept ping is not taken for a handshake',
+                  handshaken == [names[0]] and signed_in == [names[0]],
+                  f'{handshaken} {signed_in}')
+
+            # Stopped before anything was asked: nothing is written down.
+            was = e.reach()
+            out = e.test_reach(lambda p: e.cancelled.set(), check='tls')
+            check('stopped at once: nothing asked, nothing lost',
+                  out['tested'] == 0 and out['ok'] == 0 and e.reach() == was, str(out))
+        finally:
+            engine.REACH_PATH = old
+
+
+def test_from_the_relay_an_exit_that_answers_must_also_carry():
+    section('carry: answers is not the same as carries')
+    names = [f'de-fra.prod.surfshark.com_tcp_1.2.3.{i}.ovpn' for i in range(3)]
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, name in enumerate(names):
+            with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                f.write(f'# pinned\n#   de-fra.prod.surfshark.com -> 1.2.3.{i}\n'
+                        f'client\nremote 1.2.3.{i} 443\n')
+        old = engine.REACH_PATH
+        engine.REACH_PATH = os.path.join(tmp, 'reach.json')
+        try:
+            e = engine.Engine(_NoProxy(), folder=tmp)
+            e.vantage = '46.29.34.53'
+            e.answered_here = lambda: False
+            e.with_credentials = lambda pool: (pool, {})
+            e.tls_check = lambda s, timeout=6: (0.2, '1.2.3.1', 'h')
+            e.tcp_ping = lambda ip, port=443, timeout=4, bind=None: 0.18
+            # 0 carries, 1 answers and carries nothing (149.88.19.84 on
+            # 2026-12-22), 2 turns the account away.
+            def ask_exit(s, creds, timeout=6):
+                if s.file == names[2]:
+                    raise OSError('no proxy for this account')
+                return 0.3, '1.2.3.1', 'h'
+            carried = []
+
+            def carry_exit(s, creds, timeout=engine.CARRY_WAIT):
+                carried.append(s.file)
+                return 350 << 10 if s.file == names[0] else 0
+            e.ask_exit, e.carry_exit = ask_exit, carry_exit
+            phases = []
+            out = e.test_reach(lambda p: phases.append(p.get('phase')), carry=True)
+            rec = e.reach()
+            check('only the ones that took the account were asked to carry',
+                  sorted(carried) == sorted(names[:2]), str(carried))
+            check('the one that carries stays ok, with its rate',
+                  rec[names[0]].get('ok') is True and rec[names[0]].get('up') == 350,
+                  str(rec[names[0]]))
+            check('the one that carries nothing is failed as throttled, at your server',
+                  rec[names[1]].get('ok') is False and rec[names[1]].get('throttled')
+                  and rec[names[1]]['why'].startswith('throttled at your server'),
+                  str(rec[names[1]]))
+            check('the run counts only what carries', out['ok'] == 1, str(out))
+            check('and the page is told the stage', 'carrying' in phases, str(set(phases)))
+            # Without carry, nothing is asked to carry.
+            carried.clear()
+            e.test_reach(lambda p: None)
+            check('a plain login run asks nothing to carry', not carried, str(carried))
+        finally:
+            engine.REACH_PATH = old
+
+
 def main():
     print(__doc__.strip().splitlines()[0])
     test_alive()
@@ -587,12 +1025,21 @@ def main():
     test_two_folders()
     test_city_names_from_notes()
     test_one_city_two_names()
+    test_towns_by_their_own_names()
+    test_nords_codes_are_not_surfsharks()
     test_old_failures_forgotten()
     test_race_says_why_and_learns()
+    test_a_failure_is_named()
+    test_a_quiet_exit_is_replaced_from_its_country()
+    test_exit_health_reading()
     test_place_is_not_the_account()
+    test_a_refusal_is_said_and_rested()
     test_signin_budget()
     test_timing_signs_in_to_nothing()
     test_the_bolt_only_signs_in_to_what_is_alive()
+    test_a_stopped_run_keeps_the_times_it_got()
+    test_from_the_relay_an_exit_that_answers_must_also_carry()
+    test_a_tunnel_that_answers_for_everyone()
     print(f'\n{len(PASS)} passed, {len(FAIL)} failed')
     for name in FAIL:
         print(f'  failed: {name}')

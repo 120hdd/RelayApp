@@ -1,6 +1,5 @@
 package com.erelay.relay.ui
 
-import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,7 +42,9 @@ enum class Over2 { NONE, SOURCES, ADD_ACCOUNT }
  * and hands every other action straight to the core.
  */
 @Composable
-fun Root(core: RelayCore, homeAsks: Int = 0) {
+fun Root(core: RelayCore, homeAsks: Int = 0,
+         linkTo: com.erelay.relay.link.LinkAddress? = null,
+         onLink: (com.erelay.relay.link.LinkAddress?) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -91,8 +92,9 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
     }
     // Which provider the add-account sheet opens on: the card it came from.
     var addFor by rememberSaveable { mutableStateOf("surfshark") }
-    var said by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var pendingCode by rememberSaveable { mutableStateOf("auto") }
+    // The account being added is Proton's for a television, not this phone's.
+    var protonForTv by rememberSaveable { mutableStateOf(false) }
+    val connector = rememberConnector(core)
     // How long the last tunnel carried, for the line after it closes.
     var lastSince by remember { mutableStateOf(0L) }
     var closedMinutes by remember { mutableStateOf<Int?>(null) }
@@ -103,8 +105,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
     DisposableEffect(lifecycle) {
         val watch = LifecycleEventObserver { _, e ->
             when (e) {
-                Lifecycle.Event.ON_START -> { foreground = true; core.meter(true) }
-                Lifecycle.Event.ON_STOP -> { foreground = false; core.meter(false) }
+                Lifecycle.Event.ON_START -> { foreground = true; com.erelay.relay.ShareGuests.inFront = true; core.meter(true) }
+                Lifecycle.Event.ON_STOP -> { foreground = false; com.erelay.relay.ShareGuests.inFront = false; core.meter(false) }
                 else -> Unit
             }
         }
@@ -135,44 +137,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             closedMinutes = minutes(lastSince)
             lastSince = 0
         }
-        if (conn.mode != Mode.OFF) said = null
+        if (conn.mode != Mode.OFF) connector.said = null
     }
 
-    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        if (r.resultCode == Activity.RESULT_OK) {
-            val out = core.connect(pendingCode)
-            if (!out.ok) said = out.text to true
-        } else {
-            core.consentRefused()
-        }
-    }
-
-    fun consentThenConnect(code: String) {
-        val ask = core.consent()
-        if (ask != null) {
-            consent.launch(ask)
-        } else {
-            val out = core.connect(code)
-            if (!out.ok) said = out.text to true
-        }
-    }
-
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        // Whatever the answer, the connect it interrupted goes ahead.
-        consentThenConnect(pendingCode)
-    }
-
-    fun connect(code: String) {
-        pendingCode = code
-        said = null
-        core.ready().let { if (!it.ok) { said = it.text to true; return } }
-        if (core.shouldAskNotifications()) {
-            core.askedNotifications()
-            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        consentThenConnect(code)
-    }
+    fun connect(code: String) = connector.connect(code)
 
     // A folder of configs, from Android's own picker. Copied in by the core.
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -207,11 +175,18 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             core.setWay(Way.PROVIDER)
         }
     }
+    // Opened with "Connect when Relay opens" on: what the button would do.
+    LaunchedEffect(loaded) {
+        if (loaded && core.takeOpened()) connect(if (core.way.value == Way.SERVER) "auto" else core.picked.value)
+    }
     val notes by core.notes.collectAsStateWithLifecycle()
     val notesSeen by core.notesSeen.collectAsStateWithLifecycle()
+    // The camera, for the code on a television's screen.
+    var scanTv by rememberSaveable { mutableStateOf(false) }
     var relaySheet by rememberSaveable { mutableStateOf(false) }
     // NordVPN's sign-in window: opened from Add account, over everything else.
     var nordSheet by rememberSaveable { mutableStateOf(false) }
+    var surfsharkSheet by rememberSaveable { mutableStateOf(false) }
     // Firefox VPN's, the same way.
     var firefoxSheet by rememberSaveable { mutableStateOf(false) }
     val gate = when {
@@ -239,7 +214,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
         }
     }
 
-    val (hint, hintBad) = said ?: hintOf(conn, way, seen, seenFailed, loaded, serverCount,
+    val (hint, hintBad) = connector.said ?: hintOf(conn, way, seen, seenFailed, loaded, serverCount,
         countries.size, hasCredentials, picked, names, closedMinutes)
     // Every line the home screen says goes to the bell, as on the desktop.
     LaunchedEffect(hint, hintBad) { core.note(hint, hintBad) }
@@ -251,7 +226,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             Gate.INTRO -> Intro(paused = !foreground || over2 != Over2.NONE) { core.markIntroSeen() }
             Gate.WELCOME -> Welcome(
                 paused = !foreground || over != Over.NONE || over2 != Over2.NONE,
-                onProvider = { provider -> addFor = provider; over2 = Over2.ADD_ACCOUNT },
+                onProvider = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
                 onServer = if (!OWN_SERVER) null else ({
                     core.setWay(Way.SERVER)
                     prefsStart = "connection"
@@ -272,6 +247,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             Gate.READY -> Unit
         }
         WhatsNewDialog(news) { news = emptyList() }
+        GuestDialog(core)
         if (gate == Gate.READY) Home(
             HomeState(
                 conn = conn, realIp = realIp, realIpAsked = realIpAsked, seen = seen,
@@ -282,6 +258,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
                 known = countries.mapTo(HashSet()) { it.code.substringBefore('/').lowercase() },
                 serverCount = serverCount, loaded = loaded, hasCredentials = hasCredentials,
                 deadCount = dead.dead, hint = hint, hintBad = hintBad, feel = feel,
+                retryAt = if (connector.said == null && conn.mode == Mode.FAIL)
+                    turnedAwayUntil(conn.failure.orEmpty()) else 0,
                 relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen,
             ),
             orbPaused = over != Over.NONE || over2 != Over2.NONE || !foreground || showWelcome,
@@ -334,6 +312,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
                 onSources = { over2 = Over2.SOURCES },
                 onTestAll = { core.quickTest().let { if (!it.ok) Toast.makeText(context, it.text, Toast.LENGTH_SHORT).show() } },
                 onShowAll = { scope.launch { core.setSource("all") } },
+                relayOn = way == Way.SERVER_EXIT && tunnel.ready,
             ),
             onClose = { over = Over.NONE },
         )
@@ -344,9 +323,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             countryCount = countries.size, pinPlan = pinPlan, pinRun = pinRun,
             deadCount = dead.dead, asideCount = dead.aside,
             onClose = { over = Over.NONE; notice = "" },
-            onAddAccount = { provider -> addFor = provider; over2 = Over2.ADD_ACCOUNT },
+            onAddAccount = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
             onImport = { importer.launch(null) },
             onDrop = { over = Over.DROP },
+            onLinkTv = { scanTv = true },
             notice = notice,
             start = prefsStart,
             feel = feel,
@@ -361,7 +341,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             },
             onSetup = { relaySheet = false; prefsStart = "relay"; over = Over.PREFS })
 
-        LogSheet(over == Over.LOG, live = conn.mode == Mode.ON, hosts = { core.hosts() },
+        LogSheet(over == Over.LOG, core, live = conn.mode == Mode.ON,
             onClose = { over = Over.NONE })
 
         DropSheet(over == Over.DROP, dead,
@@ -377,6 +357,15 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             onImport = { over2 = Over2.NONE; importer.launch(null) },
             onClose = { over2 = Over2.NONE })
 
+        // Under Add account and the sign-in windows, which are opened from it: what
+        // comes later here is drawn over what came before.
+        LinkTvSheet(linkTo, core, accounts,
+            onAdd = { protonForTv = false; addFor = ""; over2 = Over2.ADD_ACCOUNT },
+            onProton = { protonForTv = true; addFor = "proton"; over2 = Over2.ADD_ACCOUNT },
+            covered = over2 != Over2.NONE || nordSheet || firefoxSheet || surfsharkSheet,
+            onClose = { onLink(null) })
+        ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
+
         AddAccount(over2 == Over2.ADD_ACCOUNT, provider = addFor,
             onClose = { over2 = Over2.NONE },
             addSurfshark = { label, user, pass -> core.addSurfshark(label, user, pass) },
@@ -384,21 +373,46 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
             restartWindscribe = { core.restartWindscribe() },
             cancelWindscribe = { core.cancelWindscribe() },
             finishWindscribe = { token, solution, xs, ys, code -> core.finishWindscribe(token, solution, xs, ys, code) },
+            forTv = protonForTv,
+            proton = ProtonSignIn(
+                begin = { label, user, pass -> core.beginProton(label, user, pass, protonForTv) },
+                solved = { core.solvedProton(it) },
+                code = { core.codeProton(it) },
+                cancel = { core.cancelProton() },
+                lend = { core.lendPageProxy(hosts = "account.proton.me verify.proton.me") },
+                giveBack = { core.returnPageProxy() }),
+            onSurfsharkLogin = { over2 = Over2.NONE; surfsharkSheet = true },
             onNordLogin = { over2 = Over2.NONE; nordSheet = true },
             onFirefoxLogin = { over2 = Over2.NONE; firefoxSheet = true },
             counts = accounts.groupingBy { it.provider }.eachCount(),
-            onDone = { msg, added ->
-                // A new account is fetched and pinned at once. On a first run
-                // the setup screen shows it; added later from Settings, the
-                // progress shows under the provider cards in Accounts.
+            onDone = { msg, added -> if (protonForTv) over2 = Over2.NONE else {
+                // A new account's provider is fetched and pinned at once, if
+                // it has no servers yet (RelayCore.accountAdded). On a first
+                // run the setup screen shows it; added later from Settings,
+                // the progress shows under the provider cards in Accounts.
                 notice = msg
                 over2 = Over2.NONE
-                scope.launch { core.prepareServers(added) }
+                core.accountAdded(added)
+            } })
+
+        SurfsharkLoginWindow(
+            open = surfsharkSheet,
+            begin = { core.beginSurfshark() },
+            lend = { core.lendPageProxy(hosts = "api.surfshark.com my.surfshark.com") },
+            giveBack = { core.returnPageProxy() },
+            check = { core.checkSurfshark(it) },
+            finish = { token, code -> core.finishSurfshark(token, code) },
+            onClose = { surfsharkSheet = false },
+            onDone = { msg ->
+                surfsharkSheet = false
+                notice = msg
+                prefsStart = "accounts"
+                over = Over.PREFS
             })
 
         FirefoxLoginWindow(
             open = firefoxSheet,
-            lend = { core.lendPageProxy() },
+            lend = { core.lendPageProxy(ownLine = true) },
             giveBack = { core.returnPageProxy() },
             session = { core.firefoxSession(it) },
             finish = { session, email -> core.finishFirefox(session, email) },
@@ -413,7 +427,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
         NordLoginWindow(
             open = nordSheet,
             begin = { core.beginNord() },
-            lend = { core.lendPageProxy() },
+            lend = { core.lendPageProxy(hosts = "api.nordvpn.com nordaccount.com") },
             giveBack = { core.returnPageProxy() },
             exchangeFrom = { core.nordExchange(it) },
             finish = { login, token -> core.finishNord(login, token) },
@@ -442,7 +456,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0) {
  * The line under the card. The desktop's sentences, with the ones about
  * Windows said the way a phone means them.
  */
-private fun hintOf(
+internal fun hintOf(
     conn: com.erelay.relay.data.Conn, way: Way, seen: com.erelay.relay.data.Place?,
     seenFailed: Boolean, loaded: Boolean, serverCount: Int, countries: Int,
     hasCredentials: Boolean, picked: String, names: Map<String, String>, closedMinutes: Int?,
@@ -476,26 +490,107 @@ private fun hintOf(
     }
 }
 
+/** Whose servers refused, in the core's "turned-away: 1 of 1 NordVPN exits ..." (rest.go). */
+private fun turnedAwayWho(why: String) =
+    Regex("turned-away: (?:\\d+ of \\d+ )?(.+?) exits").find(why)?.groupValues?.get(1) ?: "The provider"
+
+/** When that server is worth asking again, in epoch seconds; 0 where there is no such time. */
+fun turnedAwayUntil(why: String): Long =
+    if (!why.startsWith("turned-away")) 0
+    else Regex("until (\\d+)").find(why)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+
+/** The same for the notification, which cannot count down: when, by the clock. */
+fun turnedAwaySaid(why: String): String {
+    val until = turnedAwayUntil(why)
+    return "${turnedAwayWho(why)} turned your account away." + if (until == 0L) "" else {
+        // To the minute after, so that the minute named is not too early.
+        val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+            .format(java.util.Date((until + 59) / 60 * 60_000))
+        " Try again at $at."
+    }
+}
+
+/** The line that counts down to it, or "" when there is nothing to wait for. */
+fun retrySaid(until: Long, now: Long): String = when {
+    until == 0L -> ""
+    now < until -> "Try again in ${(until - now) / 60}:${((until - now) % 60).toString().padStart(2, '0')}"
+    else -> "You can try again now"
+}
+
+/**
+ * "all-refused: 3 no internet" as what to do about it, or "" when the servers
+ * gave different reasons or one with nothing to add. The words are the
+ * core's (FailureKind); the desktop's whySaid.
+ */
+fun refusalSaid(why: String): String {
+    val kind = Regex("^all-refused: \\d+ ([^,]+)$").find(why)?.groupValues?.get(1) ?: return ""
+    if (kind.startsWith("answered "))
+        return "The server $kind instead of connecting. Try another server; if they all say it, " +
+            "check under Settings → Accounts that your plan is still running."
+    return when (kind) {
+        "no internet" -> if (com.erelay.relay.Device.tv)
+            "This TV has no internet right now. Check its Wi-Fi or network cable, then connect again."
+            else "This phone has no internet right now. Check Wi-Fi or mobile data, then connect again."
+        "blocked on this phone" -> "Something on this ${com.erelay.relay.Device.word} blocked the connection: another VPN, a firewall " +
+            "or a data saver. The server was never reached."
+        "timed out", "filtered" -> "The servers did not answer. Your line may be blocking them: pick another " +
+            "place, or try again later."
+        "hung up" -> "The connection was cut before the server answered. Your line may be blocking this " +
+            "server: try another one, or another place."
+        "not listening" -> "That server is not taking connections. Try another one."
+        "bad certificate" -> "The server showed a certificate Relay cannot verify, so it did not connect. " +
+            "Try another server, and check for a newer Relay."
+        else -> ""
+    }
+}
+
 /** The core's word for why, turned into what to do about it. */
 fun failureSaid(why: String, picked: String, names: Map<String, String>): String = when {
-    why.startsWith("all-refused") -> if (picked == "auto")
-        "No server accepted just now. That happens — wait a moment and try again."
-    else "No ${nameOfPick(picked, names)} server accepted just now. Try again, or let it take " +
-        "whichever answers first."
+    why.startsWith("all-refused") -> refusalSaid(why).ifEmpty {
+        val counted = why.removePrefix("all-refused").trimStart(':', ' ')
+            .let { if (it.isEmpty()) "" else " ($it)" }
+        if (picked == "auto")
+            "No server accepted just now$counted. That happens — wait a moment and try again."
+        else "No ${nameOfPick(picked, names)} server accepted just now$counted. Try again, or " +
+            // A television takes a server somebody chose, and no other.
+            if (com.erelay.relay.Device.tv) "choose another one." else "let it take whichever answers first."
+    }
+    // One or two servers, which proves nothing about the account.
+    why.startsWith("turned-away") -> turnedAwayWho(why).let { who ->
+        if (turnedAwayUntil(why) > 0) "$who turned your account away for now. It usually passes in a few " +
+            "minutes, and Relay leaves the server alone until then. To connect now, pick a location " +
+            "from another provider."
+        else "$who turned your account away on this server. Your line is fine. Pick another server or " +
+            "location; if they refuse it too, check the account under Settings → Accounts."
+    }
+    // NordVPN's pass by themselves, and it has no manual-setup password.
+    why.startsWith("credentials-refused") && "NordVPN" in why && " and " !in why ->
+        "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. NordVPN does this for a few " +
+            "minutes at a time, even to an account that worked a moment ago. Wait before trying " +
+            "again, or connect through another provider. If it lasts, sign in to NordVPN again " +
+            "under Settings → Accounts."
+    why.startsWith("credentials-refused") && "Proton VPN" in why && " and " !in why ->
+        "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. It can mean the plan's devices are " +
+            "all in use; a free one allows a single device. Disconnect Proton VPN elsewhere, or press " +
+            "Update servers for it under Settings → Accounts."
     why.startsWith("credentials-refused") ->
         "${why.removePrefix("credentials-refused").trimStart(':', ' ').ifEmpty { "Every server turned this account away" }}. " +
             "So this is the account rather than the servers. " +
             if ("Windscribe" in why && "Surfshark" !in why)
                 "Sign in to it again under Settings → Accounts, or add another account."
-            else "Check the service username and password on the provider's manual-setup page " +
-                "— they are not the email you log in with, and they change when you reset them " +
-                "there. Another account added under Settings → Accounts is tried next."
+            else "Sign in to it again under Settings → Accounts. A service login that was typed " +
+                "in stops working when it is reset on the provider's manual-setup page. " +
+                "Another account added there is tried next."
     // Turned away here while the provider's other exits took the account:
     // the account is fine, this place is not having it.
     why.startsWith("place-refused") ->
         "The ${nameOfPick(picked, names)} servers turned this account away, but the " +
             "provider's other servers took it, so the account is fine. Pick another place, " +
             "or try this one again later."
+    // And Proton's: the paid plan is over.
+    why.startsWith("proton-plan") ->
+        "This Proton VPN account has no paid plan now, and these servers need one. Relay is getting the " +
+            "free servers for it. Pick a location and connect again when they are ready."
     // Windscribe's API said why every server refused: a used-up free month,
     // a lapsed Pro plan, a ban. The sentence is the core's, numbers and all.
     why.startsWith("windscribe-limit") ->

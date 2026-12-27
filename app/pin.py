@@ -93,7 +93,7 @@ SECONDS_EACH = 1.6
 
 # The script's own lines, as they arrive down the pipe. The [ ok ] / [warn] /
 # [fail] prefixes are the repo's, and the colour they are printed in does not
-# survive redirection, which is convenient.
+# survive redirection, which is convenient. The bash script prints the same.
 LINE_TOTAL = re.compile(r'^\s*Configs \((\d+)\)\s*$')
 LINE_NOTHING = re.compile(r'^\s*Nothing to do yet\s*$')
 LINE_WROTE = re.compile(r'^\s*\[(?: ok |warn)\]\s+(\S+\.ovpn)\s{2,}'
@@ -101,7 +101,8 @@ LINE_WROTE = re.compile(r'^\s*\[(?: ok |warn)\]\s+(\S+\.ovpn)\s{2,}'
 LINE_SKIP = re.compile(r'^\s*\[(?:warn|fail)\]\s+(\S+\.ovpn):\s+(.+?)\s*$')
 LINE_FORGED = re.compile(r'^\s*\[warn\]\s+(\S+):\s+threw away (.+?)'
                          r' - not a public address\s*$')
-LINE_NAMED = re.compile(r'using the proxy you named:\s+(\S+)')
+LINE_NAMED = re.compile(r'(?:using the proxy you named|'
+                        r'lookups go through the proxy):\s+(\S+)')
 LINE_FOUND = re.compile(r'DoH will go through\s+(\S+)')
 LINE_DIRECT = re.compile(r'DoH works directly')
 LINE_FAIL = re.compile(r'^\s*\[fail\]\s+(.+?)\s*$')
@@ -110,6 +111,11 @@ LINE_FAIL = re.compile(r'^\s*\[fail\]\s+(.+?)\s*$')
 # Several addresses for one hostname means several files, and they are one
 # config's worth of progress between them, not four.
 FROM_NAME = re.compile(r'_\d{1,3}(?:\.\d{1,3}){3}\.ovpn$')
+
+
+# True where something other than the PowerShell script answers for this
+# (app/lin/host.py, with the repo's bash one).
+RUNS_HERE = False
 
 
 def source_dir():
@@ -290,7 +296,7 @@ class Pin:
         right before Start; wrong on every keystroke in the port field.
         """
         said = []
-        if os.name != 'nt':
+        if os.name != 'nt' and not RUNS_HERE:
             said.append({'kind': 'windows',
                          'say': 'Pinning runs the PowerShell resolver, so it '
                                 'only works on Windows.'})

@@ -33,7 +33,7 @@ func (c *Client) ExportSlot(cfg *ServerConfig, apiPassword string, k int, code, 
 	if k < 1 || k > core.MaxExportSlots {
 		return nil, errors.New("that slot is not one the server has")
 	}
-	best, err := c.BestServerExit(cfg, apiPassword, code, ssUser, ssPassword, wsUser, wsPassword, tries, timeoutMs)
+	best, err := c.BestServerExit(cfg, apiPassword, code, ssUser, ssPassword, wsUser, wsPassword, "", "", tries, timeoutMs)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (c *Client) ExportSlot(cfg *ServerConfig, apiPassword string, k int, code, 
 		user, pass = wsUser, wsPassword
 	}
 	if err := core.SetSlot(cfg.Domain, cfg.Port, apiPassword, cfg.Pin, k, best.Addr, user, pass, best.File,
-		15*time.Second); err != nil {
+		best.Name, 15*time.Second); err != nil {
 		return nil, err
 	}
 	return best, nil
@@ -121,3 +121,28 @@ func QRPNG(text string, size int) ([]byte, error) {
 	code.Scale = scale
 	return code.PNG(), nil
 }
+
+// ExportSlotsJSON is the file export's "Through relay": a Shadowsocks port
+// on the server for each exit, set through its API with the key's API
+// password - see core/exportslots.go. ssMethod, ssPassword and ssPort are
+// the key's Shadowsocks, whichever way this phone itself reaches the server:
+// each exit is signed in to once from the server through that port first.
+//
+//	exits  JSON: [{"file","provider","ip","name","user","password"}]
+//
+// Returns JSON: {"slots": [{"file","k","port"}], "persisted": bool}.
+func ExportSlotsJSON(cfg *ServerConfig, apiPassword, ssMethod, ssPassword string, ssPort int,
+	exits string, timeoutMs int) (string, error) {
+	if cfg == nil || cfg.Domain == "" {
+		return "", errors.New("no relay key is saved")
+	}
+	if ssPassword == "" || ssPort <= 0 {
+		return "", errors.New("your relay's key has no Shadowsocks")
+	}
+	return core.ExportSlots(cfg.Domain, cfg.Port, apiPassword, cfg.Pin, ssPort, ssMethod, ssPassword,
+		exits, time.Duration(timeoutMs)*time.Millisecond)
+}
+
+// ExportPassword is the password of the server's export ports, the same on
+// every device with the key: core.ExportPassword.
+func ExportPassword(apiPassword string) string { return core.ExportPassword(apiPassword) }

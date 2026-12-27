@@ -72,11 +72,12 @@ def test_clean_keeps_what_it_can_and_says_what_it_could_not():
         'apps': ['Telegram', 'telegram.exe'],
         'domains': ['https://Aparat.com/v', 'aparat.com', 'no such thing', '1.2.3.4/8']})
     assert cleaned == {'mode': 'bypass', 'iran': False, 'apps': ['telegram.exe'],
-                       'domains': ['aparat.com', '1.0.0.0/8'], 'iranOff': []}, cleaned
+                       'domains': ['aparat.com', '1.0.0.0/8'], 'iranOff': [],
+                       'iranAdd': []}, cleaned
     assert rejected == ['no such thing'], rejected
     assert split.clean({'mode': 'sometimes'})[0]['mode'] == 'off'
     assert split.clean(None)[0] == {'mode': 'off', 'iran': True, 'apps': [], 'domains': [],
-                                    'iranOff': []}
+                                    'iranOff': [], 'iranAdd': []}
 
 
 def test_nothing_to_decide_is_off():
@@ -130,6 +131,40 @@ def test_iran_direct_is_on_by_default():
     assert split.iran_direct({'mode': 'off'}) and not split.iran_direct(
         {'mode': 'only', 'iran': True}) and not split.iran_direct(
         {'mode': 'bypass', 'iran': False})
+
+
+def test_own_lines_join_the_iran_list():
+    s = {'mode': 'off', 'iran': True,
+         'iranAdd': ['https://My-Site.com/x', 'my-site.com', '9.9.9.7/24', 'a b']}
+    cleaned, rejected = split.clean(s)
+    assert cleaned['iranAdd'] == ['my-site.com', '9.9.9.0/24'], cleaned
+    assert rejected == ['a b'], rejected
+    r = split.rules(s)
+    assert '9.9.9.0/24' in r['iranNets'], 'a range counts for the DNS answer too'
+    m = split.Matcher(r)
+    assert m.straight('www.my-site.com') and m.straight('9.9.9.200')
+    assert not m.straight('9.9.8.1') and not m.straight('my-site.com.evil.net')
+    # "Only these" reads the same list the other way round.
+    assert not split.Matcher(split.rules(dict(s, mode='only'))).straight('my-site.com')
+    # With the switch off the whole list is out, theirs included.
+    assert split.rules(dict(s, iran=False)) is None
+
+
+def test_what_is_typed_is_sorted_out():
+    got = split.iran_check('https://foo.example/x, digikala.ir, 2.144.5.0/24\n'
+                           '9.9.9.9; a b, 2001:db8::1, foo.example')
+    assert got['add'] == ['foo.example', '9.9.9.9'], got
+    assert got['covered'] == [['digikala.ir', 'ir'], ['2.144.5.0/24', '2.144.0.0/14']], got
+    assert got['bad'] == ['a b', '2001:db8::1'] and got['back'] == [], got
+    # A line of the preset taken out is put back, not added beside itself.
+    got = split.iran_check('digikala.com, x.digikala.com', off=['digikala.com'])
+    assert got['back'] == ['digikala.com'] and got['add'] == ['x.digikala.com'], got
+    # Their own lines cover too, and a wider range than any is new.
+    got = split.iran_check('a.foo.example, 9.9.9.1, 9.0.0.0/8',
+                           added=['foo.example', '9.9.9.0/24'])
+    assert [c[1] for c in got['covered']] == ['foo.example', '9.9.9.0/24'], got
+    assert got['add'] == ['9.0.0.0/8'], got
+    assert split.iran_check(None) == {'add': [], 'back': [], 'covered': [], 'bad': []}
 
 
 def test_iran_preset():
@@ -302,6 +337,36 @@ def test_worker_reads_the_file_and_rereads_it():
         assert not rules.straight('www.aparat.com'), 'unreadable is off'
 
 
+def test_worker_names_every_program_in_a_burst():
+    # Connections opened right after one another: each has to have its
+    # program, or a listed program's traffic goes the wrong way.
+    px = load_worker()
+    reads = []
+    real = px._read_tcp_table
+    px._read_tcp_table = lambda: reads.append(1) or real()
+    server = socket.create_server(('127.0.0.1', 0))
+    clients = []
+    try:
+        for _ in range(6):
+            clients.append(socket.create_connection(server.getsockname()))
+            name, pid = px.opened_by(clients[-1].getsockname()[1])
+            assert pid == os.getpid() and name, (len(clients), name, pid)
+        # All there before anybody asks: one reading answers for all of them.
+        px._OWNERS.update(at=0.0, ports={})
+        reads.clear()
+        said = []
+        crowd = [threading.Thread(target=lambda c=c: said.append(
+            px.opened_by(c.getsockname()[1])[1])) for c in clients]
+        for t in crowd:
+            t.start()
+        for t in crowd:
+            t.join()
+        assert said == [os.getpid()] * 6 and len(reads) == 1, (said, reads)
+    finally:
+        for s in (*clients, server):
+            s.close()
+
+
 def test_worker_carries_a_listed_connect_straight():
     """A CONNECT to a listed name never reaches the exit: the worker dials it
     itself. The exit here is a socket that fails the test if it is asked."""
@@ -349,6 +414,58 @@ def test_worker_carries_a_listed_connect_straight():
     site.close()
     assert got.startswith(b'HTTP/1.1 200'), got
     assert b'hello from the site' in got, got
+
+
+def test_our_own_check_always_asks_the_exit():
+    # Engine.verify, for real, with a split that sends everything straight.
+    import engine
+    px = load_worker()
+    asked = []
+
+    class Exit:
+        auth = ''
+
+        def take(self):
+            asked.append('exit')
+            raise OSError('far enough')
+
+    server = socket.create_server(('127.0.0.1', 0))
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            px.serve_http(conn, Exit(), True, b'', px.Carried())
+    threading.Thread(target=serve, daemon=True).start()
+    real = px.serve_straight
+
+    def straight(client, *a, **k):
+        asked.append('straight')
+        client.close()
+    px.serve_straight = straight
+    try:
+        px.SPLIT._set({'mode': 'only', 'names': ['example.com']})
+
+        class Eng:
+            port = server.getsockname()[1]
+        try:
+            engine.Engine.verify(Eng, timeout=5)
+        except OSError:
+            pass
+        assert asked and set(asked) == {'exit'}, asked
+        # Anybody else asking for the same site still goes straight.
+        asked.clear()
+        c = socket.create_connection(server.getsockname(), timeout=5)
+        c.sendall(b'CONNECT www.cloudflare.com:443 HTTP/1.1\r\n'
+                  b'Host: www.cloudflare.com:443\r\n\r\n')
+        c.recv(100)
+        c.close()
+        assert asked == ['straight'], asked
+    finally:
+        px.serve_straight = real
+        server.close()
 
 
 def test_meter_counts_the_exit_not_the_line():

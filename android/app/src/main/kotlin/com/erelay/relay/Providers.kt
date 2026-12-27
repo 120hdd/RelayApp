@@ -2,6 +2,7 @@ package com.erelay.relay
 
 import android.content.Context
 import org.json.JSONObject
+import relay.HelperLogins
 import relay.Relay
 
 /**
@@ -21,6 +22,26 @@ object Providers {
 
     // Firefox Accounts will not take Go's HTTPS; the core asks the phone's.
     init { Relay.setFirefoxHTTPS(PlatformHttps) }
+
+    /**
+     * Which accounts may carry the app's own questions while nothing is
+     * connected (core/helper.go): the ones that are switched on, and never
+     * Proton's, whose login is one of the things asked for this way.
+     */
+    fun lendAccounts(ctx: Context, on: (String) -> Boolean) = Relay.setHelper(object : HelperLogins {
+        override fun logins(): String {
+            val out = JSONObject()
+            for (p in listOf(Accounts.FIREFOX, Accounts.SURFSHARK, Accounts.WINDSCRIBE, Accounts.NORDVPN)) try {
+                if (!on(p) || Accounts.active(ctx, p) == null) continue
+                if (p == Accounts.FIREFOX && !firefoxPass(ctx).optBoolean("ok")) continue
+                val (user, password) = Accounts.credentials(ctx, p) ?: continue
+                out.put(p, JSONObject().put("user", user).put("password", password))
+            } catch (e: Exception) {
+                Log.w(RelayVpnService.TAG, "$p cannot be borrowed from: ${e.message}")
+            }
+            return out.toString()
+        }
+    })
 
     /** Long enough for a fetch that may go around a filter twice. */
     private const val PATIENCE = 45000L
@@ -157,6 +178,36 @@ object Providers {
                 (if (Accounts.isFree(plan)) "free" else "pro") != Relay.windscribeFleetTier())
     }
 
+    // -- Surfshark --------------------------------------------------------------
+
+    /**
+     * Start a Surfshark sign-in with the login code its own apps offer: the
+     * page to open, and the hash that collects the answer. The person signs in
+     * and approves the code on Surfshark's page, and no password is seen here.
+     */
+    fun surfsharkBegin(): JSONObject = JSONObject(Relay.surfsharkBeginJSON(PATIENCE))
+
+    /** Whether the code has been approved yet, and the token once it has. */
+    fun surfsharkCheck(hash: String): JSONObject = JSONObject(Relay.surfsharkCheckJSON(hash, PATIENCE))
+
+    /** The two-factor code, for a token that wants one: `right` or not. */
+    fun surfsharkActivate(token: String, code: String): JSONObject =
+        JSONObject(Relay.surfsharkActivateJSON(token, code, PATIENCE))
+
+    /**
+     * Finish a Surfshark sign-in and keep what came of it: the service
+     * credential, filed under its own username exactly as a pasted one is.
+     * The token is signed out inside the core.
+     */
+    fun surfsharkComplete(ctx: Context, token: String): JSONObject {
+        val cred = JSONObject(Relay.surfsharkCompleteJSON(token, PATIENCE))
+        if (!cred.optBoolean("ok")) return cred
+        val user = cred.optString("user")
+        Accounts.put(ctx, Accounts.SURFSHARK, cred.optString("email").ifEmpty { user }, user,
+            password = cred.optString("password"))
+        return JSONObject().put("ok", true)
+    }
+
     // -- NordVPN ----------------------------------------------------------------
 
     /**
@@ -259,8 +310,18 @@ object Providers {
      * core so every Firefox exit - the one a tunnel is already carrying
      * through included - sends the newest. Blocks: call off the main thread.
      */
-    @Synchronized
-    fun firefoxPass(ctx: Context, force: Boolean = false): JSONObject {
+    fun firefoxPass(ctx: Context, force: Boolean = false): JSONObject = synchronized(firefoxTurn) {
+        firefoxPassNow(ctx, force)
+    }
+
+    /**
+     * Firefox's turn is its own, not this object's lock: a question to Proton
+     * holds that one, and may be waiting for a Firefox pass to go out by
+     * (core/helper.go).
+     */
+    private val firefoxTurn = Any()
+
+    private fun firefoxPassNow(ctx: Context, force: Boolean): JSONObject {
         val account = Accounts.active(ctx, Accounts.FIREFOX)
             ?: return JSONObject().put("ok", false)
                 .put("error", "No Firefox VPN account is signed in.")
@@ -296,6 +357,141 @@ object Providers {
         Accounts.writeActive(ctx, Accounts.FIREFOX)
         Relay.setFirefoxPass(got.optString("pass"))
         return got
+    }
+
+    // -- Proton VPN -------------------------------------------------------------
+
+    /**
+     * One request made with an account's session, and again with new tokens
+     * when the old ones have run out. Proton replaces both tokens each time,
+     * so the new ones are kept before they are used, and one request at a time
+     * is let near them. A sign-in Proton has ended is let go of here.
+     */
+    @Synchronized
+    private fun protonSigned(ctx: Context, id: String, ask: (String) -> JSONObject): JSONObject {
+        val session = Secrets.get(ctx, "session:$id")
+        if (session.isNullOrEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN again.")
+        }
+        val got = ask(session)
+        if (got.optBoolean("over")) Accounts.signedOut(ctx, id)
+        if (!got.optBoolean("expired")) return got
+        val fresh = JSONObject(Relay.protonRefreshJSON(session, PATIENCE))
+        if (fresh.optBoolean("over")) Accounts.signedOut(ctx, id)
+        if (!fresh.optBoolean("ok")) return fresh
+        Secrets.put(ctx, "session:$id", fresh.optString("session"))
+        return ask(fresh.optString("session"))
+    }
+
+    /**
+     * Keep a finished Proton sign-in and buy its first login for the servers,
+     * which is also how a refusal is found now rather than at the first
+     * connect.
+     */
+    fun protonComplete(ctx: Context, login: relay.ProtonLogin, label: String): JSONObject {
+        val got = JSONObject(login.finishJSON(PATIENCE))
+        if (!got.optBoolean("ok")) return got
+        val session = got.optString("session")
+        val name = got.optString("name")
+        // The same account again: the session it had is replaced, and would
+        // otherwise stay open at Proton.
+        val before = Accounts.sessionOf(ctx, Accounts.PROTON, name)
+        val id = Accounts.put(ctx, Accounts.PROTON, label.ifEmpty { name }, name, session = session,
+            plan = got.optJSONObject("plan")).optString("id")
+        if (Secrets.get(ctx, "session:$id") != session) {
+            Accounts.remove(ctx, id)
+            Relay.protonEnd(session, PATIENCE)
+            return JSONObject().put("ok", false)
+                .put("error", "This phone could not keep the sign-in, so it was ended.")
+        }
+        if (!before.isNullOrEmpty()) Relay.protonEnd(before, PATIENCE)
+        val pass = protonPass(ctx, force = true)
+        if (!pass.optBoolean("ok")) {
+            protonForget(ctx, id)
+            return pass
+        }
+        return JSONObject().put("ok", true)
+    }
+
+    /** An account removed here, and its session ended at Proton. */
+    fun protonForget(ctx: Context, id: String) {
+        val session = Secrets.get(ctx, "session:$id")
+        Accounts.remove(ctx, id)
+        if (!session.isNullOrEmpty()) Relay.protonEnd(session, PATIENCE)
+    }
+
+    /** Seconds left of the login the account in use last got, 0 for none. */
+    fun protonLeft(ctx: Context): Long {
+        val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id") ?: return 0
+        if (!AppFiles.protonAuth(ctx).isFile) return 0
+        val end = Secrets.get(ctx, "pvPassExp:$id")?.toLongOrNull() ?: 0L
+        return (end - System.currentTimeMillis() / 1000).coerceAtLeast(0)
+    }
+
+    /** Not before then: Proton said how long to wait. */
+    @Volatile private var protonHold = 0L
+
+    /**
+     * A login for Proton's servers that is good for a while longer, for the
+     * account in use; bought when the last one nears its end (or [force]).
+     * Hands it to the core, so every Proton exit - the one a tunnel is already
+     * carrying through included - sends the newest. Blocks: call off the main
+     * thread.
+     */
+    @Synchronized
+    fun protonPass(ctx: Context, force: Boolean = false): JSONObject {
+        val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
+            ?: return JSONObject().put("ok", false).put("error", "No Proton VPN account is signed in.")
+        val left = protonLeft(ctx)
+        fun kept(): JSONObject? = Accounts.credentials(ctx, Accounts.PROTON)?.let { (user, pass) ->
+            Relay.setProtonLogin(user, pass)
+            JSONObject().put("ok", true).put("user", user).put("pass", pass)
+        }
+        if (!force && left > Relay.protonPassMarginSeconds()) kept()?.let { return it }
+
+        val now = System.currentTimeMillis() / 1000
+        val got = if (now < protonHold) {
+            JSONObject().put("ok", false).put("error", "Proton asked to wait ${protonHold - now} s before asking again.")
+        } else protonSigned(ctx, id) { JSONObject(Relay.protonPassJSON(it, PATIENCE)) }
+        if (!got.optBoolean("ok")) {
+            val wait = got.optLong("retryAfter")
+            if (wait > 0) protonHold = now + wait
+            // One that failed to be replaced early is still good.
+            if (!force && left > 30 && !got.optBoolean("over")) kept()?.let { return it }
+            return got
+        }
+        // From its length, on this phone's clock, which may be wrong.
+        Secrets.put(ctx, "pvPassExp:$id", (System.currentTimeMillis() / 1000 + got.optLong("seconds")).toString())
+        Secrets.put(ctx, "proxyUser:$id", got.optString("user"))
+        Secrets.put(ctx, "proxyPass:$id", got.optString("password"))
+        Accounts.writeActive(ctx, Accounts.PROTON)
+        return kept() ?: JSONObject().put("ok", false).put("error", "This phone could not keep Proton's login.")
+    }
+
+    /**
+     * Proton's servers for the account in use, [perCity] to a city, written already
+     * pinned: its list carries each one's own address. A free account gets
+     * the free servers, a paid one the others.
+     */
+    @Synchronized
+    fun proton(ctx: Context, perCity: Int): JSONObject {
+        val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
+            ?: return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN first.")
+        return protonSigned(ctx, id) { JSONObject(Relay.protonServersJSON(it, PATIENCE, perCity.toLong())) }
+            .also { keepPlan(ctx, id, it) }
+    }
+
+    /** Asks Proton what this account's plan is now, and keeps the answer. */
+    @Synchronized
+    fun protonPlan(ctx: Context, id: String): Boolean =
+        protonSigned(ctx, id) { JSONObject(Relay.protonPlanJSON(it, PATIENCE)) }
+            .also { keepPlan(ctx, id, it) }.optBoolean("ok")
+
+    /** The plan, on the account's row and in its session, which is what asks for the list. */
+    private fun keepPlan(ctx: Context, id: String, got: JSONObject) {
+        val plan = got.optJSONObject("plan") ?: return
+        Secrets.put(ctx, "session:$id", got.optString("session"))
+        Accounts.setPlan(ctx, id, plan)
     }
 
     /**

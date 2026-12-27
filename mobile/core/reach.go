@@ -27,8 +27,14 @@ type ReachRec struct {
 	Why    string   `json:"why,omitempty"`
 	At     int64    `json:"at"`
 	Opened *float64 `json:"opened,omitempty"`
-	// "tls" for a handshake alone, "login" when the credentials were sent.
+	// "tls" for a handshake alone, "login" when the credentials were sent,
+	// "ping" when a run was stopped before either.
 	Check string `json:"check,omitempty"`
+	// What it carried up through the server, in KB/s, when a run asked
+	// (CarrySize); Throttled when it answered and that was under CarryMin.
+	// The desktop's `up` and `throttled`.
+	Up        *int `json:"up,omitempty"`
+	Throttled bool `json:"throttled,omitempty"`
 }
 
 // Answered is whether this exit is known to work - `ok` true and nothing
@@ -38,9 +44,11 @@ func (r ReachRec) Answered() bool { return r.OK != nil && *r.OK }
 
 // LoadReach reads the store. Unreadable is empty, deliberately: the app has
 // to work having never tested anything, and that is the same state.
-func LoadReach() map[string]ReachRec {
+func LoadReach() map[string]ReachRec { return loadReachAt(ReachPath()) }
+
+func loadReachAt(path string) map[string]ReachRec {
 	out := map[string]ReachRec{}
-	b, err := os.ReadFile(ReachPath())
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return out
 	}

@@ -5,9 +5,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,13 +30,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.erelay.relay.data.QUICK
@@ -43,23 +50,28 @@ import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
 import kotlinx.coroutines.delay
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
-
-private val FILL = Brush.horizontalGradient(listOf(Color(0xFF1FCF8F), Color(0xFF22BFAE)))
-private val INK = Color(0xFF04201A)
 
 /**
  * Testing servers, as the desktop's pill in the country list: which servers
  * are alive on this line, over the whole list, signing in to nothing.
  *
- * At rest a quiet chip. Running, it is filled - a saturated teal that leans
- * green - with dark ink, and the numbers in it are the progress; the needle of
- * its gauge, and only the needle, turns by how far the run has got. When it
- * ends it ticks, says how many are alive, and goes back to being a chip.
+ * At rest a quiet outline. Running, a light goes round that outline, as it
+ * does round a country's bolt: the same thing is happening, over the whole
+ * list. The numbers in it are the progress, and the needle of its gauge turns
+ * by how far the run has got. When it ends it ticks, says how many are alive
+ * with its border lit all the way, and goes back to being an outline.
  * Holding it says what it is for.
+ *
+ * Stopping takes two presses: the first turns it into STOP? for two seconds
+ * ([StopFace]), the second, while it says so, stops the run. A run is a minute
+ * long, and the pill is under the thumb that started it. Until what is in the
+ * air has landed it says Stopping, and the light goes on round it in red.
  */
 @Composable
-fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: () -> Unit) {
+fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: () -> Unit,
+                relay: Boolean = false) {
     val running = reach.running && reach.code == QUICK
     val other = reach.running && reach.code != QUICK
     var ticked by remember { mutableStateOf(false) }
@@ -70,45 +82,106 @@ fun TestingPill(reach: ReachRun, onRun: () -> Unit, onStop: () -> Unit, onHold: 
             ticked = false
         }
     }
-    val lit = running || ticked
+    var asking by remember { mutableStateOf(false) }
+    val stop = remember { StopAsk() }
+    val source = remember { MutableInteractionSource() }
+    LaunchedEffect(source) {
+        source.interactions.collect { if (it is PressInteraction.Press && !asking) stop.at = it.pressPosition }
+    }
+    // One run of it at a time: asked, then either answered or let go.
+    LaunchedEffect(asking, reach.stopping, running) {
+        when {
+            asking && running && !reach.stopping -> { stop.ask(); asking = false }
+            stop.face.value == 0f && stop.under.value == 1f -> {}
+            reach.stopping -> stop.answer()
+            else -> stop.letGo()
+        }
+    }
+    val haptics = LocalHapticFeedback.current
+    val buzz = LocalFeel.current.haptics
+    val halting = running && reach.stopping
+    // Until it has gone, not only while there is a run: one that stops at once
+    // still lets go of it.
+    val faced by remember { derivedStateOf { stop.face.value > 0f } }
+    val covered by remember { derivedStateOf { stop.face.value >= 1f } }
+    val red by animateFloatAsState(if (halting) 1f else 0f, tween(300), label = "red")
+    // No narrower while it asks: it is held by its right edge, and a shorter
+    // word would pull its left end out from under the thumb.
+    // It draws in once Stopping has taken over.
+    var wide by remember { mutableStateOf(0) }
 
     // Forwards in one smooth move per step; back to nothing in one snap.
     val target = if (running) reach.progress else if (ticked) 1f else 0f
     val p by animateFloatAsState(target,
         if (target == 0f) snap() else tween(900, easing = FastOutSlowInEasing), label = "needle")
-    val fill by animateFloatAsState(if (lit) 1f else 0f, tween(350), label = "fill")
+    val done by animateFloatAsState(if (ticked) 1f else 0f, tween(if (ticked) 120 else 450), label = "done")
     val tick by animateFloatAsState(if (ticked) 1f else 0f, tween(300), label = "tick")
+    // With the relay on, the run dials from the server: the pill wears the
+    // relay chip's green line, as the card on Home does.
+    val relayLine by animateFloatAsState(if (relay) 1f else 0f, tween(420), label = "relayLine")
 
     val label = when {
         ticked -> "${reach.answered} alive"
         running -> when {
+            reach.stopping -> "Stopping…"
             reach.again > 0 -> "Testing ${reach.again} left"
             else -> "Testing ${reach.done}/${reach.total}"
         }
         else -> "Testing servers"
     }
-    val ink = lerp(Tone.text, INK, fill)
+    val ink = lerp(Tone.text, Tone.textMuted, red)
     val shape = CircleShape
-    Row(
+    Box(
         Modifier
             .height(36.dp)
-            .alpha(if (other) 0.45f else 1f)
-            .clip(shape)
-            .background(Tone.card)
-            .border(1.dp, Tone.wash.copy(alpha = 0.1f * (1f - fill)), shape)
-            .background(FILL, alpha = fill)
-            .pointerInput(running, other) {
-                detectTapGestures(
-                    onTap = { if (running) onStop() else if (!other) onRun() },
-                    onLongPress = { onHold() },
-                )
+            .onSizeChanged { if (!asking && stop.hold.value == 0f) wide = it.width }
+            .layout { inner, c ->
+                val own = inner.maxIntrinsicWidth(c.maxHeight)
+                val w = (own + ((wide - own) * stop.hold.value).roundToInt()).coerceAtLeast(own)
+                    .coerceIn(c.minWidth, c.maxWidth)
+                val placed = inner.measure(c.copy(minWidth = w, maxWidth = w))
+                layout(w, placed.height) { placed.place(0, 0) }
             }
-            .padding(start = 11.dp, end = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .alpha(if (other) 0.45f else 1f)
+            .ledRing(running && !asking && !covered, done, if (halting) STOP_INK else Tone.ok)
+            .clip(shape)
+            .border(1.dp + 0.5.dp * relayLine,
+                if (asking || faced) STOP_RED.copy(alpha = 0.38f)
+                else if (running || ticked) lerp(Tone.ok.copy(alpha = 0.24f), STOP_RED.copy(alpha = 0.38f), red)
+                else lerp(Tone.wash.copy(alpha = 0.14f), Tone.teal.copy(alpha = 0.85f), relayLine), shape)
+            .press(shape = shape, sink = true, feel = null, source = source, onHold = onHold) {
+                when {
+                    // Pressed for the run that has just ended by itself: not to start another.
+                    !running && asking -> {}
+                    !running -> if (!other) onRun()
+                    reach.stopping -> {}
+                    asking -> {
+                        if (buzz) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        onStop()
+                        asking = false
+                    }
+                    else -> {
+                        if (buzz) haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        asking = true
+                    }
+                }
+            }
+            .semantics { if (asking) contentDescription = "Stop testing? Press again to stop" },
+        contentAlignment = Alignment.Center,
     ) {
-        Gauge(p, tick, tint = if (lit) INK else Tone.teal)
-        Spacer(Modifier.width(7.dp))
-        Text(label, style = Type.strong.copy(fontSize = 12.5.sp, color = ink), maxLines = 1)
+        Row(
+            Modifier.padding(start = 11.dp, end = 14.dp).graphicsLayer {
+                // Up and away as the word comes in; back up from below when it hands over.
+                alpha = stop.under.value
+                translationY = (if (stop.mark.value > 0f) 11.dp else (-11).dp).toPx() * (1f - stop.under.value)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Gauge(p, tick, tint = lerp(Tone.teal, STOP_INK, red))
+            Spacer(Modifier.width(7.dp))
+            Text(label, style = Type.strong.copy(fontSize = 12.5.sp, color = ink), maxLines = 1)
+        }
+        if (asking || faced) StopFace(stop, Modifier.matchParentSize())
     }
 }
 

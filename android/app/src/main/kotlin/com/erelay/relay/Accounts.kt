@@ -1,7 +1,6 @@
 package com.erelay.relay
 
 import android.content.Context
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -41,9 +40,15 @@ object Accounts {
     // credential. The password is never seen.
     const val FIREFOX = "firefox"
 
+    // Signed in to with a username and password in the app's own form (the
+    // password itself is never sent, nor kept). What is kept is the session
+    // that made, in the `session` slot, and the login its servers take, in the
+    // proxyUser/proxyPass slot: that one lasts ten minutes and is bought anew.
+    const val PROTON = "proton"
+
     private val LABELS = mapOf(
         SURFSHARK to "Surfshark", WINDSCRIBE to "Windscribe", NORDVPN to "NordVPN",
-        FIREFOX to "Firefox VPN",
+        FIREFOX to "Firefox VPN", PROTON to "Proton VPN",
     )
 
     /** "Surfshark", "Windscribe", "NordVPN". */
@@ -185,7 +190,7 @@ object Accounts {
                     (isActive && AppFiles.windscribeAuth(ctx).isFile)
                 NORDVPN -> Secrets.get(ctx, "proxyUser:$id") != null ||
                     (isActive && AppFiles.nordvpnAuth(ctx).isFile)
-                FIREFOX -> Secrets.get(ctx, "session:$id") != null
+                FIREFOX, PROTON -> Secrets.get(ctx, "session:$id") != null
                 else -> hasPassword || (isActive && AppFiles.auth(ctx).isFile)
             }
             out.add(JSONObject().apply {
@@ -270,9 +275,10 @@ object Accounts {
                 NORDVPN ->
                     !Secrets.get(ctx, "proxyUser:$id").isNullOrEmpty() &&
                         !Secrets.get(ctx, "proxyPass:$id").isNullOrEmpty()
-                // Firefox's stays good as long as its refresh token does; a
-                // pass is bought when it is needed.
-                FIREFOX -> !Secrets.get(ctx, "session:$id").isNullOrEmpty()
+                // Firefox's stays good as long as its refresh token does, and
+                // Proton's as long as its session; a pass is bought when it is
+                // needed.
+                FIREFOX, PROTON -> !Secrets.get(ctx, "session:$id").isNullOrEmpty()
                 else ->
                     a.optBoolean("hasPassword") && !Secrets.get(ctx, "pw:$id").isNullOrEmpty()
             }
@@ -336,6 +342,14 @@ object Accounts {
         return found
     }
 
+    /** The session an account already here signs in with, or null. */
+    fun sessionOf(ctx: Context, provider: String, username: String): String? {
+        val all = rows(load(ctx))
+        return (0 until all.length()).map { all.getJSONObject(it) }.firstOrNull {
+            it.optString("provider") == provider && it.optString("username").equals(username, ignoreCase = true)
+        }?.let { Secrets.get(ctx, "session:" + it.optString("id")) }
+    }
+
     /** Make an existing account the one in use. */
     fun activate(ctx: Context, id: String): JSONObject? {
         val state = load(ctx)
@@ -376,12 +390,24 @@ object Accounts {
         return gone
     }
 
+    /**
+     * A sign-in its provider has ended: what it signed in with goes, and the
+     * account stays, shown as signed out.
+     */
+    fun signedOut(ctx: Context, id: String) {
+        val a = row(load(ctx), id) ?: return
+        val provider = a.optString("provider")
+        Secrets.dropAll(ctx, id)
+        if (active(ctx, provider)?.optString("id") == id) credentialFile(ctx, provider).delete()
+    }
+
     // -- where the rest of the app reads it ------------------------------------
 
     private fun credentialFile(ctx: Context, provider: String): File = when (provider) {
         WINDSCRIBE -> AppFiles.windscribeAuth(ctx)
         NORDVPN -> AppFiles.nordvpnAuth(ctx)
         FIREFOX -> AppFiles.firefoxAuth(ctx)
+        PROTON -> AppFiles.protonAuth(ctx)
         else -> AppFiles.auth(ctx)
     }
 
@@ -397,7 +423,7 @@ object Accounts {
     fun writeActive(ctx: Context, provider: String) {
         val a = active(ctx, provider) ?: return
         val id = a.optString("id")
-        val pair = if (provider == WINDSCRIBE || provider == NORDVPN || provider == FIREFOX) {
+        val pair = if (provider != SURFSHARK) {
             val user = Secrets.get(ctx, "proxyUser:$id")
             val pass = Secrets.get(ctx, "proxyPass:$id")
             if (user.isNullOrEmpty() || pass.isNullOrEmpty()) null else user to pass

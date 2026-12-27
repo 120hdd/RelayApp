@@ -47,7 +47,9 @@ func (c *Client) dead() ([]deadRow, map[string]string) {
 		return rows, why
 	}
 
-	reach := core.LoadReach()
+	// This line's records, whatever the vantage: an exit is set aside for
+	// what the phone found, never for what the relay found.
+	reach := core.LoadReachHere()
 	folder := core.PinnedDir()
 	tag := filepath.Base(folder)
 
@@ -60,7 +62,7 @@ func (c *Client) dead() ([]deadRow, map[string]string) {
 		}
 		city := cat.NoteCity(s.File)
 		if city == "" {
-			city = core.CityName(s.City)
+			city = core.CityNameIn(s.Country, s.City)
 		}
 		rows = append(rows, deadRow{
 			File: s.File, Folder: folder, Tag: tag,

@@ -93,6 +93,9 @@ KEEP = (
     '.state/nordvpn-meta.json',
     '.state/firefox-meta.json',
     '.state/firefox-state.json',
+    '.state/proton-meta.json',
+    '.state/proton-state.json',
+    '.state/proton-fleet.json',
     '.state/reach.json',           # what the last timing run measured
     '.state/owners.tsv',           # fallback only, as with .ovpn-auth below
     '.state/tunnel',               # which CDN addresses answered, and when
@@ -100,6 +103,8 @@ KEEP = (
     '.nordvpn-auth',               # and NordVPN's
     '.firefox-auth',               # Firefox VPN's pass, and what renews it
     '.firefox-account',
+    '.proton-auth',                # Proton VPN's, and what renews it
+    '.proton-account',
     '.ovpn-auth',                  # fallback only - see restore_user_data
     '.state/dropped.json',         # where each set-aside exit came from
     'pinned',                      # what a pin run resolved - minutes of it
@@ -430,7 +435,8 @@ def _safe_public_server(path):
 def version_string():
     """Product version used both in the PE metadata and by SignPath policy."""
     value = os.environ.get('RELAY_VERSION', '0.0.0-dev').strip()
-    # Release tags are desktop-v1.2.3; the app's own version is the 1.2.3.
+    # Release tags are v1.2.3 (desktop-v1.2.3 before 0.5.0); the app's own
+    # version is the 1.2.3.
     if value.lower().startswith('desktop-'):
         value = value[len('desktop-'):]
     return value[1:] if value.lower().startswith('v') else value
@@ -466,10 +472,11 @@ def audit_public_output(out):
     """Stop before packaging if user data somehow crossed into the build."""
     forbidden = (
         '.env', '.ovpn-auth', '.windscribe-auth', '.nordvpn-auth', '.state',
-        '.firefox-auth', '.firefox-account',
+        '.firefox-auth', '.firefox-account', '.proton-auth', '.proton-account',
         'accounts.json', 'settings.json', 'windscribe.json',
         'windscribe-meta.json', 'surfshark-meta.json', 'nordvpn-meta.json',
         'firefox-meta.json', 'firefox-state.json',
+        'proton-meta.json', 'proton-state.json', 'proton-fleet.json',
         'owners.tsv', 'reach.json', 'dropped.json',
         'pinned', 'success', 'dropped', 'windscribe',
     )
@@ -501,7 +508,7 @@ DEMO_NAME = 'RelayDemo'
 # Never copied into the demo: anything that is somebody's data rather than
 # part of the program. The demo keeps its own under LocalAppData\RelayDemo.
 DEMO_SKIP = {'.ovpn-auth', '.windscribe-auth', '.nordvpn-auth', '.firefox-auth',
-             '.firefox-account', '.env', '.state', 'servers',
+             '.firefox-account', '.proton-auth', '.proton-account', '.env', '.state', 'servers',
              'pinned', 'configs', 'windscribe', 'dropped', 'accounts.json',
              'settings.json'}
 
@@ -613,14 +620,21 @@ def main():
         # What changed in each release: the window shown once after updating.
         '--add-data', f'{os.path.join(ROOT, "whatsnew.json")}{sep}.',
         '--hidden-import', 'whatsnew',
+        '--hidden-import', 'report',
         '--hidden-import', 'winproxy',
         '--hidden-import', 'winwindow',
         '--hidden-import', 'oneinstance',
         '--hidden-import', 'windscribe',
         '--hidden-import', 'nordvpn',
         '--hidden-import', 'nordwindow',
+        '--hidden-import', 'surfsharkwindow',
         '--hidden-import', 'firefox',
         '--hidden-import', 'firefoxwindow',
+        '--hidden-import', 'proton',
+        '--hidden-import', 'protonwindow',
+        '--hidden-import', 'protonsrp',
+        '--hidden-import', 'bcrypt',
+        '--hidden-import', 'linepage',
         '--hidden-import', 'engine',
         '--hidden-import', 'countries',
         '--hidden-import', 'paths',
@@ -634,6 +648,10 @@ def main():
         '--hidden-import', 'updates',
         '--hidden-import', 'phoneexport',
         '--hidden-import', 'multi',
+        '--hidden-import', 'quickpin',
+        # Takes Explorer's download mark off the bundle before .NET loads
+        # Python.Runtime.dll, which it refuses when marked (issue #22).
+        '--hidden-import', 'webmark',
         # Named like the rest of them. main.py imports it, but every
         # local module here is declared rather than discovered, and one
         # that is not is a build that runs and a window that cannot

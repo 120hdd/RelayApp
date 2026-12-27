@@ -23,7 +23,7 @@ import (
 // Identical to engine.py's CONFIG, and it has to stay identical: a phone that
 // grouped its exits differently from the desktop that pinned them would show a
 // different world for the same folder.
-var configName = regexp.MustCompile(`^(?:(\d+\.\d+)s-)?([a-zA-Z]{2})-([a-zA-Z]{3})\.(?i:prod|ws|nv|fx)\.`)
+var configName = regexp.MustCompile(`^(?:(\d+\.\d+)s-)?([a-zA-Z]{2})-([a-zA-Z]{3})\.(?i:prod|ws|nv|fx|pv)\.`)
 
 // windscribeMark is what tells the two providers apart. Windscribe's configs
 // carry `.ws.` where Surfshark's carry `.prod.`.
@@ -138,6 +138,9 @@ func providerOf(name string) string {
 	if strings.Contains(name, fxMark) {
 		return "firefox"
 	}
+	if strings.Contains(name, protonMark) {
+		return "proton"
+	}
 	return "surfshark"
 }
 
@@ -174,9 +177,9 @@ func (c *Catalogue) note(file string) WsNote { return c.notes[ConfigStem(file)] 
 // beside it, so a city still groups correctly when the notes are missing - it
 // just reads as its code. engine.py's city_of.
 func (c *Catalogue) cityOf(s Server) (key, name string) {
-	name = c.note(s.File).City
+	name = c.NoteCity(s.File)
 	if name == "" {
-		name = CityName(s.City)
+		name = CityNameIn(s.Country, s.City)
 	}
 	return CityKey(name), name
 }
@@ -235,6 +238,7 @@ func (c *Catalogue) Pool(code string) []Server {
 	where, via, _ := strings.Cut(code, ":")
 	where, city, _ := strings.Cut(where, "/")
 	where = Canon(where)
+	city = c.cityNow(where, city)
 
 	var out []Server
 	for _, s := range c.Servers() {
@@ -252,6 +256,34 @@ func (c *Catalogue) Pool(code string) []Server {
 		out = append(out, s)
 	}
 	return out
+}
+
+// cityNow is the key of a city picked under a name it no longer has: its
+// three letters from before it was in the table, the country's name Mozilla
+// gives, or the wrong town. A pick is kept for months, and "no servers" was
+// the answer to one of those. The desktop's renamed_cities.
+func (c *Catalogue) cityNow(country, city string) string {
+	if city == "" {
+		return city
+	}
+	now := ""
+	for _, s := range c.all {
+		if country != "" && country != "auto" && s.Country != country {
+			continue
+		}
+		key, _ := c.cityOf(s)
+		if key == city {
+			return city
+		}
+		if now == "" && (strings.ToLower(s.City) == city || CityKey(CityName(s.City)) == city ||
+			CityKey(c.note(s.File).City) == city) {
+			now = key
+		}
+	}
+	if now == "" {
+		return city
+	}
+	return now
 }
 
 // quick is one exit per country: enough to put a time on every row of the
@@ -610,5 +642,13 @@ func NameParts(name string) (country, city string, ok bool) {
 }
 
 // NoteCity is the published name for the city a config is in, or "" when
-// nothing was published about it.
-func (c *Catalogue) NoteCity(file string) string { return c.note(file).City }
+// nothing was published about it. Mozilla publishes the country in its place,
+// and the server's own name says the town.
+func (c *Catalogue) NoteCity(file string) string {
+	if _, host, ok := strings.Cut(file, fxMark); ok {
+		if at := fxCity(host); at != "" {
+			return at
+		}
+	}
+	return c.note(file).City
+}

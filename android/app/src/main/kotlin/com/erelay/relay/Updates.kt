@@ -12,22 +12,23 @@ import java.net.URL
  * Most copies arrive re-shared rather than from the releases page, and one
  * that never hears of a newer build stays on the one it came with.
  *
- * Android's own tags only (android-v*): the desktop's are not this app's to
- * offer. While connected the request goes through the tunnel like anything
+ * From 0.5.0 one release, v1.2.3, holds every app. Before that Android had
+ * tags of its own, android-v1.2.3; desktop-v* is not this app's to offer.
+ * While connected the request goes through the tunnel like anything
  * else the phone sends.
  */
 object Updates {
 
-    const val PAGE = "https://github.com/120hdd/ovpn-pin/releases"
+    const val PAGE = "https://github.com/120hdd/RelayApp/releases"
 
     /**
      * By the repository's number, not its name: the project has moved between
-     * owners (ERelay/ovpn-pin answers 301 to where it is now), and a copy
-     * that asks by name stops hearing of new versions the day the old name
+     * owners and names (ERelay/ovpn-pin and 120hdd/ovpn-pin answer 301 to
+     * where it is now), and a copy that asks by name stops hearing of new versions the day the old name
      * is taken by somebody else.
      */
     private const val RELEASES = "https://api.github.com/repositories/1338867525/releases?per_page=30"
-    private val TAG = Regex("^android-v(\\d+(?:\\.\\d+){0,3})$")
+    private val TAG = Regex("^(?:android-)?v(\\d+(?:\\.\\d+){0,3})$")
 
     /** What the button says. [newer] is null when nothing could be compared. */
     data class Answer(val ok: Boolean, val latest: String = "", val url: String = PAGE,
@@ -47,7 +48,7 @@ object Updates {
         return ""
     }
 
-    /** "1.2.3" or "android-v1.2.3" as four numbers; null for anything else. */
+    /** "1.2.3", "v1.2.3" or "android-v1.2.3" as four numbers; null for anything else. */
     fun parse(version: String): List<Int>? {
         var text = version.trim()
         TAG.matchEntire(text)?.let { text = it.groupValues[1] }
@@ -70,6 +71,8 @@ object Updates {
             if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
             val tag = r.optString("tag_name")
             if (!TAG.matches(tag)) continue
+            // A shared release may be made for the computers alone.
+            if (!tag.startsWith("android-") && apkOf(r).isEmpty()) continue
             val v = parse(tag) ?: continue
             val url = r.optString("html_url").takeIf { it.startsWith("https://github.com/") } ?: PAGE
             if (best == null || after(v, best.first)) best = Triple(v, tag, url)

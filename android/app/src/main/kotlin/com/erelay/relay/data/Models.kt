@@ -48,8 +48,12 @@ data class LanShareState(
     val port: Int = 0,
     /** This phone's addresses on the networks it is on; the other device types one. */
     val addrs: List<String> = emptyList(),
-    val clients: Int = 0,
-)
+    /** Let in or turned away already. */
+    val guests: List<com.erelay.relay.ShareGuest> = emptyList(),
+) {
+    /** How many are using it: one still waiting for an answer is connected too, and is not. */
+    val using get() = guests.count { it.ok && it.now }
+}
 
 /** How the app looks and answers a touch, as Settings → Look and feel has it. */
 data class Feel(
@@ -61,6 +65,18 @@ data class Feel(
     /** "signal": red, yellow, green. "desktop": app.css's lavender at rest. */
     val orbColors: String = "signal",
 )
+
+/**
+ * Whether opening the app may connect by itself, from how the last connect
+ * ended. An account that was turned away is left alone until its time is up:
+ * nobody pressed anything, and knocking early is what locks it.
+ */
+fun mayConnectOnOpen(mode: Mode, failure: String, now: Long): Boolean = when (mode) {
+    Mode.OFF -> true
+    Mode.FAIL -> !failure.startsWith("credentials-refused") &&
+        com.erelay.relay.ui.turnedAwayUntil(failure) <= now
+    else -> false
+}
 
 /** Getting a newly signed-in provider's servers ready: fetch, then pin. */
 data class Setup(
@@ -87,6 +103,23 @@ data class Place(val ip: String, val country: String)
  * comes back with an exchange token; this app never sees a password.
  */
 data class NordLogin(val url: String, val attempt: String, val verifier: String)
+
+/**
+ * A Surfshark sign-in in progress: the page that approves [code], and the
+ * [hash] that collects the answer once it has been. The code is good until
+ * [expiresAt], by SystemClock.elapsedRealtime.
+ */
+data class SurfsharkLogin(val url: String, val code: String, val hash: String, val expiresAt: Long)
+
+/**
+ * What asking about a login code came to: still [waiting], or a [token] -
+ * which wants a two-factor code first when [otp] is set. [refused] is an
+ * answer that will not change by asking again.
+ */
+data class SurfsharkCheck(
+    val waiting: Boolean = true, val token: String = "", val otp: Boolean = false,
+    val refused: String = "",
+)
 
 /** The tunnel, as the service last published it. */
 data class Conn(
@@ -256,6 +289,10 @@ data class SplitPlan(
     val mode: SplitMode = SplitMode.OFF,
     /** The Iranian preset: the core's domains and ranges, and its list of Iranian apps. */
     val iran: Boolean = true,
+    /** Lines of that preset taken out of it, as they are written there. */
+    val iranOff: List<String> = emptyList(),
+    /** Lines of the person's own put into it, each as the core normalised it. */
+    val iranOwn: List<String> = emptyList(),
     /** Package names the user picked. */
     val apps: Set<String> = emptySet(),
     /** Domains, addresses and ranges, each as the core normalised it. */
@@ -267,6 +304,46 @@ data class SplitPlan(
     /** Nothing listed at all: Only these would then carry nothing, so it carries everything. */
     val empty get() = !iran && apps.isEmpty() && domains.isEmpty()
 }
+
+/**
+ * Leak protection as saved, and where nobody has ever set it, on whenever
+ * Iranian sites is: that preset starts on, and what goes straight to an
+ * Iranian address over UDP shows it this phone's own. main.py's guard_wanted.
+ */
+fun guardWanted(saved: Boolean?, iran: Boolean): Boolean = saved ?: iran
+
+fun guardWanted(prefs: android.content.SharedPreferences): Boolean = guardWanted(
+    if (prefs.contains("webrtcGuard")) prefs.getBoolean("webrtcGuard", false) else null,
+    prefs.getBoolean("splitIran", true))
+
+/** What became of something typed into the Iranian list. */
+data class IranAdded(
+    val said: Said,
+    /** What went into the list, new or put back. */
+    val lines: List<String>,
+    /** What could not be a rule, left in the field to be fixed. */
+    val left: String,
+)
+
+/** [IranAdded] from the core's four piles. */
+fun iranAdded(
+    add: List<String>, back: List<String>, covered: List<Pair<String, String>>, bad: List<String>,
+): IranAdded {
+    val words = mutableListOf<String>()
+    if (bad.isNotEmpty()) words += "Not a domain, an IPv4 address or a range: ${bad.joinToString(", ")}."
+    if (add.isNotEmpty()) words += if (add.size <= 3) "Added ${add.joinToString(", ")}." else "Added ${add.size}."
+    if (back.isNotEmpty()) words += "Put back ${back.joinToString(", ")}."
+    if (covered.size > 1) words += "${covered.size} were on the list already."
+    covered.singleOrNull()?.let { (v, by) ->
+        words += if (v == by) "$v is on the list already." else "$v is on the list already, under $by."
+    }
+    if (words.isEmpty()) words += "Type a domain, an address or a range."
+    val nothing = add.isEmpty() && back.isEmpty() && covered.isEmpty()
+    return IranAdded(Said(bad.isEmpty() && !nothing, words.joinToString(" ")), add + back, bad.joinToString(" "))
+}
+
+/** Whether a line of the split's lists is an address or a range rather than a name. */
+fun isRange(line: String) = Regex("""\d+(\.\d+){3}(/\d+)?""").matches(line)
 
 /** An app the split tunnel's picker offers: one with an icon in the launcher. */
 data class InstalledApp(
@@ -453,6 +530,8 @@ data class ReachRun(
     val done: Int = 0,
     val total: Int = 0,
     val running: Boolean = false,
+    /** Stop was pressed: what is in the air finishes, and nothing after it starts. */
+    val stopping: Boolean = false,
     val said: String = "",
     /** Which stage a run is in: "pinging", "checking" (a handshake before a
      *  sign-in) or "testing" (the handshake or sign-in the run is about). */
@@ -467,6 +546,11 @@ data class ReachRun(
     val doneAt: Long = 0L,
     /** How many of that run's servers were alive. */
     val answered: Int = 0,
+    /** A Testing servers run: the countries that have answered so far, the
+     *  latest first - the list lifts each to the top as it lands. */
+    val landed: List<String> = emptyList(),
+    /** And the time each of those answered in. */
+    val landedMs: Map<String, Int> = emptyMap(),
 )
 
 // -- parsing ---------------------------------------------------------------
@@ -530,6 +614,26 @@ fun parseCountries(json: String): List<Country> = try {
 } catch (e: Exception) {
     emptyList()
 }
+
+/**
+ * What to take when the chosen server's file is gone from [exits], its
+ * country's: the same server at its new address, or else the quickest of the
+ * same [provider]'s, in the same [city] before anywhere else.
+ */
+fun nextPick(exits: List<Exit>, provider: String, host: String, city: String): Exit? =
+    exits.filter { it.provider == provider }.minWithOrNull(compareBy(
+        { host.isEmpty() || it.host != host }, { it.city != city }, { it.ok != true }, { it.ms ?: Int.MAX_VALUE }))
+
+/** A starred country, and what the quick panel goes to there: a server, or any in it. */
+data class Star(val country: String, val pick: String)
+
+/**
+ * Which of a country's servers its star stands for: the one last chosen there
+ * by hand ([used]: provider, host, city). Null is none of them in particular,
+ * and the country itself is connected to.
+ */
+fun starPick(exits: List<Exit>, used: List<String>?): Exit? =
+    used?.takeIf { it.size == 3 }?.let { (provider, host, city) -> nextPick(exits, provider, host, city) }
 
 fun parseExits(json: String): List<Exit> = try {
     JSONObject(json).optJSONArray("exits").objects().map { e ->
@@ -633,3 +737,20 @@ fun parsePinPlan(o: JSONObject): PinPlan = PinPlan(
         PinBlocker(it.optString("kind"), it.optString("say"))
     },
 )
+
+/**
+ * One step of a Proton VPN sign-in: how it went, and what Proton wants [next] -
+ * "captcha" (the page at [captcha]), "code" for a two-factor code, or "done".
+ * A refusal with "code" is of the code alone, and another can be typed.
+ */
+data class ProtonStep(val said: Said, val next: String = "", val captcha: String = "")
+
+/** Proton's "that is not right", for a password and for a code alike. */
+const val PV_WRONG = 8002
+
+/**
+ * Whether a code that was turned away can be typed again. A wrong one can, and
+ * so can one that got no answer ([status] 0); anything else ended the sign-in.
+ */
+fun protonCodeAgain(status: Int, code: Int): Boolean =
+    status == 0 || (code == PV_WRONG && status != 401)

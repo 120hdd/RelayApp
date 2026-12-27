@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.offset
+import com.erelay.relay.data.LISTED_PINNED
+import com.erelay.relay.data.PROTON_PER_MAX
 import com.erelay.relay.data.PROVIDERS
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,8 +65,9 @@ private enum class Screen(val title: String, val note: String) {
     RELAY("Upstream relay server", "your server between you and the exit"),
     APPS("Apps", ""),
     SITES("Sites", ""),
+    IRAN("Iranian sites", ""),
     SERVERS("Servers", "finding them, pinning them, timing them"),
-    SHARE("Share this connection", "Wi-Fi and hotspot, with a password"),
+    SHARE("Share this connection", "phones and laptops on the same Wi-Fi"),
     EXPORT("Export for phones", "up to 12 servers as one sing-box file"),
     MULTI("Multi connection", "several servers at once, each on its own port"),
     LOOK("App", "haptics, tapping the orb, the tile, motion"),
@@ -94,6 +97,7 @@ fun Prefs(
     onAddAccount: (String) -> Unit,
     onImport: () -> Unit,
     onDrop: () -> Unit,
+    onLinkTv: () -> Unit,
     notice: String,
     feel: com.erelay.relay.data.Feel,
     onFeel: (com.erelay.relay.data.Feel) -> Unit,
@@ -127,14 +131,14 @@ fun Prefs(
         onBack = when {
             screen == Screen.MENU -> null
             prov.isNotEmpty() -> ({ prov = "" })
-            screen == Screen.APPS || screen == Screen.SITES -> ({ screen = Screen.ROUTING })
+            screen == Screen.APPS || screen == Screen.SITES || screen == Screen.IRAN -> ({ screen = Screen.ROUTING })
             else -> ({ screen = Screen.MENU })
         },
-        // The apps are a long list of their own, scrolled lazily.
-        scroll = screen != Screen.APPS,
+        // The apps and the Iranian sites are long lists of their own, scrolled lazily.
+        scroll = screen != Screen.APPS && screen != Screen.IRAN,
     ) {
         when (screen) {
-            Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel) { screen = it }
+            Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel, onLinkTv) { screen = it }
             Screen.ACCOUNTS -> if (prov.isEmpty()) {
                 AccountsList(core, accounts, cards, onAddAccount) { prov = it }
             } else {
@@ -144,9 +148,10 @@ fun Prefs(
             Screen.CONNECTION -> Connection(core, tunnel, allowLan)
             Screen.RELAY -> RelayScreen(core, tunnel)
             Screen.ROUTING -> RoutingScreen(core, allowLan, onApps = { screen = Screen.APPS },
-                onSites = { screen = Screen.SITES })
+                onSites = { screen = Screen.SITES }, onIran = { screen = Screen.IRAN })
             Screen.APPS -> SplitAppsScreen(core)
             Screen.SITES -> SplitSitesScreen(core)
+            Screen.IRAN -> IranSitesScreen(core)
             Screen.SERVERS -> Servers(core, serverCount, countryCount, pinPlan, pinRun,
                 deadCount, asideCount, onImport, onDrop)
             Screen.SHARE -> ShareScreen(core)
@@ -167,7 +172,7 @@ fun Prefs(
 private fun Menu(
     core: RelayCore,
     cards: Map<String, ProviderCard>, accounts: List<Account>, tunnel: TunnelPlan, serverCount: Int,
-    feel: com.erelay.relay.data.Feel, go: (Screen) -> Unit,
+    feel: com.erelay.relay.data.Feel, onLinkTv: () -> Unit, go: (Screen) -> Unit,
 ) {
     val ready = PROVIDERS.count { cards[it]?.usable == true }
     Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,7 +186,7 @@ private fun Menu(
     }
     SetCap("Connection")
     SetGroup {
-        SRow(Screen.ACCOUNTS.title, "Surfshark, Windscribe, NordVPN and Firefox VPN", Glyph.user,
+        SRow(Screen.ACCOUNTS.title, "Surfshark, Windscribe, NordVPN, Firefox and Proton VPN", Glyph.user,
             tag = if (accounts.isNotEmpty()) "${accounts.size}" else null, tagTeal = true) { go(Screen.ACCOUNTS) }
         RowLine()
         SRow(Screen.ROUTING.title, Screen.ROUTING.note, Glyph.route) { go(Screen.ROUTING) }
@@ -195,9 +200,15 @@ private fun Menu(
             }
             RowLine()
         }
-        SRow("Share this connection", "Wi-Fi and hotspot, with a password", Glyph.wifi) { go(Screen.SHARE) }
+        SRow("Share this connection", "phones and laptops on the same Wi-Fi", Glyph.wifi) { go(Screen.SHARE) }
+        RowLine()
+        SRow("Link a TV", "send your accounts to Relay on a television", Glyph.tv, onClick = onLinkTv)
         RowLine()
         PrivacyRows(core)
+        RowLine()
+        val onOpen by core.connectOnOpen.collectAsStateWithLifecycle()
+        SRow("Connect when Relay opens", "to the last place you picked", Glyph.bolt,
+            end = { Toggle(onOpen, { core.setConnectOnOpen(it) }) })
     }
     SetCap("Servers")
     SetGroup {
@@ -361,10 +372,8 @@ private fun AccountsList(
         scope.launch {
             said = when (action) {
                 "servers" -> when (provider) {
-                    Accounts.SURFSHARK -> core.surfsharkServers()
-                    Accounts.NORDVPN -> core.nordServers()
-                    Accounts.FIREFOX -> core.firefoxServers()
-                    else -> core.windscribeServers()
+                    in LISTED_PINNED -> core.pinnedServers(provider)
+                    else -> core.quickServers(provider)
                 }
                 "refresh" -> core.windscribeRefresh()
                 else -> null
@@ -483,6 +492,9 @@ private fun AddTile(onClick: () -> Unit) {
     }
 }
 
+/** Most addresses a Surfshark name is pinned to from its page (the desktop's PER_HOST_MAX). */
+private const val SS_PER_MAX = 10
+
 /**
  * One provider's page: its mark and how it stands, the three steps, its
  * accounts with Add another, and the servers - get them, pin them.
@@ -505,10 +517,8 @@ private fun ProviderPage(
         scope.launch {
             said = when (action) {
                 "servers" -> when (provider) {
-                    Accounts.SURFSHARK -> core.surfsharkServers()
-                    Accounts.NORDVPN -> core.nordServers()
-                    Accounts.FIREFOX -> core.firefoxServers()
-                    else -> core.windscribeServers()
+                    in LISTED_PINNED -> core.pinnedServers(provider)
+                    else -> core.quickServers(provider)
                 }
                 "pin" -> core.pinFor(provider).let { if (it.ok) core.startPin().takeIf { s -> !s.ok } else it }
                 "pin-direct" -> core.pinFor(provider).let {
@@ -576,8 +586,24 @@ private fun ProviderPage(
     SetCap("Servers")
     SetGroup {
         SRow(if (card.servers == 0 && card.waiting == 0) "Get servers" else "Update servers",
-            if (busy == "servers") "downloading the list…" else "download the newest list", Glyph.refresh,
+            when {
+                busy != "servers" -> if (provider in LISTED_PINNED)
+                    "download the newest list" else "download the newest list, pinned as it comes"
+                run.running -> "pinning ${run.done} of ${run.total}…"
+                else -> "downloading the list…"
+            }, Glyph.refresh,
             onClick = { if (busy.isEmpty()) act("servers") })
+        // How many addresses each Surfshark name is pinned to: its names
+        // answer two a lookup, and more come from asking as other regions.
+        if (provider == Accounts.SURFSHARK) {
+            val plan by core.pinPlan.collectAsStateWithLifecycle()
+            RowLine()
+            SRow("Addresses per server",
+                "${plan.maxIps} per server - the next update adds the rest", Glyph.pin,
+                end = { Stepper(plan.maxIps.coerceIn(1, SS_PER_MAX), enabled = !run.running, onChange = {
+                    scope.launch { core.setPinRoute(maxIps = it.coerceIn(1, SS_PER_MAX)) }
+                }) })
+        }
         // How many of each city NordVPN lists are kept: any number, or all.
         if (provider == Accounts.NORDVPN) {
             val per by core.nordPerCity.collectAsStateWithLifecycle()
@@ -591,6 +617,14 @@ private fun ProviderPage(
             SRow("Every server in each city", "about 5,100 in all", Glyph.globe,
                 end = { Toggle(per == 0, { on -> core.setNordPerCity(if (on) 0 else 10) }) })
         }
+        // The same for Proton's, whose list says nothing about load.
+        if (provider == Accounts.PROTON) {
+            val per by core.protonPerCity.collectAsStateWithLifecycle()
+            RowLine()
+            SRow("Servers per city", "more to fall back on, but a longer test - the next update applies it",
+                Glyph.layers,
+                end = { Stepper(per, max = PROTON_PER_MAX, onChange = { core.setProtonPerCity(it) }) })
+        }
         // NordVPN's list carries each server's own address, so its configs are
         // written already pinned - there is no separate pin step for it.
         if (provider == Accounts.FIREFOX) {
@@ -600,7 +634,9 @@ private fun ProviderPage(
         }
         // Mozilla's names are Fastly's own, with one address each, so its
         // configs are written pinned as well.
-        if (provider != Accounts.NORDVPN && provider != Accounts.FIREFOX) {
+        // Get servers pins as it fetches now, as NordVPN's do; this is only
+        // for configs still waiting, from an import or a run that stopped.
+        if (provider !in LISTED_PINNED && card.waiting > 0) {
             RowLine()
             SRow("Pin servers",
                 when {
@@ -717,12 +753,12 @@ private fun AccountLine(a: Account, brand: Color, onUse: () -> Unit, onRemove: (
                     else -> Tone.work
                 }))
                 Spacer(Modifier.width(6.dp))
-                // "Free · 3.2 of 10 GB used" or "Pro" for Windscribe: which
-                // server list it gets, and how much of a free month is gone.
+                // "Free · 3.2 of 10 GB used" or "Pro" for Windscribe, "Free" or
+                // the plan's name for Proton VPN: which server list it gets.
                 Text(listOfNotNull(a.username.takeIf { a.label.isNotEmpty() },
                     a.usage.takeIf { it.isNotEmpty() },
                     when {
-                        a.usage.isNotEmpty() -> null
+                        a.usage.isNotEmpty() && a.signedIn -> null
                         a.signedIn -> "signed in"
                         else -> "not signed in"
                     }).joinToString(" · "),
@@ -1050,6 +1086,15 @@ private fun Look(feel: com.erelay.relay.data.Feel, onFeel: (com.erelay.relay.dat
             "The live wave of what is going up and down while connected.",
             feel.meter) { onFeel(feel.copy(meter = it)) }
     }
+
+    // A box that says it is a tablet opens here, and has a remote and no finger.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    if (remember { com.erelay.relay.Device.mayBeBox(ctx) }) Pane(icon = Glyph.tv, title = "Television") {
+        ToggleRow("TV layout",
+            "For a TV box that opened this phone layout: one made for a remote. It is switched back " +
+                "there, under Settings, This TV.",
+            false) { if (it) com.erelay.relay.ui.tv.useTvLayout(ctx, true) }
+    }
 }
 
 /** One theme as a little picture of itself: its page, a card on it, its light. */
@@ -1095,14 +1140,13 @@ private fun About(core: RelayCore) {
         Line("Data", core.dataFolder)
     }
 
-    // Asked only when pressed: nothing here runs on its own.
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<com.erelay.relay.Updates.Answer?>(null) }
     Pane(icon = Glyph.refresh, title = "Updates",
-        help = "One request to GitHub for the public list of releases, only when you press the " +
-            "button. Nothing about this phone is sent with it.") {
+        help = "One request to GitHub for the public list of releases, when you press the button " +
+            "and by itself every six hours. Nothing about this phone is sent with it.") {
         val a = answer
         Text(when {
             asking -> "Asking GitHub…"
@@ -1134,6 +1178,34 @@ private fun About(core: RelayCore) {
             }, enabled = !asking)
         }
     }
+
+    // The text first, to read and change; GitHub's own form after (Report.kt).
+    var report by rememberSaveable { mutableStateOf<String?>(null) }
+    Pane(icon = Glyph.alert, title = "Report a problem",
+        help = "Issues are public, and you need a GitHub account. Passwords, account names, addresses " +
+            "and the sites you visited are left out. Nothing is sent until you submit it on GitHub.") {
+        val text = report
+        if (text == null) {
+            Text("Writes down the version, your switches and the last errors, for you to read and " +
+                "open as an issue on GitHub.", style = Type.small.copy(color = Tone.textMuted))
+            ButtonRow { Btn("Write the report", { report = core.reportText() }) }
+        } else {
+            Field(text, { report = it }, "", mono = true, lines = 12)
+            ButtonRow {
+                Btn("Open on GitHub", {
+                    core.copy(text)
+                    try {
+                        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(com.erelay.relay.Report.issueUrl(
+                                "Problem report: Relay ${core.appVersion} on Android", text))))
+                    } catch (e: Exception) {
+                        // No browser: the text is on the clipboard all the same.
+                    }
+                }, strong = true)
+                Btn("Copy", { core.copy(text) }, icon = Glyph.copy)
+            }
+        }
+    }
 }
 
 @Composable
@@ -1146,14 +1218,14 @@ private fun Line(label: String, value: String) {
 
 /** A number with a minus and a plus: how many, when the answer is a count. */
 @Composable
-private fun Stepper(value: Int, enabled: Boolean = true, onChange: (Int) -> Unit) {
+private fun Stepper(value: Int, enabled: Boolean = true, max: Int = 500, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(Glyph.minus, "One fewer", { onChange((value - 1).coerceAtLeast(1)) },
             size = 40.dp, enabled = enabled && value > 1)
         Text(value.toString(), style = Type.strong.copy(fontFamily = com.erelay.relay.ui.theme.Mono,
             color = if (enabled) Tone.text else Tone.textOff),
             modifier = Modifier.widthIn(min = 34.dp), textAlign = TextAlign.Center)
-        IconButton(Glyph.plus, "One more", { onChange((value + 1).coerceAtMost(500)) },
-            size = 40.dp, enabled = enabled && value < 500)
+        IconButton(Glyph.plus, "One more", { onChange((value + 1).coerceAtMost(max)) },
+            size = 40.dp, enabled = enabled && value < max)
     }
 }

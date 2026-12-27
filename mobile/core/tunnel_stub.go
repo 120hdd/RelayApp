@@ -20,6 +20,7 @@ func StartTunnel(int, int, Way) (*Tunnel, error) { return nil, ErrNoTunnelHere }
 
 func (t *Tunnel) Exit() string      { return "" }
 func (t *Tunnel) HostsJSON() string { return `{"live":false,"rows":[]}` }
+func (t *Tunnel) OpenText() string  { return "" }
 func (t *Tunnel) Close() error      { return nil }
 
 func (t *Tunnel) SetWay(Way) error             { return ErrNoTunnelHere }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +40,7 @@ import com.erelay.relay.data.InstalledApp
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
 import com.erelay.relay.data.SplitMode
+import com.erelay.relay.data.isRange
 import com.erelay.relay.ui.theme.Mono
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
@@ -61,10 +63,21 @@ private val SPLIT_SAID = mapOf(
     SplitMode.ONLY to "Only what is listed here goes through Relay. Everything else goes straight out.",
 )
 
+/** Why Iranian sites turns Leak protection on, and what is open while it is off. */
+internal fun leakSaid(guard: Boolean, mode: SplitMode): String {
+    val how = if (mode == SplitMode.BYPASS)
+        "an app can reach an Iranian address straight from this ${com.erelay.relay.Device.word} over WebRTC and learn your real address"
+    else "your browser can give away your real address over WebRTC"
+    return if (guard) "Leak protection is on with Iranian sites. Without it, $how."
+        else "Leak protection is off: $how. Turn it on in Settings."
+}
+
 @Composable
-fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> Unit, onSites: () -> Unit) {
+fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> Unit, onSites: () -> Unit,
+                              onIran: () -> Unit) {
     val plan by core.split.collectAsStateWithLifecycle()
     val pending by core.splitPending.collectAsStateWithLifecycle()
+    val guard by core.webrtcGuard.collectAsStateWithLifecycle()
     var lanSaid by remember { mutableStateOf("") }
 
     SetCap("If it drops")
@@ -94,8 +107,15 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
         }
         Column(Modifier.alpha(if (plan.mode == SplitMode.OFF) 0.45f else 1f)) {
             RowLine()
-            SRow("Iranian sites and apps", "banks, shops and apps that refuse a foreign address",
-                Glyph.mapPin, end = { Toggle(plan.iran, { core.setSplitIran(it) }) })
+            SRow("Iranian sites and apps", listOfNotNull(
+                "banks, shops and apps that refuse a foreign address",
+                plan.iranOwn.size.takeIf { it > 0 }?.let { "$it added" },
+                plan.iranOff.size.takeIf { it > 0 }?.let { "$it taken out" }).joinToString(" · "),
+                Glyph.mapPin, end = {
+                    Toggle(plan.iran, { core.setSplitIran(it) })
+                    Spacer(Modifier.width(8.dp))
+                    Icon(Glyph.chevRight, null, Modifier.size(15.dp), tint = Tone.textOff)
+                }, onClick = onIran)
             RowLine()
             SRow("Apps", when (plan.apps.size) {
                 0 -> "none chosen"
@@ -116,6 +136,11 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
                 modifier = Modifier.padding(horizontal = 4.dp))
         pending -> SaidLine("Changed while connected: used from the next connect.",
             modifier = Modifier.padding(horizontal = 4.dp))
+    }
+    // Off, the preset does nothing on a phone, and there is nothing to explain.
+    if (plan.iran && plan.mode != SplitMode.OFF) {
+        Text(leakSaid(guard, plan.mode), style = Type.rowNote,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
     }
 }
 
@@ -223,5 +248,85 @@ fun ColumnScope.SplitSitesScreen(core: RelayCore) {
                 }
             }
         }
+    }
+}
+
+/**
+ * Routing → Iranian sites: the preset's domains and address ranges, the
+ * person's own added on top, and any line of it taken out. The desktop's
+ * page of the same name.
+ */
+@Composable
+fun ColumnScope.IranSitesScreen(core: RelayCore) {
+    val plan by core.split.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val lists by produceState<Pair<List<String>, List<String>>?>(null) { value = core.iranLists() }
+    var ranges by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    var said by remember { mutableStateOf<Said?>(null) }
+
+    val (names, nets) = remember(plan.iranOwn) { plan.iranOwn.partition { !isRange(it) } }
+    val preset = lists?.let { if (ranges) it.second else it.first }.orEmpty()
+    val own = if (ranges) nets else names
+    val off = remember(plan.iranOff) { plan.iranOff.toSet() }
+    val shown = remember(preset, own, query) {
+        val q = query.trim().lowercase()
+        // The person's own first: they are few, and the list is long.
+        (own.map { it to true } + preset.filter { it !in own }.map { it to false })
+            .filter { q.isEmpty() || q in it.first }
+    }
+
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Field(text, { text = it; said = null }, "example.com or 5.160.0.0/16", Modifier.weight(1f), mono = true)
+            Spacer(Modifier.width(8.dp))
+            Btn("Add", {
+                scope.launch {
+                    val got = core.addIran(text)
+                    said = got.said
+                    text = got.left
+                    got.lines.firstOrNull()?.let { ranges = isRange(it); query = "" }
+                }
+            }, enabled = text.isNotBlank(), strong = true)
+        }
+        said?.let { SaidLine(it.text, bad = !it.ok, modifier = Modifier.padding(horizontal = 4.dp)) }
+        if (!plan.iran || plan.mode == SplitMode.OFF) {
+            SaidLine(if (!plan.iran) "Iranian sites is switched off in Routing, so this list is not in use."
+                else "The split tunnel is off in Routing, so this list is not in use.",
+                modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        Segment(listOf(false, true), ranges, { r ->
+            val n = lists?.let { (if (r) it.second.size + nets.size else it.first.size + names.size) }
+            (if (r) "Ranges" else "Domains") + if (n == null) "" else " · $n"
+        }, { ranges = it })
+        Spacer(Modifier.height(8.dp))
+        Field(query, { query = it }, "Search the list")
+        Spacer(Modifier.height(8.dp))
+    }
+    LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp)) {
+        if (lists != null && shown.isEmpty()) {
+            item { Text("Nothing matches.", style = Type.rowNote, modifier = Modifier.padding(8.dp)) }
+        }
+        items(shown, key = { it.first }) { (line, mine) ->
+            val out = !mine && line in off
+            Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(line, style = Type.rowName.copy(fontFamily = Mono, fontSize = 14.sp,
+                        color = if (out) Tone.textOff else Tone.text),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (mine || out) {
+                        Text(if (mine) "added by you" else "taken out", style = Type.rowNote)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                if (out) Btn("Put back", { core.flipIran(line) })
+                else IconButton(Glyph.x, if (mine) "Remove $line" else "Take $line out",
+                    { said = null; if (mine) core.removeIran(line) else core.flipIran(line) }, size = 40.dp)
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }

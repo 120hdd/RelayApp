@@ -40,6 +40,11 @@ type Exit struct {
 	bearer bool
 	token  string
 
+	// Named says the exit's name in the handshake where that is a choice:
+	// Windscribe's answer with and without, and it depends on the line which
+	// of the two carries. Only Diagnose sets it, to find out.
+	Named bool
+
 	// Via, when set, is how the exit is reached: the user's own server in
 	// single mode, asked for a tunnel to Addr:Port, with the TLS to the exit
 	// run inside it. The server then dials the exit and the line sees only
@@ -67,6 +72,11 @@ func (e *Exit) authz() string {
 		}
 		return "Bearer " + e.token
 	}
+	if e.isProton() {
+		if v := protonLogin.Load(); v != nil {
+			return "Basic " + *v
+		}
+	}
 	return "Basic " + e.auth
 }
 
@@ -75,6 +85,12 @@ func (e *Exit) authz() string {
 // these - announce the name and ask for HTTP/1.1.
 func (e *Exit) behindFastly() bool {
 	return strings.HasSuffix(strings.ToLower(e.Name), fastlySuffix)
+}
+
+// isProton is an exit of Proton VPN's: it hangs up on a handshake with no name
+// in it, and its credential is replaced every few minutes (SetProtonLogin).
+func (e *Exit) isProton() bool {
+	return strings.HasSuffix(strings.ToLower(e.Name), protonSuffix)
 }
 
 // ErrFiltered is the third outcome, and worth telling apart from the other
@@ -140,6 +156,9 @@ func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
 	if e.behindFastly() {
 		cfg.ServerName = e.Name
 		cfg.NextProtos = []string{"http/1.1"}
+	}
+	if e.isProton() || e.Named {
+		cfg.ServerName = e.Name
 	}
 	conn := tls.Client(raw, cfg)
 	_ = conn.SetDeadline(deadline)

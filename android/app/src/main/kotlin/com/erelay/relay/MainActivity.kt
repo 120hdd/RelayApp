@@ -29,6 +29,18 @@ class MainActivity : ComponentActivity() {
      */
     private val homeAsks = androidx.compose.runtime.mutableIntStateOf(0)
 
+    /** A television's code was scanned: where it is, and the key to talk to it with. */
+    private val linkTo = androidx.compose.runtime.mutableStateOf<com.erelay.relay.link.LinkAddress?>(null)
+
+    private fun takeLink(intent: android.content.Intent?) {
+        val link = intent?.data?.toString() ?: return
+        if (intent.data?.scheme != com.erelay.relay.link.LinkAddress.SCHEME) return
+        intent.data = null
+        linkTo.value = com.erelay.relay.link.LinkAddress.parse(link)
+        if (linkTo.value == null) android.widget.Toast.makeText(this,
+            "That code is not from Relay on a TV. Scan it again.", android.widget.Toast.LENGTH_LONG).show()
+    }
+
     private fun takeHome(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra(EXTRA_HOME, false) == true) {
             homeAsks.intValue++
@@ -40,6 +52,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         takeHome(intent)
+        takeLink(intent)
     }
 
     private fun paintBars() {
@@ -62,6 +75,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A plain launcher on a TV box, or the notification: the same app,
+        // in the window made for a remote.
+        if (Device.tv) {
+            startActivity(android.content.Intent(this, TvActivity::class.java)
+                .putExtra(EXTRA_HOME, intent?.getBooleanExtra(EXTRA_HOME, false) == true)
+                .putExtra(EXTRA_OPENED, launched(savedInstanceState, intent))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            finish()
+            return
+        }
         val core = (application as RelayApp).core
         // Before the first frame, so a Black or Graphite theme does not open
         // on one frame of Midnight - and before the bars take their colour.
@@ -70,6 +94,8 @@ class MainActivity : ComponentActivity() {
         paintBars()
         // Only a fresh launch: a rebuild after rotation carries the old intent.
         if (savedInstanceState == null || intent?.getBooleanExtra(EXTRA_HOME, false) == true) takeHome(intent)
+        if (savedInstanceState == null) takeLink(intent)
+        if (launched(savedInstanceState, intent)) core.opened()
         setContent {
             // The bars and the window behind Compose follow the theme as it
             // changes: dark icons on a light page, and no dark flash under it.
@@ -80,7 +106,7 @@ class MainActivity : ComponentActivity() {
                 window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Tone.bg.toArgb()))
             }
             RelayTheme {
-                Root(core, homeAsks.intValue)
+                Root(core, homeAsks.intValue, linkTo.value) { linkTo.value = it }
             }
         }
     }
@@ -88,5 +114,15 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** On an Intent that opens this: show the home screen, nothing over it. */
         const val EXTRA_HOME = "home"
+
+        /** On the Intent that hands over to [TvActivity]: this was the app being opened. */
+        const val EXTRA_OPENED = "opened"
+
+        /**
+         * Whether an Activity being created is the app being opened from its
+         * icon, rather than rebuilt, or shown for a notification or a link.
+         */
+        fun launched(saved: Bundle?, intent: android.content.Intent?) =
+            saved == null && intent?.action == android.content.Intent.ACTION_MAIN
     }
 }

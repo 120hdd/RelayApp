@@ -10,24 +10,40 @@ import (
 
 // Sharing the connection with other devices on the same network, across the
 // bridge. What it does and why is lanproxy.go's story in core; this is only
-// the three calls the screen needs.
+// the calls the screen needs.
 
 type lanState struct {
 	On      bool     `json:"on"`
 	Port    int      `json:"port"`
 	Addrs   []string `json:"addrs"`
 	Clients int      `json:"clients"`
+	// Who has been answered about, and who is waiting for an answer.
+	Guests []core.Guest `json:"guests"`
+	Asking []core.Guest `json:"asking"`
 }
 
+// Kept here and not in the Client: a tunnel that is brought up again is
+// still the same sharing, and nobody should be asked twice.
+var shareGuests = core.NewGuests()
+
+// AnswerLANGuest lets a device in or turns it away, at once. False when
+// nobody by that id is waiting or known.
+func AnswerLANGuest(id string, ok bool) bool { return shareGuests.Answer(id, ok) }
+
+// ForgetLANGuest takes a device off the list; it is asked about if it returns.
+func ForgetLANGuest(id string) { shareGuests.Forget(id) }
+
+// ForgetLANGuests is for when sharing is turned off.
+func ForgetLANGuests() { shareGuests.Clear() }
+
 // StartLANShare starts the proxy on port and answers with where to point the
-// other device: {"addrs":["192.168.1.23", ...],"port":8877}. An empty
-// password leaves it open to anyone on the network; with one, HTTP clients
-// give it as the proxy password for the user "relay".
+// other device: {"addrs":["192.168.1.23", ...],"port":8877}. Each device
+// that uses it waits until AnswerLANGuest has let it in.
 //
 // An error when no tunnel is up - there would be nothing to share - or when
 // the port is taken. Already sharing: the old one is replaced, so changing
-// the port or the password is the same call.
-func (c *Client) StartLANShare(port int, password string) (string, error) {
+// the port is the same call.
+func (c *Client) StartLANShare(port int) (string, error) {
 	if port < 1 || port > 65535 {
 		return "", errors.New("that is not a port")
 	}
@@ -45,7 +61,7 @@ func (c *Client) StartLANShare(port int, password string) (string, error) {
 	if be == nil {
 		return "", errors.New("sharing needs a tunnel, which this platform does not have")
 	}
-	p := core.NewLANProxy(be, password)
+	p := core.NewLANProxy(be, shareGuests)
 	if err := p.Start(port); err != nil {
 		return "", err
 	}
@@ -78,16 +94,17 @@ func (c *Client) StopLANShare() {
 	}
 }
 
-// LANShareJSON is {"on":bool,"port":n,"addrs":[...],"clients":n} - cheap
-// enough to ask every few seconds while the screen is open.
+// LANShareJSON is {"on":bool,"port":n,"addrs":[...],"clients":n,
+// "guests":[...],"asking":[...]} - cheap enough to ask every second.
 func (c *Client) LANShareJSON() string {
 	c.mu.Lock()
 	p := c.lan
 	c.mu.Unlock()
-	st := lanState{Addrs: []string{}}
+	st := lanState{Addrs: []string{}, Guests: []core.Guest{}, Asking: []core.Guest{}}
 	if p != nil {
 		st.On, st.Port, st.Clients = true, p.Port(), p.Clients()
 		st.Addrs = core.LocalAddrs()
+		st.Guests, st.Asking = shareGuests.List()
 	}
 	b, _ := json.Marshal(st)
 	return string(b)
@@ -104,8 +121,8 @@ func (c *Client) LANShareJSON() string {
 // API calls already get through (core.Fetch goes via the live way); a page
 // has no such hook, so it is handed a proxy to point at instead.
 //
-// Loopback only, no password: nothing but this device can ask, and nothing of
-// the LAN share's settings (port, password, who may join) is touched, so
+// Loopback only: nothing but this device can ask, and nothing of
+// the LAN share's settings (port, who may join) is touched, so
 // signing in does not depend on, or disturb, whether sharing is on.
 //
 // An error when no tunnel is up - there is nothing for a page to borrow - or
@@ -130,7 +147,7 @@ func (c *Client) StartPageProxy() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	p := core.NewLANProxy(be, "")
+	p := core.NewLANProxy(be, nil)
 	p.LoopbackOnly()
 	if err := p.Serve(ln); err != nil {
 		return 0, err

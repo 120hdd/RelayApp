@@ -95,6 +95,8 @@ data class HomeState(
     val deadCount: Int,
     val hint: String,
     val hintBad: Boolean,
+    /** When a server that turned the account away may be asked again, epoch seconds; 0 for no wait. */
+    val retryAt: Long = 0,
     val feel: com.erelay.relay.data.Feel = com.erelay.relay.data.Feel(),
     /** Every country on offer, by code: the nodes the route globe lights. */
     val known: Set<String> = emptySet(),
@@ -140,7 +142,8 @@ fun Home(
         // The flag, faint and large behind the top half: .home-wash.
         val washCode = homeCountry(s)
         val wash by androidx.compose.animation.core.animateFloatAsState(
-            if (s.conn.mode == Mode.ON) 0.18f else 0.12f, tween(400), label = "wash")
+            if (s.conn.mode == Mode.ON) Tone.palette.flagWashOn else Tone.palette.flagWash,
+            tween(400), label = "wash")
         if (washCode.isNotEmpty()) {
             AnimatedContent(washCode, transitionSpec = {
                 fadeIn(tween(900)) togetherWith fadeOut(tween(900))
@@ -175,7 +178,7 @@ fun Home(
                     ConnCard(s, onWay, onPick, onCopy, onRelay)
                     GoButton(s.conn.mode, enabled = s.conn.mode == Mode.BUSY || s.conn.mode == Mode.ON || s.canStart,
                         onAct)
-                    Hint(s.hint, s.hintBad)
+                    Hint(s.hint, s.hintBad, s.retryAt)
                 }
             }
         }
@@ -221,6 +224,14 @@ private fun Header(s: HomeState, onLog: () -> Unit, onSettings: () -> Unit,
     }
 }
 
+/** How far an update has got, in the few words its button has room for. */
+internal fun updateSaid(u: com.erelay.relay.data.RelayCore.UpdateState) = when {
+    u.phase == "downloading" -> if (u.percent >= 0) "${u.percent}%" else "Downloading"
+    u.phase == "installing" -> "Installing"
+    u.error.isNotEmpty() -> "Update failed · retry"
+    else -> "Update ${u.latest}"
+}
+
 /**
  * A newer release is out: the desktop's `.bar__update`. Only there while
  * GitHub says so; pressed, it downloads and opens Android's installer.
@@ -229,12 +240,7 @@ private fun Header(s: HomeState, onLog: () -> Unit, onSettings: () -> Unit,
 private fun UpdatePill(u: com.erelay.relay.data.RelayCore.UpdateState, onClick: () -> Unit) {
     val busy = u.phase.isNotEmpty()
     val bad = u.error.isNotEmpty() && !busy
-    val label = when {
-        u.phase == "downloading" -> if (u.percent >= 0) "${u.percent}%" else "Downloading"
-        u.phase == "installing" -> "Installing"
-        bad -> "Update failed · retry"
-        else -> "Update ${u.latest}"
-    }
+    val label = updateSaid(u)
     Row(
         Modifier.height(26.dp)
             .clip(RoundedCornerShape(50))
@@ -310,15 +316,9 @@ private fun Stage(s: HomeState, orbPaused: Boolean, onAct: () -> Unit, onReconne
         val shown by androidx.compose.animation.core.animateDpAsState(target,
             tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "orbSize")
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // SECURE RELAY between two short rules: .home-eyebrow.
-            Row(Modifier.height(ORB_LABEL), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(36.dp).height(1.dp).background(Tone.wash.copy(alpha = 0.28f)))
-                Spacer(Modifier.width(16.dp))
-                Text("SECURE RELAY", style = Type.eyebrow.copy(fontSize = 12.sp, letterSpacing = 0.32.em,
-                    color = Tone.textMuted), maxLines = 1)
-                Spacer(Modifier.width(12.dp))
-                Box(Modifier.width(36.dp).height(1.dp).background(Tone.wash.copy(alpha = 0.28f)))
-            }
+            // What it is doing, between two short rules, and now and then the
+            // GitHub mark in its place: .home-eyebrow.
+            MarkLine(wordOf(s), mode == Mode.ON, s.traffic, orbPaused, Modifier.fillMaxWidth().height(ORB_LABEL))
             val tappable = s.feel.orbTap && (mode == Mode.BUSY || mode == Mode.ON || s.canStart)
             // The route globe: from where this phone is to where it goes out -
             // where the traffic actually comes out once it does, else where
@@ -358,6 +358,15 @@ private fun Stage(s: HomeState, orbPaused: Boolean, onAct: () -> Unit, onReconne
     }
 }
 
+/** The line over the orb: the desktop's words for the same states. */
+private fun wordOf(s: HomeState) = when (s.conn.mode) {
+    // Said when there is something to press: the orb is the button.
+    Mode.OFF -> if (s.canStart) "SECURE RELAY" else "READY TO RELAY"
+    Mode.BUSY -> "FINDING AN EXIT"
+    Mode.ON -> "RELAYING"
+    Mode.FAIL -> "COULD NOT CONNECT"
+}
+
 /** Up and down, under the orb while traffic moves. */
 @Composable
 private fun Meter(s: HomeState) {
@@ -384,12 +393,16 @@ private val STAGES = mapOf(
     "opening" to "Opening the connection",
 )
 
+/** What a connect is at, from the service's own note. */
+internal fun stageOf(note: String) =
+    STAGES.entries.firstOrNull { note.startsWith(it.key) }?.value ?: "Looking for a server"
+
 private fun statusOf(s: HomeState): Status {
     val c = s.conn
     return when (c.mode) {
         Mode.OFF -> Status("", "")
         Mode.BUSY -> Status(
-            STAGES.entries.firstOrNull { c.note.startsWith(it.key) }?.value ?: "Looking for a server",
+            stageOf(c.note),
             if (c.total > 0) "${c.asked} of ${c.total} asked" else "")
         Mode.ON -> {
             val place = when {
@@ -397,7 +410,7 @@ private fun statusOf(s: HomeState): Status {
                 s.way != Way.PROVIDER -> "Your server"
                 else -> countryName(c.exitName.take(2))
             }
-            Status(place, c.exitAddress.let { if (it.isNotEmpty() && s.way == Way.PROVIDER) "$it:443" else it })
+            Status(place, c.exitAddress.let { if (it.isNotEmpty() && s.way == Way.PROVIDER) "$it:${com.erelay.relay.data.exitPort(com.erelay.relay.RelayVpnService.exitFile)}" else it })
         }
         Mode.FAIL -> Status("Could not connect", "")
     }
@@ -453,7 +466,13 @@ private fun ConnCard(s: HomeState, onWay: (Way) -> Unit, onPick: () -> Unit, onC
             .background(Brush.verticalGradient(listOf(Tone.wash.copy(alpha = 0.045f), Tone.wash.copy(alpha = 0.02f))))
             .border(1.dp, Tone.wash.copy(alpha = 0.09f), shape),
     ) {
-        Box(Modifier.fillMaxWidth().press(canPick, RoundedCornerShape(20.dp, 20.dp, 0.dp, 0.dp), onClick = onPick)) {
+        // Relay on: the top of the card - the country it now carries - wears
+        // the chip's green line, fading in a beat after the chip lights.
+        val top = RoundedCornerShape(20.dp, 20.dp, 0.dp, 0.dp)
+        val relayLine by androidx.compose.animation.core.animateFloatAsState(
+            if (s.relay == RelayState.ON) 0.85f else 0f, tween(420, delayMillis = 200), label = "relayLine")
+        Box(Modifier.fillMaxWidth().press(canPick, top, onClick = onPick)
+            .border(1.5.dp, Tone.teal.copy(alpha = relayLine), top)) {
             val code = homeCountry(s)
             if (code.isNotEmpty()) {
                 Box(Modifier.matchParentSize()) {
@@ -667,7 +686,19 @@ private fun Side(
 
 /** The line under the button, between two hairlines: `.home-hint`. */
 @Composable
-private fun Hint(text: String, bad: Boolean) {
+private fun Hint(text: String, bad: Boolean, retryAt: Long = 0) {
+    if (retryAt > 0) {
+        var now by remember(retryAt) { mutableStateOf(System.currentTimeMillis() / 1000) }
+        LaunchedEffect(retryAt) {
+            while (now < retryAt) {
+                kotlinx.coroutines.delay(1000)
+                now = System.currentTimeMillis() / 1000
+            }
+        }
+        Text(retrySaid(retryAt, now), textAlign = TextAlign.Center,
+            style = Type.rowName.copy(fontFeatureSettings = "tnum"),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+    }
     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         if (text.isNotEmpty()) {

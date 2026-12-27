@@ -25,6 +25,7 @@ the pages.
 """
 
 import hashlib
+import json
 import math
 import os
 import random
@@ -159,7 +160,7 @@ def _install_engine(engine, px):
     E = engine.Engine
     original_disconnect = E.disconnect
 
-    def _spawn(self, ip, host, auth_file=None):
+    def _spawn(self, ip, host, auth_file=None, **_):
         self._demo_next = {'ip': ip, 'name': host}
         return FakeChild(), os.path.join(paths.STATE_DIR, 'demo.out')
 
@@ -176,9 +177,9 @@ def _install_engine(engine, px):
     def running(self):
         return getattr(self, '_demo_rec', None)
 
-    def disconnect(self, quiet=False):
+    def disconnect(self, *args, **kw):
         self._demo_rec = None
-        return original_disconnect(self, quiet)
+        return original_disconnect(self, *args, **kw)
 
     def traffic(self):
         rec = self.running()
@@ -249,9 +250,53 @@ def _install_engine(engine, px):
     E.hosts = hosts
     E.ask_exit = ask_exit
     E.tcp_ping = staticmethod(tcp_ping)
+    E.answered_here = staticmethod(lambda timeout=0: False)
     E.verify = verify
     E.current_ip = current_ip
     E.lan_clients = lan_clients
+
+
+DEMO_GUESTS = [{'id': 'mac:02:00:00:00:00:37|192.168.1.37', 'ip': '192.168.1.37',
+                'kind': 'Android', 'at': 0}]
+
+
+def _install_sharing(engine):
+    """A Wi-Fi of its own and a firewall that says yes: a demo that asked for
+    administrator rights would not be one."""
+    rules = set()
+
+    def change_firewall(action, port, timeout=180, drop=None):
+        time.sleep(0.4)
+        rules.discard(drop)
+        (rules.add if action == 'add' else rules.discard)(int(port))
+        return True, ''
+
+    def probe_network(port, fresh=False):
+        return {'rule': int(port) in rules, 'found': int(port) in rules,
+                'adapters': [
+                    {'ip': '192.168.1.23', 'alias': 'Wi-Fi', 'category': 'Private'},
+                    {'ip': '192.168.1.40', 'alias': 'Ethernet', 'category': 'Private'}]}
+
+    def lan_asking(self):
+        # A phone turns up a few seconds after sharing is on.
+        rec = self.running()
+        if not self.lan_listening():
+            self._demo_shared = None
+            return []
+        self._demo_shared = getattr(self, '_demo_shared', None) or time.time()
+        if time.time() - max(self._demo_shared, rec['since']) < 4:
+            return []
+        try:
+            with open(engine.guests_path(), encoding='utf-8') as f:
+                said = json.load(f)
+        except (OSError, ValueError):
+            said = {}
+        return [a for a in DEMO_GUESTS if a['id'] not in
+                (said.get('in') or []) + (said.get('out') or [])]
+
+    engine.Engine.lan_asking = lan_asking
+    engine.change_firewall = change_firewall
+    engine.probe_network = probe_network
 
 
 # ---------------------------------------------------------- the providers
@@ -331,6 +376,29 @@ def _install_firefox(firefox):
     firefox.activate = lambda refresh: (firefox.save_account(refresh), _fresh())[1]
     firefox.ensure_pass = _fresh
     firefox.touch = lambda: None
+
+
+def _install_proton(proton):
+    """Proton VPN without Proton: a sign-in that is over at once, and a
+    made-up list. Not seeded - it is there to be added."""
+    def servers(per_city=None):
+        return [{'country': code, 'city': city, 'code': short, 'port': 4443 + i % 3,
+                 'host': f'node-{code}-{i:02d}.protonvpn.net',
+                 'name': f'{code.upper()}#{i}', 'exit': '',
+                 'ip': fake_ip(f'node-{code}-{i:02d}.protonvpn.net')}
+                for i, (code, _name, city, short) in enumerate(FIREFOX, 1)]
+
+    def _fresh(force=False, margin=0):
+        proton._write_private(proton.AUTH_FILE, 'demo\ndemo-pass\n')
+        return {'exp': time.time() + 1200}
+
+    proton.servers = servers
+    proton.activate = lambda uid: _fresh()
+    proton.ensure_pass = _fresh
+    proton.sign_out = lambda uid: None
+    proton.plan_of = lambda uid=None: {'tier': proton.PAID, 'title': 'Demo'}
+    proton.check_plan = proton.plan_of
+    proton.touch = lambda: None
 
 
 def _seed_firefox(firefox, accounts, pin):
@@ -446,7 +514,21 @@ def install_api(Api, accounts):
         time.sleep(0.8)
         return self._fx_finish('0' * 64, 'demo-firefox@example.test', label)
 
+    def protonSignIn(self, label='', username='', password=''):
+        time.sleep(0.8)
+        return self._pv_finish({'uid': 'demo', 'plan': 'Demo', 'tier': 2,
+                                'email': username or 'demo-proton@example.test'},
+                               label)
+
+    def surfsharkSignIn(self, label=''):
+        # The same: Surfshark's page has nothing to show in the demo.
+        time.sleep(0.8)
+        return self.accountAdd('surfshark', label or 'demo@example.test',
+                               'demo-surfshark', 'demo')
+
     Api.firefoxSignIn = firefoxSignIn
+    Api.surfsharkSignIn = surfsharkSignIn
+    Api.protonSignIn = protonSignIn
     Api.fixLanShareFirewall = fixLanShareFirewall
     Api.demoAccounts = demoAccounts
 
@@ -459,6 +541,7 @@ def install():
     import firefox
     import oneinstance
     import pin
+    import proton
     import surfshark
     import sweep
     import tun
@@ -473,10 +556,12 @@ def install():
     oneinstance.MUTEX = 'Local\\RelayDemo.SingleInstance'
     oneinstance.EVENT = 'Local\\RelayDemo.ShowWindow'
     _install_engine(engine, px)
+    _install_sharing(engine)
     _install_providers(surfshark, windscribe)
     _install_pin(pin, sweep)
     _install_multi()
     _install_firefox(firefox)
+    _install_proton(proton)
     os.makedirs(paths.STATE_DIR, exist_ok=True)
     _seed(surfshark, windscribe, pin, sweep)
     _seed_firefox(firefox, accounts, pin)

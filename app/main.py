@@ -23,6 +23,7 @@ in a box:
 
 import atexit
 import base64
+import concurrent.futures as cf
 import ctypes
 # Up here rather than inside the two functions that want it. Imported in a
 # function body, `ctypes` becomes a local name for that whole body - and the
@@ -85,8 +86,14 @@ if paths.FROZEN and paths.WORKER_FLAG not in sys.argv:
 # A packaged app keeps its executable and scripts read-only. Import the
 # shipped starter files and any state left by older portable builds before
 # engine, accounts and the worker resolve their paths.
-if paths.FROZEN and not paths.DEMO and '--ui-drive' not in sys.argv:
+if paths.INSTALLED and not paths.DEMO and '--ui-drive' not in sys.argv:
     paths.prepare_data()
+
+# On Linux the Windows-shaped modules get stand-ins (app/lin), before anything
+# imports them.
+if sys.platform.startswith('linux'):
+    import lin
+    lin.install()
 
 APP_ID = 'ovpnpin.relay.demo' if paths.DEMO else 'ovpnpin.relay'
 APP_NAME = 'Relay Demo' if paths.DEMO else 'Relay'
@@ -138,6 +145,18 @@ if paths.WORKER_FLAG in sys.argv:
 if '--nord-window' in sys.argv:
     import nordwindow
     nordwindow.run(sys.argv[sys.argv.index(nordwindow.FLAG) + 1:])
+    raise SystemExit(0)
+
+# Proton's captcha, laid over this app's window (app/protonwindow.py).
+if '--proton-window' in sys.argv:
+    import protonwindow
+    protonwindow.run(sys.argv[sys.argv.index(protonwindow.FLAG) + 1:])
+    raise SystemExit(0)
+
+# Surfshark's, the same way (app/surfsharkwindow.py).
+if '--surfshark-window' in sys.argv:
+    import surfsharkwindow
+    surfsharkwindow.run(sys.argv[sys.argv.index(surfsharkwindow.FLAG) + 1:])
     raise SystemExit(0)
 
 # Firefox's, the same way (app/firefoxwindow.py).
@@ -199,7 +218,8 @@ WINDOW_MIN = (380, 640)      # unless the screen itself is smaller
 # The window's own switches, in the tray menu and in Settings alike. What
 # the close button does is not among them: it has three answers rather than
 # two and lives in the settings file on its own (onClose).
-WINDOW_DEFAULTS = {'lockWindow': False, 'onTop': False, 'speedOverlay': True}
+WINDOW_DEFAULTS = {'lockWindow': False, 'onTop': False, 'speedOverlay': True,
+                   'widget': False}
 
 # The speed over the top of the screen while connected (ui/overlay.html): a
 # window of its own, click-through and never focused, so it can sit over
@@ -207,6 +227,70 @@ WINDOW_DEFAULTS = {'lockWindow': False, 'onTop': False, 'speedOverlay': True}
 OVERLAY_TITLE = APP_NAME + ' speed'
 OVERLAY_SIZE = (300, 30)
 OVERLAY_OPACITY = (40, 92, 100)     # least, default, most - in percent
+
+# The desktop widget (ui/widget.html): the country's flag with the connection
+# as a ring round it. A window of its own too, but one that is pressed.
+WIDGET_TITLE = APP_NAME + ' widget'
+WIDGET_SIZE = (224, 76)
+
+# When an exit that is still "connected" has stopped answering (see
+# Api._watch_exit). All three, because each alone is ordinary: a quiet line
+# is somebody not browsing, a few misses are a few dead sites, and many
+# misses to one place are one program retrying it. Measured against the
+# outage of 2026-12-15: about twenty misses a minute to a dozen places, for
+# nine minutes - this calls it in the first thirty seconds.
+EXIT_QUIET = 30.0        # seconds since the exit last answered anything
+EXIT_MISSES = 6          # tries that went unanswered in that time
+EXIT_TARGETS = 3         # to this many different places
+# How long to leave it before looking again after a look found no other exit
+# answering either: once, twice, and from then on. Nothing answering is as
+# often this line as the exits, and racing the country every few seconds
+# while the line is down would only be noise on a line that has none to spare.
+EXIT_BACKOFF = (60, 180, 600)
+
+# Connecting through the upstream relay (Api._through_relay). Of a country's
+# candidates, at most RELAY_CHECK_MOST are asked for a handshake from the
+# server, RELAY_CHECK_WIDTH at once with RELAY_CHECK_WAIT seconds each, until
+# RELAY_CHECK have answered; of those, RELAY_UPLOAD_TRIES are set on the
+# server in turn and asked to carry an upload. One that carries none is asked
+# for a plain request within RELAY_PROBE_WAIT before it is called dead.
+RELAY_CHECK = 6
+RELAY_CHECK_MOST = 36
+RELAY_CHECK_WIDTH = 12
+RELAY_CHECK_WAIT = 6
+RELAY_UPLOAD_TRIES = 6
+RELAY_PROBE_WAIT = 8
+# Exporting through the relay signs in to each chosen exit from the server
+# once (Api._export_slots), this many at a time.
+EXPORT_ASK_WIDTH = 4
+
+
+def export_password(api_password):
+    """See Api._export_password; mobile/core/exportslots.go ExportPassword."""
+    import hashlib
+    import hmac
+    mac = hmac.new(str(api_password).encode(), b'relay-export-ss',
+                   hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac).rstrip(b'=').decode()[:24]
+
+
+def _try(fn, *args):
+    """(result, None), or (None, the exception) - for a pool map that has to
+    keep every answer, failures included, in order."""
+    try:
+        return fn(*args), None
+    except Exception as e:
+        return None, e
+
+
+def exit_stalled(health):
+    """Whether what the worker says of its exit (Engine.exit_health) is an
+    exit that has stopped answering, rather than a quiet line or a few
+    sites that will not open."""
+    return bool(health
+                and health.get('quiet', 0) >= EXIT_QUIET
+                and health.get('misses', 0) >= EXIT_MISSES
+                and health.get('targets', 0) >= EXIT_TARGETS)
 
 
 def _log_line(name, text, cap=64_000):
@@ -237,50 +321,33 @@ def app_version():
         return 'dev'
 
 
+# The flags of a copy a check is driving: there is nobody at its window.
+DRIVEN = ('--ui-check', '--ui-drive', '--ui-layout', '--ui-perf')
+
+
+def guard_wanted(settings):
+    """Leak protection, as saved - and where nobody has ever set it, on
+    whenever Iranian sites is: that switch starts on, and without the
+    protection it asks this line's DNS about every name it does not know
+    (split.private). An answer once given is kept, either way."""
+    on = settings.get('webrtcGuard')
+    if on is None:
+        return split.clean(settings.get('split'))[0]['iran']
+    return bool(on)
+
+
+# Run to look at the page (uilayout.py, ui_check) or by a test, not to be used.
+CHECKING = (sys.argv[0].endswith('-test.py')
+            or any(f in sys.argv for f in ('--ui-check', '--ui-layout',
+                                           '--ui-drive', '--ui-perf')))
+
+
 def load_settings():
     try:
         with open(SETTINGS, encoding='utf-8') as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
-
-
-# The Share on Wi-Fi password, sealed with DPAPI (windscribe._dpapi) so the
-# settings file does not hold it in the clear: only this Windows user on this
-# machine can open it. Where there is no DPAPI (a test run off Windows) it is
-# kept as typed, marked so it is never mistaken for a sealed one.
-SEALED = 'sealed:'
-
-
-def seal_secret(text):
-    sealed = windscribe._dpapi(text.encode('utf-8'))
-    if sealed is None:
-        return 'plain:' + text
-    return SEALED + base64.b64encode(sealed).decode('ascii')
-
-
-def open_secret(stored):
-    if not isinstance(stored, str) or not stored:
-        return None
-    if stored.startswith('plain:'):
-        return stored[len('plain:'):]
-    if not stored.startswith(SEALED):
-        return stored          # from before it was sealed
-    try:
-        opened = windscribe._dpapi(base64.b64decode(stored[len(SEALED):]),
-                                   unprotect=True)
-    except (ValueError, OSError):
-        return None
-    return opened.decode('utf-8', 'replace') if opened else None
-
-
-def share_password(settings):
-    """The share password the settings keep, or None when there is none or
-    it does not meet the rule - a password no phone would accept is not one
-    to share with."""
-    import engine          # --selftest asks before the module-level import
-    pw = open_secret(settings.get('lanSharePassword'))
-    return pw if engine.lan_password_ok(pw) else None
 
 
 def save_settings(data):
@@ -365,8 +432,7 @@ def run_selftest():
                           set_system_proxy=saved.get('systemProxy', True),
                           route_with=saved.get('routeWith', 'proxy'),
                           split_settings=saved.get('split'),
-                          lan_share=bool(saved.get('lanShare')),
-                          lan_password=share_password(saved))
+                          lan_share=bool(saved.get('lanShare')))
         # Set up the way the window sets it up, or this reports a different
         # app from the one that is running: it would read one folder and no
         # provider filter, and answer "533 servers" for a copy that is
@@ -538,6 +604,12 @@ except Exception:
 # because it happens before there is any CSS.
 os.environ.setdefault('WEBVIEW2_DEFAULT_BACKGROUND_COLOR', '00111113')
 
+# Before pywebview loads .NET: a zip unpacked by Explorer marks every file
+# as downloaded, and .NET refuses Python.Runtime.dll so marked (webmark.py).
+if paths.FROZEN:
+    import webmark                                           # noqa: E402
+    webmark.strip(paths.APP_DIR)
+
 import dropped                                               # noqa: E402
 import oneinstance                                           # noqa: E402
 import engine                                                # noqa: E402
@@ -557,6 +629,7 @@ import countries                                             # noqa: E402
 import uishot                                                # noqa: E402
 import vdesk                                                 # noqa: E402
 import surfshark                                             # noqa: E402
+import quickpin                                              # noqa: E402
 import upstream                                              # noqa: E402
 if paths.DEMO:
     import demo                                              # noqa: E402
@@ -564,24 +637,26 @@ if paths.DEMO:
 import windscribe                                            # noqa: E402
 import nordvpn                                               # noqa: E402
 import nordwindow                                            # noqa: E402
+import surfsharkwindow                                       # noqa: E402
 import firefox                                               # noqa: E402
 import firefoxwindow                                         # noqa: E402
+import proton                                                # noqa: E402
+import protonwindow                                          # noqa: E402
 from engine import Engine                                    # noqa: E402
-
 
 # Why the proxy the exits are reached through cannot be used, by
 # pin.proxy_answer's word for it.
 UPSTREAM_SAYS = {
-    'none': 'nothing is listening on the proxy set in Proxy & sharing',
-    'auth': 'the proxy set in Proxy & sharing wants a password',
-    'refused': 'the proxy set in Proxy & sharing will not open a connection',
+    'none': 'nothing is listening on the proxy set in Settings → Proxy',
+    'auth': 'the proxy set in Settings → Proxy wants a password',
+    'refused': 'the proxy set in Settings → Proxy will not open a connection',
 }
 
 
 
 # Where Settings -> Upstream relay server points for the server's installer:
-# attached to every desktop release by .github/workflows/desktop-release.yml.
-RELAY_INSTALLER_URL = ('https://github.com/ERelay/ovpn-pin/releases/latest/'
+# attached to every release by .github/workflows/release.yml.
+RELAY_INSTALLER_URL = ('https://github.com/120hdd/RelayApp/releases/latest/'
                        'download/install-server.sh')
 
 
@@ -611,6 +686,34 @@ def _relay_said(e):
     return _short(e)
 
 
+class WidgetApi:
+    """What the desktop widget's page may ask for: four things, rather than
+    everything the main window can."""
+
+    def __init__(self, api):
+        self._api = api
+
+    def ready(self):
+        return self._api._widget_face
+
+    def press(self):
+        """What the main window's own button would do now. With something to
+        settle first - no account, nowhere chosen - that window comes up."""
+        if not self._api._widget_face.get('able'):
+            return self.open()
+        self._api._emit('Tray', {'do': 'act'})
+
+    def open(self):
+        if self._api._show:
+            self._api._show()
+
+    def moved(self):
+        at = winwindow.seat(winwindow.find(WIDGET_TITLE))
+        if at:
+            self._api._settings['widgetAt'] = at
+            save_settings(self._api._settings)
+
+
 class Api:
     def __init__(self):
         # Underscored on purpose. pywebview walks this object to decide what
@@ -619,19 +722,9 @@ class Api:
         # the whole bridge and leaves a page that loads and can call nothing.
         self._sysproxy = winproxy.SystemProxy(paths.SAVED_PROXY)
         self._settings_early = load_settings()
-        # Sharing needs a password now. A copy that had it switched on from
-        # before there was one comes up with it off, and says so in the
-        # Share on Wi-Fi panel until a password is chosen: a switch that is
-        # off for a reason nobody saw reads as the app forgetting.
-        share_pw = share_password(self._settings_early)
-        self._share_notice = ''
-        if self._settings_early.get('lanShare') and not share_pw:
-            self._settings_early['lanShare'] = False
+        # Sharing used to go by a password; now each device is let in by hand.
+        if self._settings_early.pop('lanSharePassword', None) is not None:
             save_settings(self._settings_early)
-            self._share_notice = (
-                'Share on Wi-Fi was turned off: it now needs a password, so '
-                'that only devices you give it to can use this connection. '
-                'Turn it on to choose one.')
         self._engine = Engine(
             self._sysproxy,
             folder=self._settings_early.get('folder') or None,
@@ -640,9 +733,8 @@ class Api:
             route_with=self._settings_early.get('routeWith', 'proxy'),
             split_settings=split.clean(self._settings_early.get('split'))[0],
             lan_share=bool(self._settings_early.get('lanShare')),
-            lan_password=share_pw,
             kill_switch=self._settings_early.get('killSwitch', True))
-        self._engine.webrtc_guard = bool(self._settings_early.get('webrtcGuard'))
+        self._engine.webrtc_guard = guard_wanted(self._settings_early)
         # Geo spoofing follows the connection on a thread of its own: every
         # way a connection ends (Disconnect, a failure, a switch, a drop) is
         # one it notices, not one somebody had to remember to call it from.
@@ -650,7 +742,10 @@ class Api:
         self._geo.start(bool(self._settings_early.get('geoSpoof')))
         # Chromium browsers' WebRTC preference, written whenever one is closed.
         self._webrtc_keeper = guard.Keeper(lambda: self._engine.webrtc_guard)
-        self._webrtc_keeper.start()
+        # Not while being checked: this writes the person's own browsers'
+        # profiles, by whatever the checked copy's settings happen to say.
+        if not CHECKING:
+            self._webrtc_keeper.start()
         # A newer release, once GitHub has said there is one: the title bar's
         # Update button reads this. Asked a little after start and every six
         # hours, never in the demo copy.
@@ -665,16 +760,34 @@ class Api:
         self._overlay_up = False
         self._overlay_hwnd = None
         self._overlay_sending = threading.Lock()
+        self._widget = None          # the desktop widget, see _widget_sync
+        self._widget_face = {}
+        self._widget_lock = threading.Lock()
+        self._show = None            # the main window, up and to the front
         self._hwnd_cache = None
         self._tray = None
         self._busy = False
+        # The exit watch (_watch_exit): looks in a row that found nothing else
+        # answering, when it may look again, and - while a switch it started
+        # is connecting - what to tell the page once it is up.
+        self._exit_tries = 0
+        self._exit_wait = 0.0
+        self._switch_note = None
         self._settings = self._settings_early
+        self._guest_lock = threading.Lock()
+        try:
+            self._forget_guests()
+        except OSError:
+            pass                     # then nobody is in, which is the safe one
         # With nothing chosen, Germany. "auto" (whichever answers first) is no
         # longer offered in the list, so a copy still set to it moves to the
-        # default rather than keeping a choice it cannot show.
-        if self._settings.get('picked') in (None, '', 'auto'):
+        # default rather than keeping a choice it cannot show. "file" alone is
+        # what changing the providers used to leave of a pick of one server.
+        if self._settings.get('picked') in (None, '', 'auto', 'file'):
             self._settings['picked'] = DEFAULT_PICK
             save_settings(self._settings)
+        # Until the page has loaded once: _connect_now.
+        self._just_opened = True
         self._since = None
         self._real_ip = None
         self._stop = threading.Event()
@@ -683,6 +796,7 @@ class Api:
         self._sweep = sweep.Sweep()
         self._pin = pin.Pin()
         self._apply_upstream()
+        self._sync_vantage()
         self._apply_sources()
         self._sync_providers()
         self._rename_city_picks()
@@ -696,6 +810,12 @@ class Api:
         self._nv_pending = None
         self._nv_window = None
         self._fx_window = None
+        self._pv_window = None
+        self._pv_pending = None
+        # A Surfshark one: whether its window is up, and the token waiting
+        # for a two-factor code when the account wants one.
+        self._ss_signing = False
+        self._ss_pending = None
         # One reachability test at a time. It is eight connections wide
         # already; two of them racing would measure each other.
         self._testing = False
@@ -796,6 +916,7 @@ class Api:
         # of them is ever waiting.
         out[accounts.NORDVPN] = 0
         out[accounts.FIREFOX] = 0
+        out[accounts.PROTON] = 0
         return out
 
     def _usable_providers(self):
@@ -811,10 +932,11 @@ class Api:
         through a credential that is not there any more.
         """
         usable = self._usable_providers()
-        chosen = [p for p in (self._settings.get('providers') or usable)
-                  if p in usable]
-        if not chosen:
-            chosen = usable
+        # What decides is the list of the ones switched off. Going by the ones
+        # switched on, a second account never joined them: its servers were
+        # fetched and pinned, and not one of them was ever offered.
+        off = self._settings.get('providersOff') or []
+        chosen = [p for p in usable if p not in off] or usable
         # Nothing usable is not the same as "offer nothing". With no accounts
         # at all, an empty filter empties the country list too - and a person
         # looking at 533 pinned servers and a blank picker has been told
@@ -902,6 +1024,8 @@ class Api:
             return nordvpn.forget()
         if provider == accounts.FIREFOX:
             return firefox.forget()
+        if provider == accounts.PROTON:
+            return proton.forget()
         gone = []
         try:
             os.remove(paths.AUTH_FILE)
@@ -924,10 +1048,7 @@ class Api:
                 # Share on Wi-Fi: whether other devices on the network may
                 # use this proxy. Details are lanShareState().
                 'lanShare': self._engine.lan_share,
-                # Never the password itself: that is lanSharePassword(),
-                # asked for only when someone presses Show or Copy.
-                'lanSharePasswordSet': bool(self._engine.lan_password),
-                'lanShareNotice': self._share_notice,
+                'lanAsking': self._lan_asking(),
                 # Whether there is an adapter to offer at all, and whether
                 # bringing it up will put a UAC prompt in front of somebody.
                 'tunReady': tun.available(),
@@ -942,11 +1063,16 @@ class Api:
                 'reachPerProvider': engine.clean_per_provider(
                     self._settings.get('reachPerProvider',
                                        engine.REACH_PER_PROVIDER)),
-                'quickAt': int(self._settings.get('quickAt') or 0),
+                'quickAt': int(self._settings.get(self._quick_key()) or 0),
                 'nordPerCity': nordvpn.clean_per_city(
                     self._settings.get('nordPerCity', nordvpn.PER_CITY)),
+                'protonPerCity': proton.clean_per_city(
+                    self._settings.get('protonPerCity')),
+                'ssPerHost': quickpin.clean_per_host(
+                    self._settings.get('ssPerHost', quickpin.PER_HOST)),
                 'connected': bool(self._engine.running()),
                 'keepOnClose': bool(self._settings.get('keepOnClose')),
+                'connectOnOpen': bool(self._settings.get('connectOnOpen')),
                 'window': self._window_options(),
                 'orbColors': self._settings.get('orbColors', 'signal'),
                 'orbMotion': self._orb_motion(),
@@ -1026,7 +1152,19 @@ class Api:
         out.update({'status': status, 'recovered': recovered,
                     'recoveredTun': recovered_tun,
                     'hasCredentials': self._has_credentials()})
+        out['connectNow'] = self._connect_now(status, out['hasCredentials'])
         return out
+
+    def _connect_now(self, status, signed_in):
+        """Whether the page is to connect by itself: once per start of the
+        app, so that a page loaded again does not undo a Disconnect, and
+        never over a line the kill switch is holding."""
+        first, self._just_opened = self._just_opened, False
+        return bool(first and signed_in
+                    and self._settings.get('connectOnOpen')
+                    and status.get('state') != 'on'
+                    and not status.get('blocked')
+                    and not any(flag in sys.argv for flag in DRIVEN))
 
     def whoami(self):
         """Ask once, now."""
@@ -1191,6 +1329,79 @@ class Api:
                 pass
         return {'ok': True, 'window': self._window_options()}
 
+    # -- the desktop widget -------------------------------------------------
+
+    def widgetFace(self, face=None):
+        """The page saying what the widget should show. Its word rather than
+        the engine's: the two windows are then never of two minds."""
+        if isinstance(face, dict):
+            self._widget_face = face
+            self._widget_tell()
+        return {'ok': True}
+
+    def _widget_tell(self):
+        win = self._widget
+        if not win:
+            return
+        script = ('window.onFace && window.onFace('
+                  + json.dumps(self._widget_face, ensure_ascii=False) + ')')
+        try:
+            win.evaluate_js(script)
+        except Exception:
+            pass
+
+    def _widget_sync(self):
+        """The widget there or not, as the switch has it. Built the first
+        time it is wanted: a page nobody asked for is memory for nothing."""
+        with self._widget_lock:
+            want = self._window_option('widget') and not self._leaving
+            if not want:
+                if self._widget:
+                    winwindow.show_quietly(winwindow.find(WIDGET_TITLE), False)
+                return
+            if not self._widget:
+                win = webview.create_window(
+                    WIDGET_TITLE, os.path.join(paths.UI_DIR, 'widget.html'),
+                    js_api=WidgetApi(self),
+                    width=WIDGET_SIZE[0], height=WIDGET_SIZE[1],
+                    min_size=WIDGET_SIZE, frameless=True, easy_drag=False,
+                    on_top=True, focus=False, hidden=True, resizable=False,
+                    shadow=False, text_select=False, zoomable=False,
+                    background_color='#000000')
+
+                def closing():
+                    # Alt+F4 on it is the switch turned off, not the page
+                    # thrown away. Off this thread, which is the windows' own.
+                    if self._leaving:
+                        return True
+                    threading.Thread(target=self._set_window_option,
+                                     args=('widget', False), daemon=True).start()
+                    return False
+                win.events.closing += closing
+                win.events.loaded.wait(15)
+                self._widget = win
+                # Whatever changed while the page was loading.
+                self._widget_tell()
+            hwnd = winwindow.find(WIDGET_TITLE)
+            if winwindow.card(hwnd, *WIDGET_SIZE,
+                              at=self._settings.get('widgetAt')):
+                winwindow.show_quietly(hwnd, True)
+
+    def _widget_start(self):
+        try:
+            self._widget_sync()
+        except Exception:
+            traceback.print_exc()
+
+    def _widget_gone(self):
+        """With the main window: the last one open keeps the app running."""
+        win, self._widget = self._widget, None
+        if win:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
     # -- when the connection goes by itself ---------------------------------
 
     def _watch_drop(self):
@@ -1284,6 +1495,107 @@ class Api:
         else:
             self._emit('Dropped', {'status': self._engine.status()})
 
+    # -- when the exit goes quiet ------------------------------------------
+
+    def _watch_exit(self):
+        """Notice an exit that stopped answering while everything on this
+        side stayed up, and move to another one that answers.
+
+        _watch_drop sees the worker go and the adapter go. Neither happens
+        here: on 2026-12-15 both stayed up for nine minutes while every
+        connection timed out at the exit, the window said Connected, and the
+        only way out was noticing and reconnecting by hand.
+
+        Every three seconds while a connection is meant to be up. Never for
+        a connection through the upstream relay (gost and the relay server
+        choose that exit, not this), nor one this run did not open itself -
+        without its config's name there is nothing to race it against.
+        Off with the setting exitWatch: false."""
+        while not self._stop.wait(3.0):
+            try:
+                self._check_exit()
+            except Exception as e:
+                _log_line('exit-watch.log', f'look failed: {e!r}')
+
+    def _check_exit(self):
+        """One look; what _watch_exit does every three seconds. Says what it
+        did, for the test: 'idle', 'fine', 'answered', 'switched', 'stayed'."""
+        if paths.DEMO or not self._settings.get('exitWatch', True):
+            return 'idle'
+        eng = self._engine
+        if self._busy or not eng.expected_up:
+            return 'idle'
+        info = eng.exit_info or {}
+        if info.get('tunnel') or not info.get('file'):
+            return 'idle'
+        if time.monotonic() < self._exit_wait:
+            return 'idle'
+        if not exit_stalled(eng.exit_health()):
+            return 'fine'
+        # The worker's word is a count of failures; this is the question
+        # itself, through the same worker, to a site that always answers.
+        # And the worker's word again afterwards: the check failing with the
+        # exit having answered it (a reset partway, a slow handshake) is not
+        # an exit that is gone.
+        try:
+            eng.verify(timeout=10)
+            answered = True
+        except Exception:
+            answered = False
+        if not answered:
+            time.sleep(1.5)       # the worker writes its reading once a second
+            answered = not exit_stalled(eng.exit_health())
+        if answered:
+            self._exit_tries = 0
+            return 'answered'
+        if eng.exit_info is not info or not eng.expected_up or self._busy:
+            return 'idle'          # something else moved it meanwhile
+        if self._switch_exit(info):
+            self._exit_tries = 0
+            self._exit_wait = time.monotonic() + EXIT_BACKOFF[0]
+            return 'switched'
+        wait = EXIT_BACKOFF[min(self._exit_tries, len(EXIT_BACKOFF) - 1)]
+        self._exit_tries += 1
+        self._exit_wait = time.monotonic() + wait
+        if eng.exit_info is info and eng.expected_up:
+            # The page was told it is finding another; it is not, so it goes
+            # back to the connection it has, with why. (Not after a
+            # Disconnect pressed during the race: that page is already right.)
+            self._emit('Connected', eng.status())
+            self._emit('ExitStalled', {'host': info.get('host') or '',
+                                       'minutes': max(1, round(wait / 60))})
+        return 'stayed'
+
+    def _switch_exit(self, info):
+        """Race the country for an exit other than this one, with this one
+        still up; connect to the first that answers. False when none did,
+        and then nothing has been touched."""
+        if self._busy:
+            return False
+        dead = info.get('file')
+        where = info.get('host') or info.get('ip') or dead
+        _log_line('exit-watch.log', f'{where} stopped answering; looking '
+                  f'for another in {info.get("country")}')
+        self._busy = True
+        try:
+            self._emit('Progress', {'phase': 'stalled'})
+            found = self._engine.replacement(
+                {dead}, lambda p: self._emit('Progress', p))
+        finally:
+            self._busy = False
+        if not found:
+            _log_line('exit-watch.log', 'none answered; staying')
+            return False
+        if self._engine.exit_info is not info or not self._engine.expected_up:
+            return False
+        _log_line('exit-watch.log', f'switching to {found}')
+        self._switch_note = {'from': info.get('host') or ''}
+        got = self.connect('file:' + found)
+        if not got.get('ok'):
+            self._switch_note = None
+            return False
+        return True
+
     def _release_firewall_after_crash(self):
         """Relay opened again onto a firewall hold it did not make in this
         run: the last window went while holding, and opening again is what
@@ -1291,7 +1603,8 @@ class Api:
         page keeps saying so."""
         try:
             if self._engine.tun.release_firewall():
-                self._emit('Dropped', {'status': self._engine.status()})
+                self._emit('Dropped', {'reason': 'lifted',
+                                       'status': self._engine.status()})
         except Exception:
             pass
 
@@ -1545,7 +1858,8 @@ class Api:
         start was not an update. A failure is said in the title bar, since
         the copy that opened is the old one and nothing else would tell."""
         import updates
-        got = updates.read_result(os.path.join(paths.DATA_DIR, 'update'))
+        got = updates.read_result(os.path.join(paths.DATA_DIR, 'update'),
+                                  app_version())
         return {'ok': True, 'result': got}
 
     def openReleases(self, url=None):
@@ -1659,11 +1973,11 @@ class Api:
             self._emit('Connected', self._engine.status())
         return {'ok': True, **result}
 
-    # -- Share on Wi-Fi ------------------------------------------------------
+    # -- sharing with other devices ------------------------------------------
 
-    def _lan_rule_for(self, port):
-        """Make sure the firewall lets the local subnet reach `port`.
-        (ok, firewall, error). Asks nothing when the rule is already there,
+    def _lan_rule_for(self, port, drop=None):
+        """Make sure the firewall lets the local subnet reach `port`, and no
+        longer `drop`. (ok, firewall, error). Asks nothing when the rule is already there,
         and nothing when the network is Public - the rule is scoped to
         Private networks, so adding it there would cost a UAC prompt and do
         nothing; the caller reports the network instead."""
@@ -1671,13 +1985,145 @@ class Api:
         state = engine.firewall_verdict(info)
         if state in ('ok', 'public-network'):
             return True, state, None
-        ok, why = engine.change_firewall('add', port)
+        ok, why = engine.change_firewall('add', port, drop=drop)
         if not ok:
             return False, state, why
         info = engine.probe_network(port, fresh=True)
         return True, engine.firewall_verdict(info) if info else 'ok', None
 
-    def setLanShare(self, on, password=None):
+    def _share_port(self, port):
+        """`port` as one the proxy can move to, or RuntimeError with why not.
+        Asked before the firewall is, so that a no costs no prompt."""
+        port = engine.clean_port(port)
+        if port != self._engine.port:
+            if port in {s['port'] for s in self._multi.slots()}:
+                raise RuntimeError(f'{port} is used by Multi connection.')
+            if (self._engine.running()
+                    and engine.port_holder(port, paths.LAN_HOST) is not None):
+                raise RuntimeError(
+                    f'Something else is already on port {port}. Pick another.')
+        return port
+
+    # Which devices were let in and which were turned away, kept in the
+    # settings and written out for the worker: {id: {ip, kind, ok, at}}. The
+    # id is the worker's (device_id in core/ovpn-proxy.py). One that starts
+    # with "ip:" had no hardware address to go with it, so it is not kept
+    # past this sharing: tomorrow that address may be somebody else's.
+    GUESTS_KEPT = 64
+
+    def _guests(self):
+        kept = self._settings.get('lanGuests')
+        return {i: g for i, g in kept.items() if isinstance(g, dict)} \
+            if isinstance(kept, dict) else {}
+
+    def _keep_guests(self, guests):
+        if len(guests) > self.GUESTS_KEPT:
+            newest = sorted(guests, key=lambda i: guests[i].get('at') or 0)
+            guests = {i: guests[i] for i in newest[-self.GUESTS_KEPT:]}
+        self._settings['lanGuests'] = guests
+        path = engine.guests_path()
+        tmp = f'{path}.{os.getpid()}'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'in': [i for i, g in guests.items() if g.get('ok')],
+                       'out': [i for i, g in guests.items() if not g.get('ok')]}, f)
+        for again in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:       # the worker is reading it
+                if again == 19:
+                    raise
+                time.sleep(0.02)
+        save_settings(self._settings)
+
+    def _forget_guests(self):
+        """Sharing ended, or this is a new start: a no is not for ever, and
+        an address alone is nobody in particular."""
+        self._keep_guests({i: g for i, g in self._guests().items()
+                           if g.get('ok') and i.startswith('mac:')})
+
+    def _lan_asking(self):
+        """Who is waiting, without those answered a moment ago."""
+        guests = self._guests()
+        return [a for a in self._engine.lan_asking() if a['id'] not in guests] \
+            if self._engine.lan_share else []
+
+    def _guest_rows(self):
+        now = set(self._engine.lan_clients())
+        return sorted(({'id': i, 'ip': g.get('ip', ''), 'kind': g.get('kind', ''),
+                        'ok': bool(g.get('ok')), 'now': g.get('ip') in now}
+                       for i, g in self._guests().items()),
+                      key=lambda r: (not r['ok'], r['ip']))
+
+    def answerLanGuest(self, dev, ok):
+        """Let a device in, or turn it away. It counts at once: a page that
+        was waiting opens, a connection taken back is cut."""
+        dev = str(dev or '')
+        with self._guest_lock:
+            guests = self._guests()
+            who = next((a for a in self._engine.lan_asking() if a['id'] == dev),
+                       guests.get(dev))
+            if not who:
+                return {'ok': False, 'error': 'That device is no longer asking.',
+                        'guests': self._guest_rows()}
+            guests[dev] = {'ip': str(who.get('ip', '')), 'kind': str(who.get('kind', '')),
+                           'ok': bool(ok), 'at': int(time.time())}
+            try:
+                self._keep_guests(guests)
+            except OSError as e:
+                return {'ok': False, 'error': f'Could not keep the answer: {e}',
+                        'guests': self._guest_rows()}
+            return {'ok': True, 'guests': self._guest_rows()}
+
+    def forgetLanGuest(self, dev):
+        """Off the list: cut now, and asked about again if it comes back."""
+        with self._guest_lock:
+            guests = self._guests()
+            guests.pop(str(dev or ''), None)
+            try:
+                self._keep_guests(guests)
+            except OSError as e:
+                return {'ok': False, 'error': str(e), 'guests': self._guest_rows()}
+            return {'ok': True, 'guests': self._guest_rows()}
+
+    def _watch_guests(self):
+        """Tell the page as soon as a device asks to be let in, and when it
+        no longer does."""
+        told = []
+        said = False
+        while not self._stop.wait(0.7):
+            try:
+                asking = self._lan_asking()
+            except Exception:
+                # Once: a device nobody is asked about never gets in, and
+                # this is the only place that would say why.
+                if not said:
+                    said = True
+                    traceback.print_exc()
+                continue
+            if asking != told:
+                told = asking
+                self._emit('ShareAsk', {'asking': asking})
+
+    def saveLanShare(self, port):
+        """The port from the sharing screen. While sharing is on it applies
+        now, which is setLanShare's work; while it is off nothing is opened
+        to anyone."""
+        if self._engine.lan_share:
+            return self.setLanShare(True, port)
+        try:
+            port = self._share_port(port)
+        except RuntimeError as e:
+            return {'ok': False, 'lanShare': False, 'badPort': True,
+                    'error': str(e)}
+        moved = self.setPort(port)
+        if not moved['ok']:
+            return {'ok': False, 'lanShare': False, 'badPort': True,
+                    'port': self._engine.port, 'error': moved['error']}
+        return {'ok': True, 'lanShare': False, 'port': self._engine.port}
+
+    def setLanShare(self, on, port=None):
         """Offer the connection to other devices on the same Wi-Fi.
 
         A phone sets its Wi-Fi HTTP proxy to this PC's address and this
@@ -1698,33 +2144,25 @@ class Api:
         new setting and 'next' when nothing was up and the next connect will
         listen the way it was asked.
 
-        Sharing needs a password: with none kept and none given, nothing
-        changes and the answer has `needPassword`, which is the page's cue
-        to ask for one. A password sent with the switch replaces the kept
-        one, and a worker already sharing is restarted to take it.
+        On is not open: each device waits until answerLanGuest() lets it in.
+        A port sent with the switch is where the whole proxy moves, for this
+        PC as well: there is one listener, not one for each side.
         """
         on = bool(on)
         was = self._engine.lan_share
         if self._busy:
             return {'ok': False, 'lanShare': was,
                     'error': 'Not while it is connecting. Try once it settles.'}
-        port = self._engine.port
+        old = self._engine.port
+        try:
+            port = old if port is None else self._share_port(port)
+        except RuntimeError as e:
+            return {'ok': False, 'lanShare': was, 'badPort': True,
+                    'error': str(e)}
         out = {}
-        changed = False
         if on:
-            given = password if isinstance(password, str) else None
-            pw = given if given is not None else self._engine.lan_password
-            if not engine.lan_password_ok(pw):
-                return {'ok': False, 'lanShare': was, 'needPassword': True,
-                        'error': (f'Choose a password of '
-                                  f'{engine.LAN_PASSWORD_MIN} to '
-                                  f'{engine.LAN_PASSWORD_MAX} characters - '
-                                  'English letters, digits, spaces and '
-                                  'punctuation. Devices give it to use this '
-                                  'PC as their proxy.')}
-            changed = pw != self._engine.lan_password
-        if on:
-            ok, state, why = self._lan_rule_for(port)
+            ok, state, why = self._lan_rule_for(
+                port, drop=old if was and port != old else None)
             if not ok:
                 return {'ok': False, 'lanShare': was, 'firewall': state,
                         'error': why}
@@ -1735,17 +2173,17 @@ class Api:
                                   'this PC. Set the Wi-Fi to Private in '
                                   'Windows settings, then try the phone '
                                   'again.')
-        if on and changed:
-            # Kept before the move, so a move that fails still leaves the
-            # password chosen rather than asking for it again.
-            self._engine.lan_password = pw
-            self._settings['lanSharePassword'] = seal_secret(pw)
-            self._share_notice = ''
-            save_settings(self._settings)
+        if port != old:
+            # One restart, not two: the worker this move starts already
+            # listens the way that was asked.
+            self._engine.lan_share = on
+            moved = self.setPort(port)
+            if not moved['ok']:
+                self._engine.lan_share = was
+                return {'ok': False, 'lanShare': was, 'badPort': True,
+                        'port': self._engine.port, 'error': moved['error']}
         try:
-            # A new password for a worker already sharing means a new
-            # worker: the old one holds the old password in its environment.
-            result = self._engine.set_lan_share(on, force=on and changed)
+            result = self._engine.set_lan_share(on)
         except Exception as e:
             # A move that fell over mid-flight leaves nothing running, and
             # the page has to hear that rather than a switch that "worked".
@@ -1754,6 +2192,12 @@ class Api:
             return {'ok': False, 'lanShare': self._engine.lan_share,
                     'error': f'The connection did not come back up: {e}'}
         self._settings['lanShare'] = on
+        if not on:
+            with self._guest_lock:
+                try:
+                    self._forget_guests()
+                except OSError:
+                    pass
         save_settings(self._settings)
         if result.get('moved'):
             self._emit('Connected', self._engine.status())
@@ -1767,15 +2211,7 @@ class Api:
                                       f'"{engine.firewall_rule_name(port)}" '
                                       f'could not be removed: {why}')
         return {'ok': True, 'lanShare': on, 'applied': result['applied'],
-                **out}
-
-    def lanSharePassword(self):
-        """The share password, for the moment someone asks to see it - to
-        type it into a phone. Never part of info() or lanShareState(), which
-        are painted on every visit to the screen."""
-        pw = self._engine.lan_password
-        ok = engine.lan_password_ok(pw)
-        return {'ok': ok, 'password': pw if ok else ''}
+                'port': self._engine.port, **out}
 
     def fixLanShareFirewall(self):
         """Add the firewall rule again while sharing is on - after a port
@@ -1783,7 +2219,7 @@ class Api:
         Returns {ok, firewall, error?}."""
         if not self._engine.lan_share:
             return {'ok': False, 'firewall': 'unknown',
-                    'error': 'Share on Wi-Fi is off.'}
+                    'error': 'Sharing is off.'}
         ok, state, why = self._lan_rule_for(self._engine.port)
         out = {'ok': ok, 'firewall': state}
         if why:
@@ -1798,6 +2234,9 @@ class Api:
         Wi-Fi first - not the loopback, not what an adapter gives itself
         with no network, and not the virtual ones (the TUN adapter, Hyper-V,
         WSL, VM hosts, other VPNs) that a phone can never reach.
+
+        `shut` names the networks Windows calls Public and lets nobody in
+        from, when there is another that works.
 
         `firewall` is 'ok', 'missing' (no rule for the current port),
         'public-network' (Windows treats the Wi-Fi as Public and will block
@@ -1815,15 +2254,20 @@ class Api:
             if isinstance(adapters, dict):
                 adapters = [adapters]
             lan = engine.usable_lan_adapters(adapters)
+            shut = engine.shut_lan_adapters(adapters)
         else:
             lan = engine.socket_addresses()
+            shut = []
         return {'on': self._engine.lan_share,
                 'port': port,
                 'addrs': [a for a, _, _ in lan],
                 'adapters': [{'ip': a, 'name': n, 'network': c}
                              for a, n, c in lan],
                 'firewall': engine.firewall_verdict(info),
+                'shut': shut,
                 'listening': self._engine.lan_listening(),
+                'asking': self._lan_asking(),
+                'guests': self._guest_rows(),
                 'clients': len(self._engine.lan_clients())}
 
     def setSplit(self, payload):
@@ -1840,6 +2284,12 @@ class Api:
         cleaned, rejected = split.clean(payload)
         was = self._engine.split
         self._engine.split = cleaned
+        # Iranian sites switched on takes leak protection with it, before the
+        # rules go out so they go out once: see split.private for why.
+        guards = (cleaned['iran'] and not split.clean(was)[0]['iran']
+                  and not self._engine.webrtc_guard)
+        if guards:
+            self._engine.webrtc_guard = True
         applied = 'next'
         running = self._engine.running()
         try:
@@ -1855,6 +2305,8 @@ class Api:
                 applied = 'now' if running else 'next'
         except Exception as e:
             self._engine.split = was
+            if guards:
+                self._engine.webrtc_guard = False
             try:
                 self._engine.reroute() if running else self._engine.hand_split()
             except Exception:
@@ -1863,9 +2315,24 @@ class Api:
                     'rejected': rejected,
                     'error': tun.explain(e) or str(e)[:200]}
         self._settings['split'] = cleaned
+        # Never set before: kept as it is now, or switching Iranian sites off
+        # would take it away at the next start.
+        self._settings.setdefault('webrtcGuard', self._engine.webrtc_guard)
+        if guards:
+            self._settings['webrtcGuard'] = True
         save_settings(self._settings)
-        return {'ok': True, 'split': cleaned, 'rejected': rejected,
-                'applied': applied}
+        out = {'ok': True, 'split': cleaned, 'rejected': rejected,
+               'applied': applied}
+        if guards:
+            # The browsers' half. The rules are in force without it, so what
+            # goes wrong here does not undo them.
+            try:
+                waiting = guard.set_webrtc(True)[2]
+            except Exception:
+                waiting = []
+            self._webrtc_keeper.nudge()
+            out.update(privacy=self._privacy(), restart=waiting)
+        return out
 
     def pickApps(self):
         """Programs for the split list, chosen in Windows' own file picker.
@@ -2041,6 +2508,12 @@ class Api:
             return None
 
         user, password = secrets['proxy']
+        if account['provider'] == accounts.PROTON:
+            try:
+                proton.activate(password)
+            except (proton.ApiError, OSError) as e:
+                return str(e)
+            return None
         if account['provider'] == accounts.FIREFOX:
             if not password:
                 return ('That Firefox VPN account has no sign-in stored - '
@@ -2093,6 +2566,8 @@ class Api:
             return {'ok': False,
                     'error': 'Firefox VPN is signed in to on Mozilla\'s own '
                              'page - press Sign in with Firefox.'}
+        if provider == accounts.PROTON:
+            return self.protonSignIn(label, username, password)
         if not username:
             return {'ok': False, 'error': 'Enter the username.'}
         if not password:
@@ -2128,20 +2603,34 @@ class Api:
             return {'ok': False, 'error': problem}
         out = {'ok': True, 'label': account['label'],
                'provider': account['provider']}
+        # A free account put in use over a paid one's servers (or the other
+        # way round) would race exits that refuse it. What it was told at
+        # sign-in is enough to know - no need to ask again here.
+        out['refetch'] = self._other_list(account)
         if account['provider'] == accounts.WINDSCRIBE:
-            # A free account put in use over a Pro one's servers (or the
-            # other way round) would race exits that refuse it. What it was
-            # told at sign-in is enough to know - no need to ask again here.
-            plan = account.get('plan')
-            out['refetch'] = bool(plan) and (
-                windscribe.tier_of(plan) != windscribe.fleet_tier())
-            out['limit'] = windscribe.limit_said(plan) or ''
+            out['limit'] = windscribe.limit_said(account.get('plan')) or ''
         return out
 
+    def _other_list(self, account):
+        """Whether the servers on disk are from the list this account's plan
+        does not open: Windscribe and Proton VPN each have a free one and a
+        paid one."""
+        if account['provider'] == accounts.PROTON:
+            uid = accounts.secrets(account['id'])['proxy'][1]
+            return bool(uid) and not proton.suits(uid)
+        plan = account.get('plan')
+        return (account['provider'] == accounts.WINDSCRIBE and bool(plan)
+                and windscribe.tier_of(plan) != windscribe.fleet_tier())
+
     def accountRemove(self, account_id):
+        # Read before it goes: a Proton session is ended at Proton as well,
+        # and by its id, so a spare's is not left behind.
+        held = accounts.secrets(account_id)
         gone = accounts.remove(account_id)
         if not gone:
             return {'ok': False, 'error': 'No such account.'}
+        if gone['provider'] == accounts.PROTON and held['proxy'][1]:
+            proton.sign_out(held['proxy'][1])
         # Whatever took over as active for that provider has to be written
         # out, or the file on disk still holds the account just removed.
         left = accounts.active(gone['provider'])
@@ -2153,8 +2642,15 @@ class Api:
             # account comes back - but the provider stops being offered,
             # which is what _sync_providers does next.
             self._forget_provider(gone['provider'])
+            # Added again one day, it starts switched on like any new one.
+            self._settings['providersOff'] = [
+                p for p in self._settings.get('providersOff') or []
+                if p != gone['provider']]
+            save_settings(self._settings)
         self._sync_providers()
         return {'ok': True, 'label': gone.get('label') or '',
+                'provider': gone['provider'],
+                'refetch': bool(left) and self._other_list(left),
                 'providers': sorted(self._engine.providers or [])}
 
     def windscribeFinish(self, token, solution,
@@ -2415,6 +2911,7 @@ class Api:
         out['ok'] = True
         out['pinFolder'] = windscribe.CONFIG_DIR
         out['limit'] = windscribe.limit_said(plan) or ''
+        out['pin'] = self._quick_pin(accounts.WINDSCRIBE)
         return out
 
     def surfsharkServers(self):
@@ -2433,12 +2930,206 @@ class Api:
         try:
             out = surfshark.write_configs()
         except surfshark.ApiError as e:
-            return {'ok': False, 'error': str(e)}
+            # The configs already in the folder can be pinned without the
+            # list, and on a filtered line the list is often the one thing
+            # that does not answer.
+            kept = self._unpinned_by_provider()[accounts.SURFSHARK]
+            if not kept:
+                return {'ok': False, 'error': str(e)}
+            _log_line('setup.log', f'surfshark: the list was not reached, '
+                                   f'going on with the {kept} here ({e})')
+            return {'ok': True, 'unreached': str(e), 'total': kept,
+                    'kept': kept, 'added': 0,
+                    'pin': self._quick_pin(accounts.SURFSHARK)}
         except OSError as e:
             return {'ok': False,
                     'error': f'Could not write into {surfshark.CONFIG_DIR}: {e}'}
         out['ok'] = True
+        out['pin'] = self._quick_pin(accounts.SURFSHARK)
         return out
+
+    def _quick_pin(self, provider):
+        """Pin what was just fetched, here and now (quickpin.py): seconds,
+        where the PowerShell run took a minute. Surfshark gets as many
+        addresses a server as Settings says; a Windscribe name has one.
+
+        Never fatal to the fetch it follows. When the lookups cannot get out
+        the answer says so, and Pin servers - the script, with its own way of
+        finding a route - is still there.
+        """
+        if provider == accounts.WINDSCRIBE:
+            folder, per, mine = windscribe.CONFIG_DIR, 1, windscribe.is_windscribe
+        else:
+            folder, mine = pin.source_dir(), (lambda f: '.prod.' in f)
+            per = quickpin.clean_per_host(
+                self._settings.get('ssPerHost', quickpin.PER_HOST))
+        _, into = self._pin_folders()
+        try:
+            out = quickpin.pin_folder(folder, into, per_host=per, keep=mine)
+        except quickpin.NoAnswer as e:
+            _log_line('setup.log', f'{provider}: quick pin: {e}')
+            return {'ok': False, 'error': str(e)}
+        except Exception as e:
+            _log_line('setup.log', f'{provider}: quick pin failed: {e!r}')
+            return {'ok': False, 'error': f'Pinning failed: {e}'}
+        try:
+            self._apply_sources()
+            self._sync_providers()
+        except Exception as e:
+            _log_line('setup.log', f'refreshing the server list after a '
+                                   f'quick pin failed: {e}')
+        if out['written'] or out['kept']:
+            self.setupDone(provider)
+        out['ok'] = True
+        out['perHost'] = per
+        return out
+
+    def setSsPerHost(self, n=None):
+        """How many addresses each Surfshark server is pinned to. Read by
+        the next Get servers; more is added then, and nothing is taken
+        away."""
+        n = quickpin.clean_per_host(n)
+        self._settings['ssPerHost'] = n
+        save_settings(self._settings)
+        return {'ok': True, 'ssPerHost': n}
+
+    # -- Surfshark ---------------------------------------------------------
+    #
+    # Its page in a window of its own (app/surfsharkwindow.py), which hands
+    # back what collects the sign-in; the API is asked for the rest
+    # (app/surfshark.py). A login code runs beside it, for a browser when no
+    # window can be made and for a page that hands nothing back. The email
+    # and password are typed into Surfshark's page and never pass through
+    # this app. Pasting the service credential is accountAdd, as before.
+
+    def surfsharkSignIn(self, label=''):
+        """Open Surfshark's login in a window and wait for it to finish.
+        Blocks this call until the code is approved, the window is closed, or
+        fifteen minutes pass."""
+        if self._ss_signing:
+            return {'ok': False,
+                    'error': 'A Surfshark sign-in is already open.'}
+        self._ss_signing = True
+        self._ss_pending = None
+        try:
+            return self._ss_wait((label or '').strip())
+        except surfshark.ApiError as e:
+            return {'ok': False, 'error': str(e)}
+        finally:
+            self._ss_signing = False
+
+    def _ss_wait(self, label):
+        pending = surfshark.begin_login()
+        deadline = time.monotonic() + nordwindow.PATIENCE
+        win, answer, misses = None, None, 0
+        try:
+            try:
+                win = surfsharkwindow.Window(pending['url'],
+                                             self._relay_port())
+            except OSError:
+                self._ss_in_browser(pending)
+            while time.monotonic() < deadline:
+                # Read before asking: somebody who approves the code and
+                # closes the window at once has still signed in.
+                shut = win is not None and not win.is_open()
+                if shut and answer is None:
+                    answer = win.wait()
+                    if answer.get('hash'):
+                        # Signed in: this collects it, with no code approved.
+                        pending = {'hash': answer['hash'],
+                                   'expires': deadline}
+                try:
+                    got = surfshark.check_login(pending)
+                except surfshark.Refused:
+                    raise
+                except surfshark.ApiError:
+                    # A line that drops one request is not a sign-in that
+                    # failed - unless there is no window left to wait for,
+                    # and then it gets a few more looks.
+                    misses += 1
+                    if shut and misses >= 3:
+                        raise
+                    if shut:
+                        time.sleep(surfshark.POLL_EVERY)
+                        continue
+                    got = None
+                if got:
+                    if got['otp']:
+                        self._ss_pending = {'token': got['token'],
+                                            'label': label}
+                        return {'ok': False, 'need2fa': True,
+                                'error': 'Surfshark wants the code from your '
+                                         'authenticator app.'}
+                    return self._ss_finish(got['token'], label)
+                if shut:
+                    if answer.get('unavailable'):
+                        win = None
+                        self._ss_in_browser(pending)
+                        continue
+                    return {'ok': False, 'cancelled': True,
+                            'error': 'The Surfshark window was closed before '
+                                     'the sign-in finished.'}
+                if time.monotonic() >= pending['expires']:
+                    if win is None:
+                        # A browser tab cannot be handed a new code.
+                        return {'ok': False,
+                                'error': 'The login code ran out before it '
+                                         'was approved. Try again.'}
+                    try:
+                        pending = surfshark.begin_login()
+                        win.renew(pending['url'])
+                    except surfshark.ApiError:
+                        pass
+                time.sleep(surfshark.POLL_EVERY)
+            return {'ok': False, 'cancelled': True,
+                    'error': 'The sign-in was left open too long. Try again.'}
+        finally:
+            if win is not None and win.is_open():
+                win.close()
+                win.wait()
+
+    def _ss_in_browser(self, pending):
+        """No window to be had: the same page in the browser. Nothing has to
+        be pasted back - the code is approved there all the same."""
+        import webbrowser
+        webbrowser.open(pending['url'])
+
+    def surfsharkCode(self, code):
+        """The two-factor code, for an account that has one. A wrong one is
+        asked for again; the sign-in is kept."""
+        pending = self._ss_pending
+        if not pending:
+            return {'ok': False,
+                    'error': 'That sign-in expired. Start it again.'}
+        code = ''.join((code or '').split())
+        if not code:
+            return {'ok': False, 'need2fa': True, 'bad2fa': True,
+                    'error': 'Type the code from your authenticator app.'}
+        try:
+            if not surfshark.activate(pending['token'], code):
+                return {'ok': False, 'need2fa': True, 'bad2fa': True,
+                        'error': 'Surfshark did not take that code. Type the '
+                                 'one showing now.'}
+            self._ss_pending = None
+            return self._ss_finish(pending['token'], pending['label'])
+        except surfshark.ApiError as e:
+            self._ss_pending = None
+            return {'ok': False, 'error': str(e)}
+
+    def _ss_finish(self, token, label):
+        got = surfshark.complete(token)
+        # Filed under the service username, the same as a pasted one: that is
+        # what the exits are given, and signing in to an account that was
+        # pasted before corrects it rather than listing it twice.
+        account = accounts.put(
+            accounts.SURFSHARK, label or got['email'] or got['user'],
+            got['user'], password=got['password'])
+        in_use = accounts.is_active(account)
+        problem = self._write_active(account) if in_use else None
+        self._sync_providers()
+        if problem:
+            return {'ok': False, 'error': problem}
+        return {'ok': True, 'label': account['label'], 'spare': not in_use}
 
     # -- NordVPN -----------------------------------------------------------
     #
@@ -2635,6 +3326,144 @@ class Api:
         st = firefox.state()
         return {'ok': True, 'signedIn': firefox.have_credentials(),
                 'quota': st.get('quota') or {}, 'exp': st.get('exp') or 0}
+
+    # -- Proton VPN --------------------------------------------------------
+    #
+    # A username and password in Relay's form, as Windscribe's (app/proton.py,
+    # Login). The captcha Proton asks for is its own page and will not be
+    # framed by another, so it is a second browser laid over the space the
+    # sheet leaves for it (app/protonwindow.py). A person solves it: what
+    # comes back is the token their solving made.
+
+    def protonSignIn(self, label='', username='', password=''):
+        """Half one. {'ok': True} when that was all; {'captcha': True} asks
+        for protonCaptcha, {'need2fa': True} for protonCode."""
+        self.protonCancel()
+        username = (username or '').strip()
+        if not username:
+            return {'ok': False, 'error': 'Enter the username.'}
+        if not password:
+            return {'ok': False, 'error': 'Enter the password.'}
+        login = proton.Login(username, password)
+        self._pv_pending = (login, label)
+        return self._pv_next(login, login.submit)
+
+    def protonCaptcha(self, rect):
+        """Show the captcha over `rect` - left, top, width and height in the
+        window's own pixels - until it is solved, and go on with the answer."""
+        if self._pv_pending is None or self._pv_window is not None:
+            return {'ok': False, 'cancelled': True, 'error': 'Sign-in stopped.'}
+        login, _label = self._pv_pending
+        try:
+            win = protonwindow.Window(protonwindow.target(
+                login.captcha, self._hwnd(), rect), self._relay_port())
+        except OSError as e:
+            return {'ok': False, 'error': f'Could not show the captcha ({e}).'}
+        self._pv_window = win
+        try:
+            answer = win.wait()
+        finally:
+            self._pv_window = None
+        if self._pv_pending is None or self._pv_pending[0] is not login:
+            return {'ok': False, 'cancelled': True, 'error': 'Sign-in stopped.'}
+        if not answer.get('token'):
+            self.protonCancel()
+            why = answer.get('unavailable')
+            return {'ok': False, 'cancelled': not why,
+                    'error': f'Could not show the captcha ({why}).' if why
+                    else 'The captcha was not solved.'}
+        return self._pv_next(login, login.submit, answer['token'])
+
+    def protonCode(self, code):
+        """The two-factor code, when Proton asked for one."""
+        if self._pv_pending is None:
+            return {'ok': False, 'error': 'Start the sign-in again.'}
+        login, _label = self._pv_pending
+        code = re.sub(r'\s+', '', code or '')
+        if not code:
+            return {'ok': False, 'need2fa': True, 'error': 'Type the code.'}
+        try:
+            login.code(code)
+        except (proton.ApiError, OSError) as e:
+            # A wrong code, or no answer at all, leaves the sign-in standing:
+            # a dropped line is no reason to solve the captcha again.
+            status = getattr(e, 'status', 0)
+            again = not status or (getattr(e, 'code', 0) == proton.WRONG_LOGIN
+                                   and status != 401)
+            if not again:
+                self.protonCancel()
+            return {'ok': False, 'need2fa': again, 'error': str(e)}
+        return self._pv_next(login, lambda: 'done')
+
+    def _pv_next(self, login, step, *args):
+        try:
+            wants = step(*args)
+            if wants == 'captcha':
+                return {'ok': False, 'captcha': True}
+            if wants == 'code':
+                return {'ok': False, 'need2fa': True,
+                        'error': 'Type the code from your authenticator app.'}
+            label = self._pv_pending[1] if self._pv_pending else ''
+            got = login.finish()
+        except (proton.ApiError, OSError) as e:
+            self.protonCancel()
+            return {'ok': False, 'error': str(e)}
+        self._pv_pending = None
+        return self._pv_finish(got, label)
+
+    def _pv_finish(self, got, label):
+        username = got['email'] or 'Proton account'
+        # Signed in to again: the session it had before is replaced, and is
+        # ended rather than left in the account's list.
+        was = next((a for a in accounts.load()['accounts']
+                    if a['provider'] == accounts.PROTON and
+                    (a.get('username') or '').lower() == username.lower()), None)
+        old = (accounts.secrets(was['id'])['proxy'][1] if was else None)
+        account = accounts.put(accounts.PROTON, (label or '').strip() or username,
+                               username, proxy=('uid', got['uid']))
+        in_use = accounts.is_active(account)
+        problem = self._write_active(account) if in_use else None
+        if old and old != got['uid']:
+            proton.sign_out(old)
+        self._sync_providers()
+        if problem:
+            return {'ok': False, 'error': problem}
+        return {'ok': True, 'username': username, 'label': account['label'],
+                'spare': not in_use, 'plan': got['plan']}
+
+    def protonCancel(self):
+        pending, self._pv_pending = self._pv_pending, None
+        if pending is not None:
+            pending[0].drop()
+        win = self._pv_window
+        if win is not None:
+            threading.Thread(target=win.close, daemon=True).start()
+        return {'ok': True}
+
+    def _pv_ended(self):
+        """After Proton's servers all turned the account away: whether its
+        paid plan is over, asked of Proton now. The servers cannot say."""
+        try:
+            plan = proton.check_plan()
+        except (proton.ApiError, OSError):
+            return False
+        return bool(plan) and plan['tier'] == proton.FREE and not proton.suits()
+
+    def protonServers(self):
+        """Fetch the exits this account's plan opens and write them, already
+        pinned, into the pinned folder."""
+        try:
+            out = proton.write_configs(
+                dest=pin.out_dir(),
+                per_city=proton.clean_per_city(
+                    self._settings.get('protonPerCity')))
+        except proton.ApiError as e:
+            return {'ok': False, 'error': str(e)}
+        except OSError as e:
+            return {'ok': False,
+                    'error': f'Could not write into {pin.out_dir()}: {e}'}
+        out['ok'] = True
+        return out
 
     # -- measuring the servers properly ------------------------------------
 
@@ -2926,10 +3755,29 @@ class Api:
             return {'ok': False, 'error': (' and '.join(why) or 'nothing to '
                                            'connect through') + '.'}
 
+        # A pick naming a provider that is being switched off would ask for
+        # exits the engine has been told not to offer. Its country is still a
+        # good answer, so it falls back to that.
+        pick = self._settings.get('picked') or ''
+        one = self._pool_for(pick) if pick.startswith('file:') else []
+        was = self._settings.get('providersOff') or []
+
         self._engine.providers = set(usable)
         self._settings['providers'] = sorted(usable)
+        # One that cannot be used now has no tick to go by, so it stays as it
+        # was.
+        self._settings['providersOff'] = [
+            p for p in accounts.PROVIDERS
+            if (p not in usable if state[p]['usable'] else p in was)]
         save_settings(self._settings)
-        return {'ok': True, 'providers': sorted(usable),
+
+        where, _, via = pick.partition(':')
+        if where == 'file':
+            if one and not self._pool_for(pick):
+                pick = one[0].country
+        elif via and via not in usable:
+            pick = where
+        return {'ok': True, 'providers': sorted(usable), 'picked': pick,
                 'serverCount': len(self._engine.servers()),
                 'countries': self._engine.catalogue()}
 
@@ -3149,6 +3997,12 @@ class Api:
                         pin.clean_port(self._settings.get('pinPort')))
         # And through Relay itself first, whenever it is connected.
         upstream.relay_through(self._relay_port)
+        info = self._engine.exit_info or {}
+        if info.get('relayed') and self._engine.running():
+            # A connection up through the relay by this PC's worker: its
+            # exits are dialled through the server, the exit watch's race
+            # included, whatever the person's own proxy setting says.
+            return
         self._engine.via = self._upstream_via()
 
     def _upstream_via(self):
@@ -3164,18 +4018,40 @@ class Api:
             return None
         route = self._settings.get('pinRoute', 'system')
         if route == 'proxy':
-            return ('127.0.0.1', pin.clean_port(self._settings.get('pinPort')))
-        if route != 'system':
+            found = ('127.0.0.1', pin.clean_port(self._settings.get('pinPort')))
+        elif route != 'system':
             return None
-        found = pin.system_proxy()
-        if (found and found[1] == self._engine.port
-                and found[0] in ('127.0.0.1', 'localhost', '::1')):
-            saved = self._sysproxy.stashed() or {}
-            legacy = saved.get('legacy') or {}
-            server = (legacy.get('ProxyServer')
-                      if legacy.get('ProxyEnable') else None)
-            found = pin.parse_proxy_server(server) if server else None
-        return found
+        else:
+            found = pin.system_proxy()
+            if self._own_proxy(found):
+                saved = self._sysproxy.stashed() or {}
+                legacy = saved.get('legacy') or {}
+                server = (legacy.get('ProxyServer')
+                          if legacy.get('ProxyEnable') else None)
+                found = pin.parse_proxy_server(server) if server else None
+        # Relay's own port is a fine way out for lookups and sign-ins while it
+        # is up, so Settings is allowed to name it. Not for the connection:
+        # dialling the exit through the proxy that connecting is meant to
+        # bring up is a loop, and it failed every Connect with "nothing is
+        # listening on 127.0.0.1:8877" (2026-12-21). The exit is dialled
+        # directly instead.
+        return None if self._own_proxy(found) else found
+
+    def _own_proxy(self, found):
+        """Whether (host, port) is one of this app's own listeners: the main
+        port, or one a second exit is set to, whether it is running or not."""
+        if not found or found[0] not in ('127.0.0.1', 'localhost', '::1'):
+            return False
+        try:
+            port = int(found[1])
+        except (TypeError, ValueError):
+            return False
+        own = {int(self._engine.port)}
+        try:
+            own |= {int(s['port']) for s in self._multi.slots()}
+        except Exception:
+            pass
+        return port in own
 
     def _pin_choices(self):
         """The four choices, and what they are when nobody has made them.
@@ -3259,6 +4135,10 @@ class Api:
         if provider == accounts.FIREFOX:
             return {'ok': False,
                     'error': 'Firefox VPN servers arrive pinned - there is '
+                             'nothing to pin.'}
+        if provider == accounts.PROTON:
+            return {'ok': False,
+                    'error': 'Proton VPN servers arrive pinned - there is '
                              'nothing to pin.'}
         folder = (windscribe.CONFIG_DIR if provider == accounts.WINDSCRIBE
                   else pin.source_dir())
@@ -3491,8 +4371,10 @@ class Api:
 
         Only while disconnected. Through a connection, every exit would be
         timed from wherever it comes out, which says nothing about this line.
+        With the relay on it is asked from the server, through the relay's
+        own client rather than the connection - so connected is fine then.
         """
-        if self._engine.running():
+        if self._engine.running() and not self._relay_on():
             return {'ok': False,
                     'error': "Disconnect first: through a connection, the "
                              "times would be the connection's."}
@@ -3526,9 +4408,20 @@ class Api:
         pool = self._pool_for(code)
         if not pool:
             return {'ok': False, 'error': 'Nothing to test.'}
+        relayed = self._relay_on()
+        self._sync_vantage()
         only = {s.file for s in pool}
         quick = code == 'quick'
         self._testing = True
+        self._stop_test = False
+        before = self._engine.via
+
+        def tell(p):
+            # Stop pressed while the relay was still coming up: the run
+            # clears the flag as it begins, so it is raised again here.
+            if self._stop_test:
+                self._engine.cancelled.set()
+            self._emit('Reach', p)
 
         def work():
             try:
@@ -3536,19 +4429,45 @@ class Api:
                 # waits, so a minute of it does not read as an attack.
                 # And the handshake-only kind, because nothing is signed in to.
                 kw = {'width': 24, 'timeout': 3.5, 'check': 'tls'} if quick else {}
-                # The way connecting would go, asked fresh for the same
-                # reason connect() asks it.
-                self._engine.via = self._upstream_via()
+                if relayed and not quick:
+                    # And whether each carries an upload from there: from
+                    # the server, some exits answer at 186 ms and move
+                    # nothing (engine._carry_pass).
+                    kw['carry'] = True
+                if relayed:
+                    # From the server: every exit is dialled through the
+                    # relay port that leaves there, so the time, the
+                    # handshake and the sign-in are the server's. The
+                    # handshake has the Shadowsocks leg in front of it, so
+                    # the waits are a little longer.
+                    if quick:
+                        kw['timeout'] = 6
+                    try:
+                        self._engine.via = self._relay_via()
+                    except tunnel.ClientBlocked as e:
+                        raise RuntimeError(
+                            f'Windows security blocked '
+                            f'{os.path.basename(e.exe)}, so the relay could '
+                            'not start and nothing could be tested '
+                            'through it.') from e
+                    except Exception as e:
+                        raise RuntimeError('Your relay did not come up, so '
+                                           'nothing could be tested through '
+                                           f'it: {_relay_said(e)}') from e
+                else:
+                    # The way connecting would go, asked fresh for the same
+                    # reason connect() asks it.
+                    self._engine.via = self._upstream_via()
                 out = self._engine.test_reach(
-                    lambda p: self._emit('Reach', p), only=only,
+                    tell, only=only,
                     per_provider=engine.clean_per_provider(
                         self._settings.get('reachPerProvider',
                                            engine.REACH_PER_PROVIDER)),
                     **kw)
                 if quick and not out.get('cancelled'):
-                    self._settings['quickAt'] = int(time.time())
+                    self._settings[self._quick_key()] = int(time.time())
                     save_settings(self._settings)
-                    out['quickAt'] = self._settings['quickAt']
+                    out['quickAt'] = self._settings[self._quick_key()]
                 # Moved out of the way of `ok`, which every call in this
                 # class uses for "the call worked" and which was being set
                 # over the top of it here - so the count reached the page as
@@ -3557,6 +4476,7 @@ class Api:
                 out['answered'] = out.pop('ok', 0)
                 out['ok'] = True
                 out['code'] = code
+                out['relay'] = relayed
                 out['countries'] = self._engine.catalogue()
                 self._emit('ReachDone', out)
             except Exception as e:
@@ -3564,11 +4484,16 @@ class Api:
                            {'ok': False, 'code': code, 'error': str(e)})
             finally:
                 self._testing = False
+                if relayed:
+                    # Back to how the connection that is up dials, which
+                    # the exit watch's race uses between tests.
+                    self._engine.via = before
 
         threading.Thread(target=work, daemon=True).start()
-        return {'ok': True, 'total': len(only)}
+        return {'ok': True, 'total': len(only), 'relay': relayed}
 
     def cancelReach(self):
+        self._stop_test = True
         self._engine.cancelled.set()
         return {'ok': True}
 
@@ -3586,7 +4511,9 @@ class Api:
         # and the exit that turned one account away may let the next one in.
         # Offering to delete it for that was offering to delete the fleet
         # every time an account went bad.
-        return {f: rec for f, rec in self._engine.fresh_reach().items()
+        # And from this line, never the relay's: an exit the server cannot
+        # reach can be one this PC reaches in half a second.
+        return {f: rec for f, rec in self._engine.fresh_reach(here=True).items()
                 if rec.get('ok') is False
                 and engine.REFUSED not in (rec.get('why') or '')}
 
@@ -3851,12 +4778,21 @@ class Api:
             return {'ok': False, 'error': f'At most {phoneexport.MAX_SERVERS} '
                                           'servers in one file.'}
         by_file = {s.file: s for s in self._export_pool()}
-        exits = []
+        exits, servers = [], []
         for f in files:
             s = by_file.get(f)
             if s is None:
                 return {'ok': False, 'error': f'{f} is no longer in the list. '
                                               'Open the screen again.'}
+            if s.provider in accounts.RENEWED:
+                # Its pass is renewed every few minutes, and a phone's file
+                # (or the relay, for "through") can only hold one username
+                # and password sent as Basic: it would be refused from the
+                # start, or minutes later.
+                return {'ok': False, 'error': f"{f} is "
+                        f"{accounts.LABELS[s.provider]}, which "
+                        "can't be put in a phone's file: its pass runs out in "
+                        'minutes. Leave it out.'}
             try:
                 ip, host = engine.px.read_config(s.path)
             except SystemExit:
@@ -3874,6 +4810,7 @@ class Api:
             exits.append({'ip': ip, 'name': host, 'user': user,
                           'password': password,
                           'port': paths.exit_port(host)})
+            servers.append(s)
         relay = None
         if through == 'relay':
             st = self._settings
@@ -3885,11 +4822,9 @@ class Api:
                 return {'ok': False, 'error': "Your relay's key has no "
                         'Shadowsocks, and a phone can only reach a relay over '
                         'Shadowsocks. Set it up on the server and save the new key.'}
-            # The port that exits at the server: from there each entry goes
-            # on to its own exit.
-            relay = {'server': st['relayHost'], 'port': ss['port'],
-                     'method': ss['method'], 'password': ss['password']}
-        config = phoneexport.build(exits, relay=relay)
+            relay = ss
+        else:
+            config = phoneexport.build(exits)
         try:
             picked = self._window.create_file_dialog(
                 webview.SAVE_DIALOG,
@@ -3905,13 +4840,114 @@ class Api:
         path = picked if isinstance(picked, str) else picked[0]
         if not path.lower().endswith('.json'):
             path += '.json'
+        persisted = None
+        if relay:
+            # After the dialog, so a Cancel leaves the server as it was.
+            try:
+                slots, persisted = self._export_slots(servers, exits, relay)
+                config = phoneexport.build_slots(slots)
+            except (RuntimeError, OSError) as e:
+                return {'ok': False, 'error': str(e)}
         try:
             phoneexport.write(path, config)
         except OSError as e:
             return {'ok': False, 'error': f'Could not write {path}: {e}'}
         self._last_export = path
         return {'ok': True, 'path': path, 'count': len(exits),
-                'relay': bool(relay)}
+                'relay': bool(relay), 'persisted': persisted}
+
+    def _export_password(self):
+        """The Shadowsocks password of the server's export ports: worked out
+        from the key's API password, the same way on every device with the
+        key (mobile/core ExportPassword), so a slot the phone set and this
+        PC reuses - or the other way round - keeps the password the first
+        file holds. Not the key's Shadowsocks password: the file goes to
+        other people, and that one opens the ports this PC uses, one of them
+        leaving by whichever exit, with whichever account, it last used."""
+        return export_password(self._settings.get('relayApiPassword', ''))
+
+    def _export_slots(self, servers, exits, ss):
+        """A slot on the relay server for each exit (tunnel.Tunnel.set_slot),
+        after asking each exit from the server, with its account, what the
+        slot will ask it: a node whose exit the server cannot reach, or
+        whose account the exit turns away, is a node that never connects.
+        2026-12-16: a Surfshark slot set with a password the account no
+        longer had came up on the server, listened, and cut every
+        connection. An exit that already has a slot keeps it, so a file
+        made earlier goes on working. Returns (slots for build_slots,
+        whether the server saved them to survive a restart)."""
+        def ask(pair):
+            s, e = pair
+            path = self._engine.auth_file_for(s)
+            return self._engine.ask_exit(
+                s, {path: (e['user'], e['password'])}, RELAY_CHECK_WAIT)
+
+        try:
+            client = self._relay_client()
+            before = self._engine.via
+            try:
+                self._engine.via = self._relay_via()
+                # A sign-in each, from the server: a few at a time, so the
+                # provider does not read it as one address hammering logins.
+                with cf.ThreadPoolExecutor(
+                        max_workers=min(len(servers), EXPORT_ASK_WIDTH)) as ex:
+                    got = list(ex.map(lambda pr: _try(ask, pr),
+                                      zip(servers, exits)))
+            finally:
+                self._engine.via = before
+        except tunnel.ClientBlocked as e:
+            raise RuntimeError(f'Windows security blocked '
+                               f'{os.path.basename(e.exe)}, so your relay '
+                               'could not be asked.') from e
+        except RuntimeError as e:
+            raise RuntimeError(f'Your relay did not come up: '
+                               f'{_relay_said(e)}.') from e
+        refused = [s.file.split('_')[0] for s, (_, err) in zip(servers, got)
+                   if err and engine.REFUSED in str(err)]
+        if refused:
+            one = len(refused) == 1
+            raise RuntimeError(
+                f"{', '.join(refused)} turned the account away - its saved "
+                'password is not one the provider takes any more. Sign in '
+                f"again in Accounts, or leave {'it' if one else 'them'} out.")
+        dead = [s.file.split('_')[0] for s, (_, err) in zip(servers, got) if err]
+        if dead:
+            one = len(dead) == 1
+            raise RuntimeError(
+                f"Your server can't reach {', '.join(dead)} - from there "
+                f"{'it does' if one else 'they do'} not complete a handshake. "
+                f"Leave {'it' if one else 'them'} out, or export Straight.")
+        try:
+            have = client.slots()
+            used = set(have.values())
+            out = []
+            password = self._export_password()
+            for s, e in zip(servers, exits):
+                k = have.get(s.file)
+                if k is None:
+                    k = next((i for i in range(1, tunnel.SLOT_MAX + 1)
+                              if i not in used), None)
+                    if k is None:
+                        raise RuntimeError(
+                            f'All {tunnel.SLOT_MAX} export places on your '
+                            'server are taken by other exits.')
+                    used.add(k)
+                port = client.set_slot(k, e['ip'], e['user'], e['password'],
+                                       s.file, e['port'], ss['method'],
+                                       password, host=e['name'])
+                out.append({'tag': phoneexport.tag_for(e['name'], e['ip']),
+                            'server': self._settings['relayHost'],
+                            'port': port, 'method': ss['method'],
+                            'password': password})
+        except (RuntimeError, OSError) as e:
+            raise RuntimeError('Your relay would not take the exits: '
+                               f'{_relay_said(e)}.') from e
+        try:
+            client.persist()
+            persisted = True
+        except Exception:
+            persisted = False
+        return out, persisted
 
     def showExport(self):
         """Show the file just written in its folder. Only that one: the page
@@ -3962,16 +4998,19 @@ class Api:
                         'serverCount': len(self._engine.servers())})
         return out
 
-    SORTS = ('name', 'load')
+    SORTS = ('ping', 'name', 'load')
 
     def _sort_by(self):
-        """The saved order, with the one that is gone read as by name.
+        """The saved order; fastest first when nothing has been chosen.
 
-        Fastest first went because it needed every country timed, and timing
-        every country was a burst of logins on each account at once - enough
-        for a provider to lock it. Times are still taken, a country at a
-        time, when somebody tests that country."""
+        Fastest first went once, because it needed every country timed and
+        timing every country was a burst of logins on each account. It is
+        back because Testing servers now times one exit per country with a
+        handshake alone - nothing signed in to - and the list moves into
+        that order when a run ends."""
         kind = self._settings.get('sortBy')
+        if kind is None:
+            return 'ping'
         return kind if kind in self.SORTS else 'name'
 
     def setSort(self, kind=None):
@@ -4000,6 +5039,14 @@ class Api:
         self._settings['nordPerCity'] = n
         save_settings(self._settings)
         return {'ok': True, 'nordPerCity': n}
+
+    def setProtonPerCity(self, n=None):
+        """How many of each city's Proton servers Get servers keeps. Read by
+        the next fetch, as NordVPN's is."""
+        n = proton.clean_per_city(n)
+        self._settings['protonPerCity'] = n
+        save_settings(self._settings)
+        return {'ok': True, 'protonPerCity': n}
 
     def whatsNew(self, fresh=False):
         """What changed since the last version this copy showed the person,
@@ -4083,11 +5130,62 @@ class Api:
             return {'ok': False, 'error': str(e)}
         return {'ok': True}
 
+    def reportText(self):
+        """What "Report a problem" would put in the issue, for the person to
+        read and change first. See report.py for what is left out."""
+        import report
+
+        def tail(name, most=200_000):
+            try:
+                path = os.path.join(paths.STATE_DIR, name)
+                with open(path, 'rb') as f:
+                    f.seek(max(0, os.path.getsize(path) - most))
+                    return f.read().decode('utf-8', 'replace').replace('\r', '')
+            except OSError:
+                return ''
+        roster = [a for a in accounts.load().get('accounts') or []
+                  if isinstance(a, dict)]
+        hide = report.secrets_in(self._settings) | report.secrets_in(roster)
+        # A label is often just the provider's name, which is not a secret.
+        hide = {s for s in hide if s.lower() not in (
+            'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn',
+            'proton', 'proton vpn', 'uid')}
+        now = dict(self._settings, webrtcGuard=self._engine.webrtc_guard,
+                   killSwitch=self._engine.kill_switch,
+                   systemProxy=self._engine.set_system_proxy,
+                   routeWith=self._engine.route_with)
+        return {'ok': True, 'text': report.build(
+            app_version(), report.system()[1], now,
+            split=split.clean(self._settings.get('split'))[0],
+            providers=sorted({str(a.get('provider')) for a in roster}),
+            connected=bool(self._engine.running()),
+            errors=tail('connect-errors.log'), log=tail('proxy.log'),
+            secrets=hide)}
+
+    def openReport(self, text=''):
+        """GitHub's new-issue page with the text the person left in the box.
+        `paste` when it was too long for an address: it is on the clipboard,
+        where the page put it, and the form says so."""
+        import report
+        url, paste = report.issue_url(
+            f'Problem report: Relay {app_version()} on {report.system()[0]}',
+            str(text or '')[:60_000])
+        try:
+            os.startfile(url)
+        except (OSError, AttributeError) as e:
+            return {'ok': False, 'error': f'Could not open the browser: {e}'}
+        return {'ok': True, 'paste': paste}
+
     def splitIranList(self):
         """The Iran preset as it is written, for the list that can take
         lines out of it."""
         d, r = split.iran_lists()
         return {'ok': True, 'domains': d, 'ranges': r}
+
+    def splitIranCheck(self, text='', off=None, added=None):
+        """What was typed on the Iranian sites page, before it is added:
+        each entry as a rule would keep it, or why it needs no adding."""
+        return dict(split.iran_check(text, off, added), ok=True)
 
     def _failover(self):
         got = self._settings.get('failover')
@@ -4141,15 +5239,13 @@ class Api:
                 continue
             for spare in accounts.spares(provider, skip=tried):
                 tried.add(spare['id'])
-                if provider == accounts.WINDSCRIBE:
-                    plan = spare.get('plan')
-                    # Known to be used up, or on the other list's servers
-                    # from the ones on disk: either is a spare every exit
-                    # here would turn away, and trying it costs a full race.
-                    if windscribe.limit_said(plan) or (
-                            plan and windscribe.tier_of(plan)
-                            != windscribe.fleet_tier()):
-                        continue
+                # Known to be used up, or on the other list's servers from
+                # the ones on disk: either is a spare every exit here would
+                # turn away, and trying it costs a full race.
+                if self._other_list(spare) or (
+                        provider == accounts.WINDSCRIBE
+                        and windscribe.limit_said(spare.get('plan'))):
+                    continue
                 accounts.activate(spare['id'])
                 if self._write_active(spare) is None:
                     return spare
@@ -4174,6 +5270,12 @@ class Api:
         self._settings['keepOnClose'] = bool(on)
         save_settings(self._settings)
         return {'ok': True, 'keepOnClose': bool(on)}
+
+    def setConnectOnOpen(self, on=False):
+        """Connect to the last pick as Relay opens. Off unless asked for."""
+        self._settings['connectOnOpen'] = bool(on)
+        save_settings(self._settings)
+        return {'ok': True, 'connectOnOpen': bool(on)}
 
     def remember(self, code):
         self._settings['picked'] = code
@@ -4250,7 +5352,54 @@ class Api:
 
     def _relay_carrying(self):
         info = self._engine.exit_info or {}
-        return bool(self._engine.running() and info.get('tunnel'))
+        return bool(self._engine.running()
+                    and (info.get('tunnel') or info.get('relayed')))
+
+    # -- judging the exits from the relay's side ----------------------------
+    #
+    # With the relay on, the exit is reached by the server, not by this PC,
+    # and the two are on different networks with different filters. The
+    # times on the list, Testing servers, the bolt and the choice made when
+    # connecting all have to be asked from the server, or they describe a
+    # road the connection does not take. 2026-12-16: every NordVPN exit
+    # answered this PC in half a second and timed out from the server, and
+    # the relay connected to one, said Connected, and carried nothing.
+
+    def _sync_vantage(self):
+        """Point the engine's reach file at where the exits are judged from:
+        the relay's own while it is on, this line's otherwise."""
+        host = self._settings.get('relayHost')
+        self._engine.vantage = f'relay-{host}' if self._relay_on() and host else None
+
+    def _quick_key(self):
+        """When Testing servers last ran from where the exits are judged
+        now: a run from this line says nothing about how stale the relay's
+        times are, and the list would not time them on its own."""
+        return 'quickAtRelay' if self._relay_on() else 'quickAt'
+
+    def _relay_via(self):
+        """The relay client's port that leaves at the server, up, as
+        (host, port): an exit dialled through it is dialled by the server,
+        as the connection itself will be. Raises what _relay_client and
+        start raise."""
+        client = self._relay_client()
+        client.start()
+        return ('127.0.0.1', tunnel.PORTS['single'])
+
+    @staticmethod
+    def chain_holds(server):
+        """Whether the server's exit chain can be set to this exit.
+
+        The chain signs in to the exit itself, with a username and password
+        sent as Basic - the way Surfshark, Windscribe and NordVPN want it.
+        Firefox VPN's proxy takes a bearer pass replaced every few minutes,
+        and Proton VPN's a username and password replaced as often, which
+        the chain cannot be given. They still go through the relay, another
+        way: this PC's worker dials them through the relay port that leaves
+        at the server, and the pass never leaves this PC - the server
+        carries a TCP connection to the exit's address and nothing else
+        (Api._relay_by_via)."""
+        return server.provider not in accounts.RENEWED
 
     def relayInfo(self):
         """What the chip and the settings screen draw. The passwords never
@@ -4308,6 +5457,7 @@ class Api:
         # Saving a key is asking to use it.
         st['relayOn'] = True
         save_settings(st)
+        self._sync_vantage()
         # A server set up again has a new certificate, and the key's pin is
         # the authority on which one is real.
         try:
@@ -4331,6 +5481,7 @@ class Api:
         for k in self.RELAY_KEYS + ('relayOn',):
             self._settings.pop(k, None)
         save_settings(self._settings)
+        self._sync_vantage()
         return {'ok': True, **self.relayInfo()}
 
     def setRelay(self, on):
@@ -4343,6 +5494,7 @@ class Api:
             return {'ok': False, 'error': 'relay-no-client', **self.relayInfo()}
         self._settings['relayOn'] = on
         save_settings(self._settings)
+        self._sync_vantage()
         up = self._engine.running() and not self._busy
         return {'ok': True, 'reconnect': bool(up and on != self._relay_carrying()),
                 **self.relayInfo()}
@@ -4377,14 +5529,30 @@ class Api:
     def _through_relay(self, country, provider=None, only=None, city=None):
         """Connect by way of the upstream relay to the exit that was picked.
 
-        The exit is set on the server before the worker comes up. For a
-        country or a city, each candidate is set in turn and asked to carry
-        an upload end to end, and the first that does is kept: from a server
-        in Iran, upload is throttled per foreign exit address, and most in a
-        city carry next to nothing up. One server picked by hand is used as
-        it is.
+        The exit is set on the server before the worker comes up, and only
+        one the server has been seen to reach is set. Three steps:
+
+          1. the candidates in the order the relay's own tests left them -
+             alive from the server first, by time; dead from it last;
+          2. a handshake with each of the first few, asked from the server
+             all at once, so an exit the server cannot reach costs a few
+             seconds together rather than a timeout each;
+          3. for a country or a city, each survivor set on the server in
+             turn and asked to carry an upload end to end, and the first
+             that does is kept: from a server in Iran, upload is throttled
+             per foreign exit address, and most in a city carry next to
+             nothing up. One server picked by hand is asked to carry a
+             request, and refused if it carries nothing.
+
+        Never Connected over an exit nothing came back through: on
+        2026-12-16 the server was pointed at a NordVPN exit it could not
+        complete a handshake with, the window said Connected, and no byte
+        went anywhere.
         """
         progress = lambda p: self._emit('Progress', p)
+        # As find_exit does for a connection from this line: a Stop pressed
+        # during an earlier test is not a Stop of this.
+        self._engine.cancelled.clear()
         try:
             client = self._relay_client()
             progress({'phase': 'relay', 'country': '', 'city': ''})
@@ -4398,30 +5566,204 @@ class Api:
             provider=provider, only=only, city=city)
         if not ordered:
             raise RuntimeError('no-servers')
+        chained = [s for s in ordered if self.chain_holds(s)]
+        # Firefox VPN: through the relay by this PC's own worker (see
+        # chain_holds). Asked for by itself - a Firefox city, server or
+        # "fr:firefox" - it is the only way; in a country with others it is
+        # the way left when the server's chain found nothing.
+        by_via = len(chained) < len(ordered)
+        if not chained:
+            return self._relay_by_via(client, country, progress,
+                                      provider=provider, only=only, city=city)
+        try:
+            return self._relay_by_chain(client, chained, progress, only)
+        except RuntimeError as e:
+            if str(e) == 'relay-throttled' and only and len(chained) == 1:
+                return self._relay_near(client, chained[0], progress)
+            if not (by_via and str(e).startswith('relay-exit')):
+                raise
+            for who in accounts.RENEWED:
+                if not any(s.provider == who for s in ordered):
+                    continue
+                try:
+                    return self._relay_by_via(client, country, progress,
+                                              provider=who,
+                                              only=only, city=city)
+                except Exception:
+                    pass
+            raise e from None
+
+    def _relay_near(self, client, picked, progress):
+        """The server picked by hand answers the relay and carries nothing
+        from there: connect through one that carries, in the same city
+        first, then the same country - the same provider either way, since
+        that is the account that was picked - and say so once connected
+        (onExitSwitched). Nothing that carries: say that, and stay off."""
+        def chained(**where):
+            return [s for s in self._engine.candidates(
+                        picked.country, provider=picked.provider, **where)
+                    if s.file != picked.file and self.chain_holds(s)]
+        where = getattr(picked, 'city', None)
+        city = chained(city=where) if where else []
+        country = [s for s in chained() if s not in city]
+        ip, host = engine.px.read_config(picked.path)
+        was = f'{(host or "").split(".")[0] or "That server"} ({ip})'
+        for pool, near in ((city, 'in the same city'),
+                           (country, 'in the same country')):
+            if not pool:
+                continue
+            try:
+                got = self._relay_by_chain(client, pool, progress,
+                                           carries=True)
+            except RuntimeError as e:
+                if str(e) == 'no-servers' or str(e).startswith(
+                        ('relay-exit', 'relay-throttled')):
+                    continue
+                raise
+            now = (self._engine.exit_info or {}).get('exitFile')
+            to = next((s for s in pool if s.file == now), None)
+            to_ip, to_host = (engine.px.read_config(to.path) if to
+                              else ('', ''))
+            self._switch_note = {
+                'from': was, 'why': 'throttled', 'near': near,
+                'to': (f'{(to_host or "").split(".")[0]} ({to_ip})'
+                       if to else '')}
+            return got
+        raise RuntimeError(
+            'relay-exit: that server answers your server but carries almost '
+            'nothing from there, and no other one nearby carried an upload '
+            'either. Pick another place, or turn the relay off for it')
+
+    def _relay_by_chain(self, client, chained, progress, only=None,
+                        carries=False):
+        """The server's exit chain set to the best of `chained` that it
+        reaches and carries through; the worker on the relay client's port
+        that leaves by that chain."""
+        try:
+            alive = self._relay_alive(
+                self._relay_order(chained)[:RELAY_CHECK_MOST], progress,
+                want=1 if only else RELAY_CHECK)
+        finally:
+            # The worker is started with --tunnel, and a via beside it would
+            # send it round the relay twice.
+            self._engine.via = None
+        if not alive:
+            raise RuntimeError(
+                'relay-exit: ' + (
+                    "your server can't reach that exit - it does not "
+                    'complete a handshake with it from there, though it may '
+                    'from here. Pick another, or turn the relay off for it'
+                    if only else
+                    f"your server can't reach any of the "
+                    f"{min(len(chained), RELAY_CHECK_MOST)} "
+                    "exits it was asked to - from there they do not complete "
+                    'a handshake. Run Testing servers with the relay on to '
+                    'see which do'))
         try:
             server, ip, _u, _p, _rate = self._best_exit(
-                client, ordered, 1 if only else 6,
+                client, alive, 1 if only else RELAY_UPLOAD_TRIES,
                 lambda s: progress({
                     'phase': 'starting', 'country': s.country,
-                    'city': f'testing upload via {s.file.split("_")[0]}'}))
+                    'city': f'testing upload via {s.file.split("_")[0]}'}),
+                carries=carries or bool(only))
         except (RuntimeError, OSError) as e:
             # OSError too: a connection the line cut is a URLError, and let
             # through as it was, it reached the page as "Could not connect:
             # <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] ...>".
             if str(e) in ('no-servers',) or str(e).startswith(
-                    ('no-windscribe', 'no-nordvpn', 'no-firefox',
-                     'firefox-pass')):
+                    ('no-windscribe', 'no-nordvpn', 'no-firefox', 'no-proton',
+                     'firefox-pass', 'proton-pass', 'relay-exit', 'relay-throttled')):
                 raise
             raise RuntimeError(f'relay-api: {_relay_said(e)}') from e
         return self._engine.connect_tunnel(
             client.address('multi'), server.country, progress,
             carrier=client.exe, exit_ip=ip, provider=server.provider,
-            keep=client.dial_ips())
+            keep=client.dial_ips(), file=server.file)
 
-    def _best_exit(self, client, ordered, tries, testing=None):
+    def _relay_by_via(self, client, country, progress, provider=None,
+                      only=None, city=None):
+        """Through the relay with this PC's own worker at the far end: the
+        worker dials the exit through the relay port that leaves at the
+        server, and the TLS to the exit, its certificate and the account's
+        pass are all between this PC and the exit. The server carries a
+        TCP connection and sees nothing inside it.
+
+        The race that picks the exit is asked the same way, so an exit the
+        server cannot reach loses it here rather than after Connected, and
+        the worker's own record of whether its exit answers is the truth -
+        which is what keeps the exit watch working on this connection."""
+        self._engine.via = self._relay_via()
+        return self._engine.connect(
+            country, progress, provider=provider, only=only, city=city,
+            relay=(client.exe, client.dial_ips()))
+
+    def _relay_order(self, servers):
+        """Candidates in the order the relay's own tests left them: answered
+        the server, fastest first; never asked from there; refused by it.
+        Stable, so the engine's order stands within each."""
+        found = self._engine.fresh_reach()
+
+        def rank(s):
+            rec = found.get(s.file) or {}
+            if rec.get('ok') is True:
+                return (0, rec.get('ms') or rec.get('opened') or 0)
+            if rec.get('ok') is False:
+                return (2, 0)
+            return (1, 0)
+        return sorted(servers, key=rank)
+
+    def _relay_alive(self, servers, progress, want=RELAY_CHECK):
+        """The first `want` of `servers` that complete a TLS handshake when
+        the server dials them, in the order given. Asked RELAY_CHECK_WIDTH
+        at a time; what each said is kept in the relay's reach file, so the
+        list shows what connecting found."""
+        self._engine.via = self._relay_via()
+        alive, notes = [], {}
+        progress({'phase': 'relayCheck', 'done': 0, 'total': len(servers)})
+
+        def one(s):
+            return self._engine.tls_check(s, RELAY_CHECK_WAIT)
+
+        for at in range(0, len(servers), RELAY_CHECK_WIDTH):
+            batch = servers[at:at + RELAY_CHECK_WIDTH]
+            with cf.ThreadPoolExecutor(max_workers=len(batch)) as ex:
+                got = list(ex.map(lambda s: _try(one, s), batch))
+            now = int(time.time())
+            for s, (took, err) in zip(batch, got):
+                if err is None:
+                    alive.append(s)
+                    notes[s.file] = {'ok': True, 'ms': int(took[0] * 1000),
+                                     'opened': round(took[0], 3),
+                                     'check': 'tls', 'ip': took[1], 'at': now}
+                else:
+                    notes[s.file] = {'ok': False, 'ms': None, 'at': now,
+                                     'why': self._engine.said(err)}
+            progress({'phase': 'relayCheck', 'done': min(at + len(batch),
+                                                       len(servers)),
+                      'total': len(servers)})
+            if len(alive) >= want or self._engine.cancelled.is_set():
+                break
+        self._engine.note_reach(notes)
+        return alive[:want]
+
+    def _best_exit(self, client, ordered, tries, testing=None, carries=False):
         """The server's exit-chain on whichever of `ordered` carries an
-        upload best, tried in order: (server, ip, user, password, rate)."""
-        best, last = None, None
+        upload best, tried in order: (server, ip, user, password, rate).
+
+        An exit that carries no upload in time is asked for a plain request
+        as well: one that answers that is throttled, and still a connection
+        - kept if nothing better turns up; one that does not carry anything
+        at all is no connection, and is never kept.
+
+        carries (always, for one server picked by hand) keeps only an exit
+        that carries the upload. One that answers the plain request and
+        carries nothing is written down as throttled - and when that is all
+        there was, 'relay-throttled' is raised for the caller to look nearby.
+        Before 2026-12-22 a hand pick was asked only the plain request, and
+        a throttled exit (de-ber 86.38.98.56: 0 bytes of 10 MB) read as
+        Connected."""
+        best, last, dead = None, None, {}
+        throttled = 0
         for server in ordered[:tries]:
             ip, host = engine.px.read_config(server.path)
             # The chosen exit's own provider's credential: a Windscribe exit
@@ -4430,23 +5772,54 @@ class Api:
             # proxies are on 89 (paths.exit_port).
             user, password = self._engine.credentials_for(server)
             port = paths.exit_port(host)
-            client.set_exit(ip, user, password, name=server.file, port=port)
+            # host too: a Windscribe exit is dialled from the server by its
+            # name, which there is what carries (px.exit_chain_tls).
+            client.set_exit(ip, user, password, name=server.file, port=port,
+                            host=host)
             last = server.file
-            if tries == 1:
-                best = (server, ip, user, password, 0, port)
-                break
             if testing:
                 testing(server)
             rate = client.upload_rate('multi')
+            if not rate:
+                try:
+                    client.probe('multi', timeout=RELAY_PROBE_WAIT)
+                except Exception as e:
+                    dead[server.file] = {
+                        'ok': False, 'ms': None, 'at': int(time.time()),
+                        'why': ('nothing came back through it: '
+                                f'{_short(e)}')[:60]}
+                    continue
+                if carries:
+                    throttled += 1
+                    dead[server.file] = {
+                        'ok': False, 'ms': None, 'at': int(time.time()),
+                        'throttled': True, 'up': 0,
+                        'why': 'throttled at your server: answers, carried '
+                               '0 KB/s up'}
+                    continue
             if best is None or rate > best[4]:
-                best = (server, ip, user, password, rate, port)
-            if rate >= 64 << 10:
+                best = (server, ip, user, password, rate, port, host)
+            if tries == 1 or rate >= 64 << 10:
                 break
+        self._engine.note_reach(dead)
+        if best is None and throttled:
+            raise RuntimeError('relay-throttled')
         if best is None:
+            if dead:
+                raise RuntimeError(
+                    'relay-exit: ' + (
+                        'your server reaches that exit, but nothing came '
+                        'back through it - the account may be turned away '
+                        'there, or the exit is not carrying anything. Pick '
+                        'another' if tries == 1 else
+                        f'your server reached {len(dead)} exits there and '
+                        'nothing came back through any of them. Pick '
+                        'another place, or turn the relay off'))
             raise RuntimeError('no-servers')
-        server, ip, user, password, rate, port = best
+        server, ip, user, password, rate, port, host = best
         if server.file != last:
-            client.set_exit(ip, user, password, name=server.file, port=port)
+            client.set_exit(ip, user, password, name=server.file, port=port,
+                            host=host)
         return best[:5]
 
     def connect(self, country, route=None):
@@ -4558,6 +5931,12 @@ class Api:
                             plan = self._ws_plan(ask=False)
                             if windscribe.still_true(plan):
                                 limit = windscribe.limit_said(plan)
+                        # A paid Proton plan that ended: its servers turn the
+                        # account away, and the free list is its own now.
+                        ended = (str(e).startswith('credentials-refused')
+                                 and accounts.PROTON in (getattr(
+                                     self._engine, 'refused_by', None) or {})
+                                 and self._pv_ended())
                         if limit:
                             self._log_account(
                                 accounts.active(accounts.WINDSCRIBE), limit)
@@ -4567,6 +5946,8 @@ class Api:
                             if limit:
                                 raise RuntimeError(
                                     f'windscribe-limit: {limit}') from e
+                            if ended:
+                                raise RuntimeError('proton-plan') from e
                             raise
                         self._emit('Progress', {
                             'phase': 'account',
@@ -4580,12 +5961,18 @@ class Api:
                 if isinstance(result, dict):
                     result = dict(result, since=self._since)
                 self._emit('Connected', result)
+                # A switch the exit watch made: why the place changed by
+                # itself, said once it has.
+                note, self._switch_note = self._switch_note, None
+                if note:
+                    self._emit('ExitSwitched', note)
                 # The independent check runs after the window already says
                 # connected, because it is a round trip to somebody else's
                 # server and the connection does not depend on it.
                 self._confirm()
                 self._ws_watch(result)
             except Exception as e:
+                self._switch_note = None
                 kind = str(e).split(':')[0] if str(e) else e.__class__.__name__
                 # Written down, because the window shows one sentence and a
                 # failure nobody can read afterwards is a failure nobody can
@@ -4594,7 +5981,8 @@ class Api:
                     path = os.path.join(paths.STATE_DIR, 'connect-errors.log')
                     with open(path, 'a', encoding='utf-8') as f:
                         f.write(time.strftime('%Y-%m-%d %H:%M:%S ')
-                                + f'{country!r}\n' + traceback.format_exc() + '\n')
+                                + f'{country!r}\n' + traceback.format_exc()
+                                + self._engine.failures_text(kind) + '\n')
                     if os.path.getsize(path) > 64_000:
                         with open(path, encoding='utf-8') as f:
                             tail = f.read()[-32_000:]
@@ -4623,11 +6011,20 @@ class Api:
                 # The port goes with it: the one failure the page has to name
                 # a number in is the port being held by somebody else, and
                 # the page has no other way to know which port was tried.
-                self._emit('Failed', {'kind': kind, 'detail': str(e),
+                # And which providers did the refusing, when that is what
+                # happened: what to do about it differs between them.
+                by = (sorted(getattr(self._engine, 'refused_by', None) or {})
+                      if kind in ('turned-away', 'credentials-refused') else [])
+                self._emit('Failed', {'kind': kind,
+                                      'detail': tun.explain(e) or str(e),
                                       'port': self._engine.port,
+                                      'refusedBy': by,
                                       'blocked': blocked, 'locked': locked})
             finally:
                 self._busy = False
+                # Again, now that it is over: the menu built above was built
+                # while busy, and went on offering "Cancel connecting".
+                self._retray()
 
         threading.Thread(target=work, daemon=True).start()
         return {'ok': True}
@@ -4706,6 +6103,8 @@ class Api:
         save_settings(self._settings)
         if key == 'speedOverlay' and not on:
             self._overlay_feed(None)
+        if key == 'widget':
+            threading.Thread(target=self._widget_start, daemon=True).start()
         self._apply_window()
         self._retray()
         # The same switches are in Settings - tell the page, so a flip from
@@ -4972,6 +6371,7 @@ class Tray:
             switch('lockWindow', 'Lock position'),
             switch('onTop', 'Always on top'),
             switch('speedOverlay', 'Speed on screen'),
+            switch('widget', 'Desktop widget'),
             Menu.SEPARATOR,
             Item('Quit', self._quit))
         self.icon = pystray.Icon(APP_NAME, self._image('off'),
@@ -5045,8 +6445,12 @@ class Tray:
         if not code:
             code = DEFAULT_PICK
         if code.startswith('file:'):
-            base = os.path.basename(code[5:])
-            return base[:-5] if base.lower().endswith('.ovpn') else base
+            # "Netherlands · nl-024", as the page has it (nameOf in app.js).
+            base = re.sub(r'^\d+\.\d+s-', '', os.path.basename(code[5:]))
+            host = re.sub(r'^[a-z]{2}-[a-z0-9]{3}\.(?:prod|ws)\.', '', base,
+                          flags=re.I).split('.')[0]
+            country = countries.country_name(base[:2].lower())
+            return f'{country} · {host}' if country else host
         where, _, provider = code.partition(':')
         country, _, city = where.partition('/')
         name = countries.country_name(country)
@@ -5446,6 +6850,7 @@ def ui_check(window):
                 new Error('Permission denied: accounts.json'));
             acctSetProvider('surfshark');
             acctShowForm(true);
+            sfManual(true);
             document.getElementById('acctUser').value = 'test-service-user';
             document.getElementById('acctPass').value = 'test-password';
             document.getElementById('acctSave').click();
@@ -5466,6 +6871,60 @@ def ui_check(window):
         said['acctFormClosed'] = window.evaluate_js(
             "!document.getElementById('acctDlg').open")
         said['accounts'] = shot('settings-accounts')
+
+        # -- Proton's two-factor code ---------------------------------
+        #
+        # Typed on the form with the password, it goes out once the captcha
+        # is through; refused, the form asks for the one showing now. The
+        # bridge is stood in for: nothing here reaches Proton.
+        window.evaluate_js("""
+            (function () {
+              const api = window.pywebview.api;
+              const real = [api.accountAdd, api.protonCaptcha, api.protonCode];
+              window.__pvAsked = [];
+              const heard = (name, answer) => (...a) => {
+                window.__pvAsked.push(name === 'code' ? `code ${a[0]}` : name);
+                return Promise.resolve(answer);
+              };
+              window.__pvBack = () => {
+                [api.accountAdd, api.protonCaptcha, api.protonCode] = real;
+              };
+              api.accountAdd = heard('password', {ok: false, captcha: true});
+              api.protonCaptcha = heard('captcha', {ok: false, need2fa: true, error: 'Type the code.'});
+              api.protonCode = heard('code', {ok: false, need2fa: true, error: 'not accepted'});
+              acctSetProvider('proton');
+              acctShowForm(true);
+            })()""")
+        time.sleep(0.5)
+        said['pvCodeOnForm'] = window.evaluate_js(
+            "!!document.getElementById('acctTwo').offsetParent")
+        window.evaluate_js("""
+            document.getElementById('acctUser').value = 'test-user';
+            document.getElementById('acctPass').value = 'test-password';
+            document.getElementById('acctTwo').value = '123 456';
+            document.getElementById('acctSave').click();
+        """)
+        time.sleep(2)
+        said['pvAskedAgain'] = window.evaluate_js(
+            "pv.need2fa && !document.getElementById('acctUser').offsetParent"
+            " && document.getElementById('acctTwo').value === ''"
+            " && document.getElementById('acctNewSaid').textContent === 'not accepted'")
+        window.evaluate_js("""
+            document.getElementById('acctTwo').value = '654321';
+            window.pywebview.api.protonCode = (c) => {
+              window.__pvAsked.push(`code ${c}`);
+              return Promise.resolve({ok: false, error: 'the sign-in is over'});
+            };
+            document.getElementById('acctSave').click();
+        """)
+        time.sleep(0.8)
+        said['pvAsked'] = window.evaluate_js("window.__pvAsked.join(', ')")
+        said['pvStartsOver'] = window.evaluate_js(
+            "!pv.need2fa && !!document.getElementById('acctUser').offsetParent"
+            " && !!document.getElementById('acctTwo').offsetParent"
+            " && !document.getElementById('acctSave').disabled")
+        window.evaluate_js("window.__pvBack(); acctShowForm(false)")
+        time.sleep(0.4)
 
         # -- the Windscribe puzzle ------------------------------------
         #
@@ -6248,7 +7707,7 @@ def ui_check(window):
         said['sortCounts'] = window.evaluate_js("""
             (function () {
               const out = {};
-              for (const k of ['load', 'name']) {
+              for (const k of ['ping', 'load', 'name']) {
                 document.querySelector(`#sortBy [data-sort=${k}]`).click();
                 const rows = Array.from(
                   document.querySelectorAll('.row[data-code]'))
@@ -6291,6 +7750,8 @@ def main():
 
     if paths.DEMO:
         demo.install_api(Api, accounts)
+    if sys.platform.startswith('linux'):
+        lin.install_api(Api, Tray, WidgetApi, webview)
     api = Api()
     undo = install_safety(api)
 
@@ -6360,6 +7821,7 @@ def main():
     api._overlay = overlay
 
     def quit_all():
+        api._widget_gone()
         if overlay is not None:
             try:
                 overlay.destroy()
@@ -6381,6 +7843,7 @@ def main():
         except Exception:
             pass
 
+    api._show = come_forward
     oneinstance.listen(come_forward, api._stop)
 
     def settle():
@@ -6433,7 +7896,14 @@ def main():
                      lambda: threading.Thread(target=api._watch_traffic,
                                               daemon=True).start(),
                      lambda: threading.Thread(target=api._watch_drop,
-                                              daemon=True).start()):
+                                              daemon=True).start(),
+                     lambda: threading.Thread(target=api._watch_exit,
+                                              daemon=True).start(),
+                     lambda: threading.Thread(target=api._watch_guests,
+                                              daemon=True).start(),
+                     # Not over a check's shoulder: it is a window more.
+                     lambda: CHECKING or threading.Thread(
+                         target=api._widget_start, daemon=True).start()):
             try:
                 step()
             except Exception:
@@ -6520,6 +7990,8 @@ def main():
             return False
 
         undo()
+        api._leaving = True
+        threading.Thread(target=api._widget_gone, daemon=True).start()
         if overlay is not None:
             # The last window open keeps the app running: the speed one
             # goes with the main one.

@@ -16,10 +16,10 @@ import (
 // Surfshark's published fleet, and configs written from it.
 //
 // There is no sign-in here, and that is not an omission. The cluster list is
-// public and unauthenticated; the "account" is a service username and
-// password that the exits themselves check, issued on the same page as the
-// config files and separate from the login email. Nothing in this file has a
-// credential in it.
+// public and unauthenticated; what the exits check is a service username and
+// password, issued on the same page as the config files and separate from the
+// login email. Signing in to fetch that one is surfsharklogin.go. Nothing in
+// this file has a credential in it.
 
 const (
 	surfsharkHost = "api.surfshark.com"
@@ -141,7 +141,10 @@ func WriteSurfsharkConfigs(ctx context.Context, dest string, timeout time.Durati
 
 	servers, err := SurfsharkServers(ctx, timeout)
 	if err != nil {
-		return "", 0, 0, 0, 0, err
+		// Its API did not answer: the list this project keeps (fleet.go).
+		if servers = CurrentFleet().surfshark(); len(servers) == 0 {
+			return "", 0, 0, 0, 0, err
+		}
 	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return "", 0, 0, 0, 0, err

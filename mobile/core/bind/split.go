@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,27 @@ func SplitIranApps() string { return strings.Join(core.IranApps(), "\n") }
 func SplitIranCounts() string {
 	d, r := core.IranCounts()
 	return strconv.Itoa(d) + "," + strconv.Itoa(r)
+}
+
+// SplitIranDomains and SplitIranRanges are the Iran preset as it is written,
+// one a line, for the page that adds to it and takes lines out.
+func SplitIranDomains() string {
+	d, _ := core.IranLists()
+	return strings.Join(d, "\n")
+}
+
+func SplitIranRanges() string {
+	_, r := core.IranLists()
+	return strings.Join(r, "\n")
+}
+
+// SplitIranCheckJSON is what somebody typed on that page, sorted out:
+// {"add":[..],"back":[..],"covered":[[entry,by]..],"bad":[..]}. off and own
+// are the lines taken out of the preset and put into it, one a line.
+func SplitIranCheckJSON(text, off, own string) (out string) {
+	defer said(&out)
+	b, _ := json.Marshal(core.IranCheck(text, strings.Split(off, "\n"), strings.Split(own, "\n")))
+	return string(b)
 }
 
 // SplitNormalize is one entry in the form it will be kept in, or the reason
@@ -60,6 +82,8 @@ func SetOwner(o Owner) {
 //
 //	mode       "off", "bypass" or "only"
 //	iran       the Iran preset's domains and address ranges
+//	iranOff    lines of that preset taken out of it, one a line
+//	iranOwn    the person's own lines put into it, one a line
 //	entries    the person's own domains, addresses and prefixes, one a line
 //	uids       the listed apps' uids, comma-separated - only where apps have
 //	           to be told apart inside the tun ("only", with sites listed too)
@@ -67,7 +91,7 @@ func SetOwner(o Owner) {
 //	           the browsers, while leak protection is on - or "*" for
 //	           every app
 //	directDns  the line's own resolver, "" when the phone could not find it
-func (c *Client) SetSplit(mode string, iran bool, entries string, uids string, guarded string, directDns string) error {
+func (c *Client) SetSplit(mode string, iran bool, iranOff string, iranOwn string, entries string, uids string, guarded string, directDns string) error {
 	ids, err := uidList(uids)
 	if err != nil {
 		return err
@@ -80,7 +104,8 @@ func (c *Client) SetSplit(mode string, iran bool, entries string, uids string, g
 	if err != nil {
 		return err
 	}
-	s, err := core.NewSplit(mode, iran, strings.Split(entries, "\n"), ids, directDns)
+	s, err := core.NewSplitIran(mode, iran, strings.Split(iranOff, "\n"), strings.Split(iranOwn, "\n"),
+		strings.Split(entries, "\n"), ids, directDns)
 	if err != nil {
 		return err
 	}

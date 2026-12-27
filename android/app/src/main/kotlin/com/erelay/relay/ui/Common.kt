@@ -8,9 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,9 +54,14 @@ import androidx.compose.ui.composed
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -115,10 +121,19 @@ fun Modifier.press(
     sink: Boolean = false,
     feel: HapticFeedbackType? = HapticFeedbackType.ContextClick,
     source: MutableInteractionSource? = null,
+    /** The wash under the finger. Off for a control that lights by itself (LedButton). */
+    wash: Boolean = true,
+    /** Held down rather than pressed. */
+    onHold: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val source = source ?: remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    // Where a remote or a keyboard is: a ring, and a little larger. Only
+    // while keys are what is being used - a finger needs no pointer to itself.
+    val focused by source.collectIsFocusedAsState()
+    val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val ring by animateFloatAsState(if (focused && keys && enabled) 1f else 0f, tween(140), label = "ring")
     val haptics = LocalHapticFeedback.current
     val buzz = LocalFeel.current.haptics
     // In fast, out slow: the light should be there the instant the finger
@@ -129,17 +144,26 @@ fun Modifier.press(
         spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow), label = "sink")
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scale * (if (sink) 1f + 0.035f * ring else 1f)
+            scaleX = s
+            scaleY = s
         }
         .drawWithContent {
             drawContent()
-            if (lit > 0.01f) {
+            if (wash && lit > 0.01f) {
                 drawOutline(shape.createOutline(size, layoutDirection, this),
                     Tone.wash.copy(alpha = (if (Tone.light) 0.06f else 0.09f) * lit))
             }
+            if (ring > 0.01f) {
+                val w = 2.dp.toPx()
+                val inner = androidx.compose.ui.geometry.Size(size.width - w, size.height - w)
+                translate(w / 2, w / 2) {
+                    drawOutline(shape.createOutline(inner, layoutDirection, this),
+                        Tone.focus.copy(alpha = ring), style = Stroke(w))
+                }
+            }
         }
-        .clickable(source, indication = null, enabled = enabled) {
+        .combinedClickable(source, indication = null, enabled = enabled, onLongClick = onHold) {
             if (buzz) feel?.let { haptics.performHapticFeedback(it) }
             onClick()
         }
@@ -215,7 +239,11 @@ fun Sheet(
                 }
                 val body = Modifier.fillMaxWidth().weight(1f)
                 if (scroll) {
-                    Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+                    // A page opened from a list starts at its own top, and the
+                    // list is where it was left on the way back.
+                    val list = rememberScrollState()
+                    val page = remember(title) { ScrollState(0) }
+                    Column(body.verticalScroll(if (onBack == null) list else page).padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = 24.dp), content = content)
                 } else {
                     Column(body, content = content)
@@ -616,6 +644,8 @@ fun Field(
     secret: Boolean = false,
     mono: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Text,
+    /** More than one makes it a box of that many lines, scrolled inside. */
+    lines: Int = 1,
 ) {
     var shown by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -634,7 +664,8 @@ fun Field(
             .onFocusChanged { focused = it.hasFocus }) {
             if (value.isEmpty()) Text(placeholder, style = style.copy(color = Tone.textOff))
             BasicTextField(
-                value = value, onValueChange = onChange, singleLine = true, textStyle = style,
+                value = value, onValueChange = onChange, singleLine = lines == 1,
+                minLines = lines, maxLines = lines, textStyle = style,
                 cursorBrush = SolidColor(Tone.ok),
                 visualTransformation = if (secret && !shown) PasswordVisualTransformation()
                     else VisualTransformation.None,

@@ -1,50 +1,62 @@
-# A tag becomes something a phone can download.
+# A tag becomes one release with every app in it: the Windows zip, the APK for
+# phones and TVs, and the Ubuntu package.
 #
-# The point of this file is the last three lines: an APK attached to a
-# release has a plain URL, and a plain URL is the whole of the install path on
-# a phone with no cable near it. Everything above them is the android
-# workflow, called rather than copied, so the release build and the build that
-# runs on every push are the same build.
+#   git tag v0.5.0 && git push origin v0.5.0
+#
+# The apps are built by the workflows that build them on every push, called
+# rather than copied, and nothing is published until all of them are done: a
+# test that fails in one stops the release of all. The page is made in one
+# step with every file on it, so no copy looking for an update finds it half
+# there.
+#
+# The names of the files are what the installed apps look for (app/updates.py,
+# app/lin/host.py, Updates.kt): change one and the copies out there stop
+# hearing of new versions.
 name: release
 
 on:
   push:
-    # Android's own tags. The Windows app is released from desktop-v* tags
-    # by desktop-release.yml; one shared v* would release both at once, and
-    # the second to finish would find its release already taken.
-    tags: ['android-v*']
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
 
 jobs:
   # The tag names the version the phone will show, so it has to be the one
-  # the build carries: android-v0.2.0 releases versionName 0.2.0 or nothing.
+  # the build carries: v0.5.0 releases versionName 0.5.0 or nothing.
   version:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: tag matches versionName
+      - name: tag matches versionName, and the version has its What's new
         run: |
-          want="${GITHUB_REF_NAME#android-v}"
+          want="${GITHUB_REF_NAME#v}"
           have=$(sed -n 's/^ *versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
           echo "tag $want, build.gradle.kts $have"
           test "$want" = "$have"
+          python3 .github/release-notes.py "$GITHUB_REF_NAME"
 
-  build:
+  android:
     needs: version
     uses: ./.github/workflows/android.yml
     with:
       release: true
     secrets: inherit
 
+  desktop:
+    needs: version
+    uses: ./.github/workflows/desktop-release.yml
+
   publish:
-    needs: build
+    needs: [android, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      # The installer is a file of the repo, not of the build: without a
-      # checkout the attach step below finds no tunnel/install-server.sh,
-      # skips it with only a warning, and the apps' latest/download link
-      # answers 404 whenever an Android release is the latest.
+      # The server's installer is a file of the repo, not of a build. It rides
+      # on every release: the apps point at latest/download/install-server.sh.
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
@@ -52,45 +64,40 @@ jobs:
             whatsnew.json
             .github/release-notes.py
           sparse-checkout-cone-mode: false
-      # A called workflow's artifacts belong to this run, so they are here to
-      # be picked up rather than fetched across runs.
+
       - uses: actions/download-artifact@v4
         with:
-          name: relay-apk
-          path: apk
+          path: files
+          merge-multiple: true
 
-      # Named for the tag. Four downloads deep in a phone's folder, three
-      # files called app-debug.apk are three files nobody can tell apart.
-      - name: name it after the tag
-        run: mv apk/*.apk "relay-${GITHUB_REF_NAME}.apk"
-
-      # What changed, from the same list the app shows once after updating,
-      # above the fixed text. No entry for this version: the fixed text alone.
-      - name: release text
+      - name: Name the APK, and check every file
+        working-directory: files
         run: |
-          {
-            python3 .github/release-notes.py android "$GITHUB_REF_NAME"
-            echo
-            cat <<'TEXT'
-          On the phone: download, allow this browser to install unknown
-          apps, open it. Configs and the sign-in go in from inside the app;
-          no cable is needed.
+          mv app-release.apk "relay-android-$GITHUB_REF_NAME.apk"
+          ls -l
+          test -s "Relay-windows-x64-$GITHUB_REF_NAME.zip"
+          test -s "relay-vpn_${GITHUB_REF_NAME#v}-1_amd64.deb"
+          # Windows writes its checksum file with a carriage return at the end.
+          for f in *.sha256; do tr -d '\r' < "$f" | sha256sum --check -; done
+          test "$(ls *.sha256 | wc -l)" = 2
 
-          Signed with the release key when one is configured for this
-          repository, and with the debug key otherwise - the build log says
-          which. A build signed with a different key cannot be installed
-          over this one; it has to be uninstalled first, and that takes the
-          pinned folder with it.
-          TEXT
-          } > release-text.md
+      - name: Publish
+        run: |
+          python3 .github/release-notes.py "$GITHUB_REF_NAME" > text.md
+          gh release create "$GITHUB_REF_NAME" files/* tunnel/install-server.sh \
+            --verify-tag --latest --title "Relay ${GITHUB_REF_NAME#v}" --notes-file text.md
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          # The relay server's installer rides on every release, so the
-          # apps' "latest/download/install-server.sh" link answers whichever
-          # of the two (desktop or Android) was published last.
-          fail_on_unmatched_files: true
-          files: |
-            relay-${{ github.ref_name }}.apk
-            tunnel/install-server.sh
-          body_path: release-text.md
+      # A copy from before 0.5.0 looks only at tags of its own app, and would
+      # never hear of v0.5.0. This release is there under those two names as
+      # well, once: from 0.5.0 on, a copy knows the shared tag. They have to
+      # stay, or older copies stop updating. After the real one, so that a
+      # fault here costs only this.
+      - name: Let copies from before 0.5.0 find it
+        if: github.ref_name == 'v0.5.0'
+        run: |
+          page="https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+          text="This is [Relay 0.5.0]($page) again, for copies older than 0.5.0 that update themselves. To download it yourself, use [that page]($page)."
+          gh release create desktop-v0.5.0 files/Relay-windows-x64-* \
+            --target "$GITHUB_SHA" --latest=false --title "Relay 0.5.0, for older Windows copies" --notes "$text"
+          gh release create android-v0.5.0 files/relay-android-* \
+            --target "$GITHUB_SHA" --latest=false --title "Relay 0.5.0, for older Android copies" --notes "$text"

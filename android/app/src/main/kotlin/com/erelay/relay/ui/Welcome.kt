@@ -108,6 +108,10 @@ fun Welcome(
                     Btn("Firefox VPN", { onProvider(Accounts.FIREFOX) }, Modifier.weight(1f),
                         strong = true, icon = Glyph.firefox)
                 }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Btn("Proton VPN", { onProvider(Accounts.PROTON) }, Modifier.fillMaxWidth(),
+                        strong = true, icon = Glyph.proton)
+                }
             } }
             if (onServer != null) {
                 Spacer(Modifier.height(12.dp))
@@ -163,7 +167,7 @@ fun SetupScreen(
             Text(if (setup.step == "failed") "Setup did not finish" else "Getting your servers ready",
                 style = Type.title.copy(fontSize = 24.sp), textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            Text("Once, on a new phone. After this Relay connects in a second.",
+            Text("Once, on a new ${com.erelay.relay.Device.word}. After this Relay connects in a second.",
                 style = Type.body, textAlign = TextAlign.Center)
             Spacer(Modifier.height(28.dp))
 

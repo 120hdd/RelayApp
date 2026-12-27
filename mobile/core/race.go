@@ -85,6 +85,9 @@ func (e *RefusedError) Providers() []string {
 	return out
 }
 
+// ProviderTitle is a provider's name as the app says it.
+func ProviderTitle(p string) string { return providerTitle(p) }
+
 func providerTitle(p string) string {
 	switch p {
 	case "windscribe":
@@ -93,6 +96,8 @@ func providerTitle(p string) string {
 		return "NordVPN"
 	case "firefox":
 		return "Firefox VPN"
+	case "proton":
+		return "Proton VPN"
 	case "", "surfshark":
 		return "Surfshark"
 	}
@@ -129,6 +134,7 @@ var askExit = AskExit
 func Race(ctx context.Context, servers []Server, logins Logins,
 	timeout time.Duration, width int, progress Progress) (Winner, error) {
 
+	forgetFailures()
 	if len(servers) == 0 {
 		return Winner{}, ErrNoServers
 	}
@@ -140,6 +146,17 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 	if err != nil {
 		return Winner{}, err
 	}
+	// And without the exits that turned this account away a moment ago,
+	// where asking again is known to get the same answer (rest.go).
+	ready, until := resting.awake(servers, logins)
+	if len(ready) == 0 {
+		by := map[string]int{}
+		for _, s := range servers {
+			by[exitProviderOf(s)]++
+		}
+		return Winner{}, &TurnedAwayError{By: by, Until: until}
+	}
+	servers = ready
 	if width <= 0 {
 		width = RaceWidth
 	}
@@ -163,6 +180,8 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 	// account", which an all-refused alone cannot tell apart.
 	var tally sync.Mutex
 	refusedBy := map[string]int{}
+	kinds := map[string]int{}
+	var refusers []Server
 
 	var wg sync.WaitGroup
 	for i := 0; i < width; i++ {
@@ -186,15 +205,17 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 					progress(int(n), total)
 				}
 				if err != nil {
-					if strings.Contains(err.Error(), REFUSED) {
-						p := s.Provider
-						if p == "" {
-							p = "surfshark"
-						}
-						tally.Lock()
-						refusedBy[p]++
-						tally.Unlock()
+					if ctx.Err() != nil {
+						return
 					}
+					keepFailure(s, err)
+					tally.Lock()
+					kinds[FailureKind(err)]++
+					if strings.Contains(err.Error(), REFUSED) {
+						refusedBy[exitProviderOf(s)]++
+						refusers = append(refusers, s)
+					}
+					tally.Unlock()
 					continue
 				}
 				select {
@@ -227,21 +248,28 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 
 	select {
 	case w := <-found:
+		resting.accepted(w.Server, logins)
 		return w, nil
 	case <-exhausted:
 		// One last look: a winner posted in the same moment the last worker
 		// finished would otherwise be dropped on the floor.
 		select {
 		case w := <-found:
+			resting.accepted(w.Server, logins)
 			return w, nil
 		default:
-			tally.Lock()
-			verdict := refusedVerdict(int(atomic.LoadInt64(&done)), refusedBy)
-			tally.Unlock()
-			if verdict != nil {
+			// Every worker has stopped: nothing else writes to these.
+			asked := int(atomic.LoadInt64(&done))
+			resting.refused(refusers, logins)
+			if verdict := refusedVerdict(asked, refusedBy); verdict != nil {
 				return Winner{}, verdict
 			}
-			return Winner{}, ErrAllRefused
+			if n := len(refusers); n > 0 && n*2 >= asked {
+				_, until := resting.awake(refusers, logins)
+				return Winner{}, &TurnedAwayError{
+					Refused: n, Asked: asked, By: refusedBy, Until: until}
+			}
+			return Winner{}, &AllRefusedError{Kinds: kinds}
 		}
 	case <-ctx.Done():
 		return Winner{}, ctx.Err()

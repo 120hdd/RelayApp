@@ -60,11 +60,10 @@ changes a feature updates its row.
 
 ## Releases
 
-Each app has its own tags, so releasing one never releases the other:
-
-- `desktop-v0.3.0` → `.github/workflows/desktop-release.yml` → `Relay-windows-x64-….zip`
-- `android-v0.2.0` → `.github/workflows/release.yml` → `relay-android-v0.2.0.apk`;
-  the tag must match `versionName` in `android/app/build.gradle.kts`
+From 0.5.0 one tag releases every app together: `v0.5.0` →
+`.github/workflows/release.yml` → `Relay-windows-x64-v0.5.0.zip`,
+`relay-android-v0.5.0.apk` and `relay-vpn_0.5.0-1_amd64.deb`. The tag must match
+`versionName` in `android/app/build.gradle.kts`.
 
 ## Working on either app
 

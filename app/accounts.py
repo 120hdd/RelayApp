@@ -54,10 +54,20 @@ NORDVPN = 'nordvpn'
 # ('refresh', token). Never the password, and not the session token, which is
 # spent as soon as the refresh token exists.
 FIREFOX = 'firefox'
-PROVIDERS = (SURFSHARK, WINDSCRIBE, NORDVPN, FIREFOX)
+# Signed in to through Proton's own page (app/proton.py). What is kept here is
+# the session's id, as ('uid', id); the session itself is in proton.py's file,
+# because its refresh token is replaced every time it is used.
+PROTON = 'proton'
+PROVIDERS = (SURFSHARK, WINDSCRIBE, NORDVPN, FIREFOX, PROTON)
+
+# Opened with something that runs out in minutes and is bought again while it
+# is in use. It can be given to a worker on this PC, which reads the file
+# again, and to nothing that would hold one copy: a phone's file, or the exit
+# chain on the relay's server.
+RENEWED = (FIREFOX, PROTON)
 
 LABELS = {SURFSHARK: 'Surfshark', WINDSCRIBE: 'Windscribe',
-          NORDVPN: 'NordVPN', FIREFOX: 'Firefox VPN'}
+          NORDVPN: 'NordVPN', FIREFOX: 'Firefox VPN', PROTON: 'Proton VPN'}
 
 
 def _seal(value):
@@ -174,12 +184,24 @@ def _usable(account, is_active):
     """
     if account['provider'] == WINDSCRIBE:
         return bool(account.get('session'))
-    if account['provider'] in (NORDVPN, FIREFOX):
+    if account['provider'] in (NORDVPN, FIREFOX, PROTON):
         proxy = account.get('proxy') or [None, None]
         return bool(proxy[0] and proxy[1])
     if account.get('password'):
         return True
     return is_active and os.path.isfile(paths.AUTH_FILE)
+
+
+def _plan(account):
+    """(plan, usage, limit) as the page shows them. Windscribe's is kept
+    here; Proton's in its session, which is where it is asked for."""
+    if account['provider'] == PROTON:
+        import proton
+        uid = _open((account.get('proxy') or [None, None])[1])
+        plan = proton.plan_of(uid) if uid else None
+        return plan, (plan or {}).get('title') or '', None
+    plan = account.get('plan') or None
+    return plan, windscribe.usage_said(plan), windscribe.limit_said(plan)
 
 
 def listing():
@@ -188,6 +210,7 @@ def listing():
     out = []
     for a in state['accounts']:
         is_active = state['active'].get(a['provider']) == a['id']
+        plan, usage, limit = _plan(a)
         out.append({
             'id': a['id'],
             'provider': a['provider'],
@@ -199,11 +222,12 @@ def listing():
             'signedIn': _usable(a, is_active),
             'added': a.get('added'),
             'health': a.get('health') or None,
-            # What Windscribe last said the account is allowed: free or Pro,
-            # and how much of a free month is gone. Nothing secret in it.
-            'plan': a.get('plan') or None,
-            'usage': windscribe.usage_said(a.get('plan')),
-            'limit': windscribe.limit_said(a.get('plan')),
+            # What the provider last said the account is allowed: free or
+            # paid, and how much of a Windscribe free month is gone. Nothing
+            # secret in it.
+            'plan': plan,
+            'usage': usage,
+            'limit': limit,
         })
     out.sort(key=lambda a: (a['provider'], a['label'].lower()))
     return out
@@ -320,7 +344,7 @@ def spares(provider, skip=()):
     for a in state['accounts']:
         if a['provider'] != provider or a['id'] == current or a['id'] in skip:
             continue
-        if provider in (WINDSCRIBE, NORDVPN, FIREFOX):
+        if provider in (WINDSCRIBE, NORDVPN, FIREFOX, PROTON):
             proxy = a.get('proxy') or [None, None]
             if not (proxy[0] and proxy[1]):
                 continue

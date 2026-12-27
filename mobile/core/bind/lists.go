@@ -157,7 +157,7 @@ func (c *Client) FileInfoJSON(name string) (out string) {
 	info.Provider = core.ProviderOfFile(name)
 	if country, city, found := core.NameParts(name); found {
 		info.Country, info.City = country, city
-		info.CityName = core.CityName(city)
+		info.CityName = core.CityNameIn(country, city)
 	}
 	// The published name beats the three letters when there is one, the same
 	// way the list itself prefers it.

@@ -95,8 +95,8 @@ object Import {
     private fun destination(ctx: Context, name: String): File = when {
         PINNED.containsMatchIn(name) -> AppFiles.pinned(ctx)
         name.contains(".ws.") -> AppFiles.windscribe(ctx)
-        // Written pinned, like Nord's, so a Firefox config is never unpinned.
-        name.contains(".fx.") -> AppFiles.pinned(ctx)
+        // Written pinned, like Nord's, so one of these is never unpinned.
+        name.contains(".fx.") || name.contains(".pv.") -> AppFiles.pinned(ctx)
         else -> AppFiles.configs(ctx)
     }
 

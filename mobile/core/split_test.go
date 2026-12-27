@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -182,5 +183,47 @@ func TestQuestionName(t *testing.T) {
 	}
 	if got := questionName(q[:8]); got != "" {
 		t.Errorf("a short message should have no name, got %q", got)
+	}
+}
+
+func TestOwnLinesOfTheIranList(t *testing.T) {
+	s, err := NewSplitIran(SplitBypass, true, []string{"digikala.com", "2.144.0.0/14"},
+		[]string{"my-shop.example", "9.9.9.0/24", ""}, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"www.my-shop.example": true, "digikala.com": false, "torob.com": true, "x.ir": true} {
+		if s.NameListed(name) != want {
+			t.Errorf("NameListed(%q) should be %v", name, want)
+		}
+	}
+	for addr, want := range map[string]bool{"9.9.9.7": true, "2.144.1.1": false, "2.176.1.1": true} {
+		if s.AddrListed(netip.MustParseAddr(addr)) != want {
+			t.Errorf("AddrListed(%s) should be %v", addr, want)
+		}
+	}
+	// With the preset off, so are their own lines.
+	s, _ = NewSplitIran(SplitBypass, false, nil, []string{"my-shop.example"}, nil, nil, "")
+	if s.Active() {
+		t.Error("the preset is off, and its own lines with it")
+	}
+	if _, err := NewSplitIran(SplitBypass, true, nil, []string{"-bad.com"}, nil, nil, ""); err == nil {
+		t.Error("a line that cannot be a rule is an error, not a silence")
+	}
+}
+
+func TestIranCheck(t *testing.T) {
+	got := IranCheck("https://foo.example/x, digikala.ir 2.144.5.0/24\n9.9.9.9;-bad.com،2001:db8::1 foo.example digikala.com",
+		[]string{"digikala.com"}, []string{"mine.example"})
+	want := IranChecked{Add: []string{"foo.example", "9.9.9.9"}, Back: []string{"digikala.com"},
+		Covered: [][2]string{{"digikala.ir", "ir"}, {"2.144.5.0/24", "2.144.0.0/14"}},
+		Bad:     []string{"-bad.com", "2001:db8::1"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+	got = IranCheck("a.mine.example 9.9.9.1 9.0.0.0/8", nil, []string{"mine.example", "9.9.9.0/24"})
+	if len(got.Covered) != 2 || len(got.Add) != 1 || got.Add[0] != "9.0.0.0/8" {
+		t.Fatalf("%+v", got)
 	}
 }

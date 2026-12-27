@@ -23,6 +23,7 @@ import re
 import threading
 import time
 
+import linepage
 import nordwindow
 import paths
 
@@ -47,6 +48,13 @@ def run(argv):
     url, port, result file, profile folder."""
     url, port, out, profile = argv[0], int(argv[1] or 0), argv[2], argv[3]
 
+    # Nothing connected: the page still goes out on the line, but its hosts are
+    # looked up without trusting the line's resolver (app/linepage.py).
+    if not port and not linepage.windows_proxy():
+        try:
+            port = linepage.LinePage().port
+        except OSError:
+            port = 0        # no loopback port to be had: as it always went
     extra = nordwindow.proxy_argument(port)
     if extra:
         import os

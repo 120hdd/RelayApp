@@ -34,6 +34,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -478,6 +479,49 @@ func fxCityCode(host string) string {
 	return (letters + "xxx")[:3]
 }
 
+// fxAirports is the town by the airport its exits are named after, in either
+// of the two ways airports are: `muc139.m1...`, `eglc...`. Mozilla's list has
+// the country's name where the town's would be. Canada's and the United
+// States' are named after nothing, and are left with the country.
+var fxAirports = map[string]string{
+	"acc":  "Accra",
+	"akl":  "Auckland",
+	"bkk":  "Bangkok",
+	"bru":  "Brussels",
+	"cph":  "Copenhagen",
+	"dub":  "Dublin",
+	"eglc": "London",
+	"ehrd": "Rotterdam",
+	"essb": "Stockholm",
+	"eze":  "Buenos Aires",
+	"faor": "Johannesburg",
+	"hel":  "Helsinki",
+	"icn":  "Seoul",
+	"kul":  "Kuala Lumpur",
+	"leto": "Madrid",
+	"lfpb": "Paris",
+	"lime": "Milan",
+	"lis":  "Lisbon",
+	"mmqt": "Queretaro",
+	"mnl":  "Manila",
+	"muc":  "Munich",
+	"osl":  "Oslo",
+	"rjtf": "Tokyo",
+	"sbsp": "Sao Paulo",
+	"scl":  "Santiago",
+	"skbo": "Bogota",
+	"sof":  "Sofia",
+	"spjc": "Lima",
+	"vie":  "Vienna",
+	"wsat": "Singapore",
+	"ysbk": "Sydney",
+}
+
+// fxCity is the town an exit stands in, or "" when its name does not say.
+func fxCity(host string) string {
+	return fxAirports[cityLetters.FindString(strings.ToLower(host))]
+}
+
 // FirefoxServers is the published list, one entry per server worth writing.
 //
 // Mozilla marks most countries `locked`, which reads as paid-only, but a free
@@ -571,15 +615,25 @@ func fxResolve(ctx context.Context, host string) string {
 	// Through whatever is carrying traffic when something is: the phone's own
 	// sockets are kept out of its tunnel, so a lookup made plainly would go
 	// out on the very line that poisons these names.
-	var client *http.Client
 	if w := LiveWay(); w != nil {
-		client = through(w, 8*time.Second)
-	}
-	got, err := Resolve(ctx, client, "cloudflare", host)
-	if err == nil {
-		for _, a := range got {
-			if a.Is4() {
-				return a.String()
+		if ip, _ := fxAsk(ctx, through(w, 8*time.Second), host); ip != "" {
+			return ip
+		}
+	} else {
+		// A dead resolver is found dead once, not by each of thirty names: all
+		// of them share one deadline with what comes after.
+		if !lineDead.Is(dohOnLine) {
+			ip, err := fxAsk(ctx, directWithin(3*time.Second, 4*time.Second), host)
+			if ip != "" {
+				return ip
+			}
+			if err != nil && !isAnswer(err) && !errors.Is(err, ErrForged) {
+				lineDead.Mark(dohOnLine)
+			}
+		}
+		if w := HelperWay(ctx); w != nil {
+			if ip, _ := fxAsk(ctx, through(w, 5*time.Second), host); ip != "" {
+				return ip
 			}
 		}
 	}
@@ -591,7 +645,26 @@ func fxResolve(ctx context.Context, host string) string {
 			}
 		}
 	}
+	// Both dead, or lying: where it was when the app's own list was made.
+	if was := CurrentFleet().addresses(host); len(was) > 0 {
+		return was[0]
+	}
 	return ""
+}
+
+// dohOnLine is what lineDead keeps "no resolver answers here" under.
+const dohOnLine = "dns-over-https"
+
+func fxAsk(ctx context.Context, client *http.Client, host string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	got, err := Resolve(ctx, client, "cloudflare", host)
+	for _, a := range got {
+		if a.Is4() {
+			return a.String(), nil
+		}
+	}
+	return "", err
 }
 
 // FirefoxMetaPath is the sidecar the picker reads city names from.
@@ -612,6 +685,9 @@ func LoadFirefoxMeta() map[string]WsNote {
 func LoadNotes() map[string]WsNote {
 	notes := LoadWindscribeMeta()
 	for k, v := range LoadFirefoxMeta() {
+		notes[k] = v
+	}
+	for k, v := range LoadProtonMeta() {
 		notes[k] = v
 	}
 	return notes
@@ -668,7 +744,7 @@ func WriteFirefoxConfigs(ctx context.Context, dest string, timeout time.Duration
 	}
 	if len(wanted) == 0 {
 		return "", 0, 0, 0, 0, unresolved, &ApiError{
-			Message: "None of Mozilla's server names could be resolved from here. Connect Relay first, then try again."}
+			Message: "None of Mozilla's server names could be resolved from here. Connect Relay with another account first, then try again."}
 	}
 
 	entries, _ := os.ReadDir(dest)

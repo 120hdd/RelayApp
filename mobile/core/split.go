@@ -36,6 +36,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -86,6 +87,13 @@ type span struct{ lo, hi uint32 }
 // error rather than a rule that silently never matches. `directDNS` is the
 // underlying network's resolver, "" when the platform did not say.
 func NewSplit(mode string, iran bool, entries []string, uids []int, directDNS string) (*Split, error) {
+	return NewSplitIran(mode, iran, nil, nil, entries, uids, directDNS)
+}
+
+// NewSplitIran is NewSplit with the person's own edits to the Iran preset:
+// `off` is lines of it taken out, as they are written there, and `own` is
+// lines of theirs put in. Neither means anything while the preset is off.
+func NewSplitIran(mode string, iran bool, off, own, entries []string, uids []int, directDNS string) (*Split, error) {
 	switch mode {
 	case SplitOff, SplitBypass, SplitOnly:
 	case "":
@@ -111,14 +119,32 @@ func NewSplit(mode string, iran bool, entries []string, uids []int, directDNS st
 		return nil
 	}
 	if iran {
+		out := map[string]bool{}
+		for _, line := range off {
+			out[strings.TrimSpace(line)] = true
+		}
 		for _, line := range listLines(iranDomains) {
+			if out[line] {
+				continue
+			}
 			if err := add(line); err != nil {
 				return nil, errors.New("the Iran domain list: " + err.Error())
 			}
 		}
 		for _, line := range listLines(iranIPv4) {
+			if out[line] {
+				continue
+			}
 			if err := add(line); err != nil {
 				return nil, errors.New("the Iran address list: " + err.Error())
+			}
+		}
+		for _, line := range own {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if err := add(line); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -362,6 +388,103 @@ func IranApps() []string { return listLines(iranApps) }
 // IranCounts is how much the preset holds, for a help line.
 func IranCounts() (domains, ranges int) {
 	return len(listLines(iranDomains)), len(listLines(iranIPv4))
+}
+
+// IranLists is the preset's lines as they are written: domains, ranges.
+func IranLists() (domains, ranges []string) {
+	return listLines(iranDomains), listLines(iranIPv4)
+}
+
+// IranChecked is what somebody typed to add to the Iran preset, sorted out.
+type IranChecked struct {
+	Add     []string    `json:"add"`     // to add, as a rule keeps them
+	Back    []string    `json:"back"`    // lines of the preset they had taken out
+	Covered [][2]string `json:"covered"` // already on the list, and the line that covers it
+	Bad     []string    `json:"bad"`     // not a domain, an address or a range, as typed
+}
+
+// IranCheck is split.py's iran_check: each thing typed, against the preset
+// as this person has it (without `off`, with `own`). Entries are split on
+// commas and any space or line break, as the phone's Sites are.
+func IranCheck(text string, off, own []string) IranChecked {
+	got := IranChecked{Add: []string{}, Back: []string{}, Covered: [][2]string{}, Bad: []string{}}
+	out := map[string]bool{}
+	for _, line := range off {
+		out[line] = true
+	}
+	type net struct {
+		p    netip.Prefix
+		line string
+	}
+	names, nets := map[string]bool{}, []net{}
+	domains, ranges := IranLists()
+	for _, line := range append(append(domains, ranges...), own...) {
+		if out[line] {
+			continue
+		}
+		if p, ok := asPrefix(line); ok {
+			nets = append(nets, net{p, line})
+		} else {
+			names[line] = true
+		}
+	}
+	has := func(list []string, v string) bool {
+		for _, x := range list {
+			if x == v {
+				return true
+			}
+		}
+		return false
+	}
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool {
+		return r == ',' || r == ';' || r == '،' || unicode.IsSpace(r)
+	}) {
+		entry, err := NormalizeSplitEntry(part)
+		if err != nil {
+			got.Bad = append(got.Bad, part)
+			continue
+		}
+		if out[entry] {
+			if !has(got.Back, entry) {
+				got.Back = append(got.Back, entry)
+			}
+			continue
+		}
+		by := ""
+		if p, ok := asPrefix(entry); ok {
+			for _, n := range nets {
+				if n.p.Bits() <= p.Bits() && n.p.Contains(p.Addr()) {
+					by = n.line
+					break
+				}
+			}
+		} else {
+			for up := entry; up != ""; {
+				if names[up] {
+					by = up
+					break
+				}
+				_, up, _ = strings.Cut(up, ".")
+			}
+		}
+		if by != "" {
+			got.Covered = append(got.Covered, [2]string{entry, by})
+		} else if !has(got.Add, entry) {
+			got.Add = append(got.Add, entry)
+		}
+	}
+	return got
+}
+
+// asPrefix is a normalised entry as a range, an address being one of itself.
+func asPrefix(entry string) (netip.Prefix, bool) {
+	if p, err := netip.ParsePrefix(entry); err == nil {
+		return p, true
+	}
+	if a, err := netip.ParseAddr(entry); err == nil {
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	return netip.Prefix{}, false
 }
 
 // toASCII spells a name the way DNS carries it: each label that is not

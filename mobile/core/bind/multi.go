@@ -29,9 +29,12 @@ const MaxPortProxies = 12
 
 // StartPortProxy serves the exit at addr (pinned IPv4), whose certificate
 // must serve name, on 127.0.0.1:port - HTTP and SOCKS5 on the same port.
-// Already serving that port: the old one is replaced.
-func StartPortProxy(port int, addr, name, user, password string) error {
-	return startPort(port, core.NewExit(addr, name, user, password), nil)
+// Already serving that port: the old one is replaced. provider and file say
+// which port the exit itself answers on.
+func StartPortProxy(port int, provider, file, addr, name, user, password string) error {
+	e := core.NewExit(addr, name, user, password)
+	e.Port = core.ExitPort(provider, file)
+	return startPort(port, e, nil)
 }
 
 // StartPortProxyThrough is StartPortProxy with the exit reached through the
@@ -39,7 +42,7 @@ func StartPortProxy(port int, addr, name, user, password string) error {
 // asked for the exit's address, with the TLS to the exit inside it. The line
 // sees only the server; the exit sees the server's address. The desktop's
 // Multi "relay" switch.
-func StartPortProxyThrough(port int, addr, name, user, password string, cfg *ServerConfig) error {
+func StartPortProxyThrough(port int, provider, file, addr, name, user, password string, cfg *ServerConfig) error {
 	if cfg == nil || cfg.Domain == "" {
 		return errors.New("add your relay key first")
 	}
@@ -47,6 +50,7 @@ func StartPortProxyThrough(port int, addr, name, user, password string, cfg *Ser
 	single.Mode = string(core.ModeSingle)
 	srv := single.server()
 	e := core.NewExit(addr, name, user, password)
+	e.Port = core.ExitPort(provider, file)
 	e.Via = srv
 	return startPort(port, e, srv)
 }

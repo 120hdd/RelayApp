@@ -107,8 +107,12 @@ fun providerName(key: String) = when (key) {
     "windscribe" -> "Windscribe"
     "nordvpn" -> "NordVPN"
     "firefox" -> "Firefox VPN"
+    "proton" -> "Proton VPN"
     else -> key.replaceFirstChar { it.uppercase() }
 }
+
+/** A place or a server somebody chose, and not "whatever is fastest": all a TV connects to. */
+fun isChosen(code: String) = code.isNotEmpty() && code != "auto"
 
 /** The country a pick code is in, for its flag. */
 fun countryOfPick(code: String): String = when {

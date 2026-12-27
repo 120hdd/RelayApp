@@ -1,6 +1,6 @@
 package com.erelay.relay.data
 
-import android.util.Log
+import com.erelay.relay.Log
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -8,6 +8,7 @@ import com.erelay.relay.RelayVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import relay.Relay
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
@@ -34,23 +35,42 @@ object PageProxy {
      * when none is up or this WebView cannot be redirected, in which case the
      * page loads on the line exactly as it did before, which is right for
      * someone who can reach NordVPN without help.
+     *
+     * With [ownLine], and none up, the page is given the core's line proxy
+     * instead: still the bare line, and still false, but Mozilla's addresses
+     * are found without trusting the phone's resolver (core/linepage.go). Not
+     * when the phone has a proxy of its own, which the page follows by itself.
+     *
+     * With [hosts] (spaces between) instead, and none up, the line is tried
+     * against them first. If it does not reach every one, the page leaves by a
+     * server of an account that already works (core/helper.go), and the answer
+     * is true: it is off the line.
      */
-    suspend fun lend(): Boolean = withContext(Dispatchers.Main) {
+    suspend fun lend(ownLine: Boolean = false, hosts: String = ""): Boolean = withContext(Dispatchers.Main) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             Log.i(TAG, "this WebView cannot be given a proxy")
             return@withContext false
         }
-        val port = withContext(Dispatchers.IO) { RelayVpnService.startPageProxy() }
+        val live = withContext(Dispatchers.IO) {
+            RelayVpnService.startPageProxy().takeIf { it > 0 }
+                ?: if (hosts.isEmpty() || ownProxy()) 0 else openHelper(hosts)
+        }
+        val port = when {
+            live > 0 -> live
+            ownLine && !ownProxy() ->
+                withContext(Dispatchers.IO) { openLine() }
+            else -> 0
+        }
         if (port <= 0) return@withContext false
         val config = try {
             ProxyConfig.Builder().addProxyRule("127.0.0.1:$port").build()
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "proxy rule refused", e)
-            withContext(Dispatchers.IO) { RelayVpnService.stopPageProxy() }
+            withContext(Dispatchers.IO) { stopAll() }
             return@withContext false
         }
         suspendCancellableCoroutine { k ->
-            ProxyController.getInstance().setProxyOverride(config, now) { k.resume(true) }
+            ProxyController.getInstance().setProxyOverride(config, now) { k.resume(live > 0) }
         }
     }
 
@@ -61,6 +81,28 @@ object PageProxy {
                 ProxyController.getInstance().clearProxyOverride(now) { k.resume(Unit) }
             }
         }
-        withContext(Dispatchers.IO) { RelayVpnService.stopPageProxy() }
+        withContext(Dispatchers.IO) { stopAll() }
+    }
+
+    /** Whether the phone's Wi-Fi has a proxy set, which a page follows by itself. */
+    private fun ownProxy() = !System.getProperty("https.proxyHost").isNullOrEmpty()
+
+    private fun openHelper(hosts: String): Int = try {
+        if (Relay.lineReaches(hosts, 5000)) 0 else Relay.openHelperPage().toInt()
+    } catch (e: Exception) {
+        Log.i(TAG, "no account to go by: ${e.message}")
+        0
+    }
+
+    private fun openLine(): Int = try {
+        Relay.openLinePage().toInt()
+    } catch (e: Exception) {
+        Log.w(TAG, "opening the line proxy", e)
+        0
+    }
+
+    private fun stopAll() {
+        RelayVpnService.stopPageProxy()
+        Relay.closeLinePage()
     }
 }

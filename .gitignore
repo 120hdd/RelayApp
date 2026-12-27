@@ -16,6 +16,9 @@ proxy-ok/
 # contents as the folders above, and the same reason for staying out of git.
 dropped/
 
+# Put beside the packed copy by `go run ./cmd/fleet`; the app carries the .gz.
+mobile/core/fleet/fleet.json
+
 # Written from Windscribe's published list, not by hand - 356 files that are
 # a download rather than a source, and stale the moment the fleet changes.
 windscribe/
@@ -46,6 +49,10 @@ windscribe.md
 .windscribe-auth.*
 .nordvpn-auth
 .nordvpn-auth.*
+.firefox-auth
+.firefox-account
+.proton-auth
+.proton-account
 # Cloudflare API token and account id, for deploying worker/relay.js.
 cl_api.txt
 

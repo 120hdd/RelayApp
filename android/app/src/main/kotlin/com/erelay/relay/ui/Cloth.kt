@@ -37,19 +37,22 @@ private fun load(context: Context, path: String): ImageBitmap? = try {
     null
 }
 
-private fun clothBitmap(context: Context, code: String): ImageBitmap? {
+internal fun clothBitmap(context: Context, code: String): ImageBitmap? {
     val c = code.lowercase().take(2)
     if (c.length != 2) return null
     synchronized(cloths) {
         if (cloths.containsKey(c)) return cloths[c]
-        // The core folds gb into uk; the files are named the ISO way.
-        val got = load(context, "cloth/${if (c == "uk") "gb" else c}.webp")
+        // The core folds gb into uk, and the file is uk.webp, as on the
+        // desktop - this asked for gb.webp, so Britain never had its cloth.
+        // Either name finds it.
+        val got = listOf(c, when (c) { "uk" -> "gb"; "gb" -> "uk"; else -> c }).distinct()
+            .firstNotNullOfOrNull { load(context, "cloth/$it.webp") }
         cloths[c] = got
         return got
     }
 }
 
-private fun silkBitmap(context: Context): ImageBitmap? {
+internal fun silkBitmap(context: Context): ImageBitmap? {
     silk?.let { return it }
     return load(context, "flag-silk.png").also { silk = it }
 }

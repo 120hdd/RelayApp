@@ -11,8 +11,8 @@ one is running is never stored - it is read off the record every worker
 writes for itself (see read_states in core/ovpn-proxy.py), so a worker
 that was killed outside the app reads as stopped rather than as running.
 
-Loopback only. Share on Wi-Fi is about the main connection and comes with
-its own password; these ports are for programs on this PC.
+Loopback only. Share on Wi-Fi is about the main connection and asks
+about each device; these ports are for programs on this PC.
 """
 import os
 import socket
@@ -44,6 +44,24 @@ def clean_port(value):
     if not PORT_MIN <= port <= PORT_MAX:
         raise Refused(f'Use a port from {PORT_MIN} to {PORT_MAX}.', 'port')
     return port
+
+
+def why(said):
+    """The reason in what a worker printed before it gave up, in words for a
+    row. It is the line after [fail] and the one under it; what follows is
+    advice for a terminal, and the last line of that used to be the whole
+    message."""
+    if 'no proxy for this account' in said:
+        return ('It did not come up: this server turned your account away '
+                'just now. Try another one.')
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        if line.startswith('[fail]'):
+            lines = [line[len('[fail]'):].strip(), *lines[i + 1:i + 2]]
+            break
+    else:
+        lines = lines[-1:]
+    return f'It did not come up. {" - ".join(lines)}'.strip()
 
 
 def bindable(port, host=paths.LOOPBACK_HOST):
@@ -194,20 +212,18 @@ class Multi:
     def _traffic(self, port):
         return self.px.read_traffic(port)
 
-    def _launch(self, ip, host, port, auth, via=None):
+    def _launch(self, ip, host, port, auth, via=None, exit_at=None):
         out_path = os.path.join(paths.STATE_DIR, f'proxy-{port}.out')
         os.makedirs(paths.STATE_DIR, exist_ok=True)
         argv = paths.worker_argv(ip, host, port, auth,
                                  listen=paths.LOOPBACK_HOST,
-                                 via=via or getattr(self.engine, 'via', None))
-        env = dict(os.environ)
-        # Never shared, so never handed the Wi-Fi password either.
-        env.pop(self.px.LAN_PASSWORD_ENV, None)
+                                 via=via or getattr(self.engine, 'via', None),
+                                 exit_at=exit_at)
         flags = 0x08 | 0x200 if os.name == 'nt' else 0   # DETACHED, NEW_GROUP
         with open(out_path, 'w', encoding='utf-8') as out:
             child = subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=flags, env=env)
+                stderr=subprocess.STDOUT, creationflags=flags)
         return child, out_path
 
     def _wait(self, child, out_path, port):
@@ -233,8 +249,7 @@ class Multi:
         if 'cannot listen on' in said:
             raise Refused(f'Something else is listening on {port}. '
                           'Choose another port.', 'port')
-        last = said.splitlines()[-1] if said else ''
-        raise Refused(f'It did not come up. {last}'.strip())
+        raise Refused(why(said))
 
     def running(self, port, slot=None):
         """The worker record on that port, when it is this slot's exit."""
@@ -254,7 +269,7 @@ class Multi:
     def start(self, port):
         port = int(port)
         try:
-            ip, host, auth = self._prepare(port)
+            ip, host, auth, exit_at = self._prepare(port)
         except Refused as e:
             # Kept for the row, so it says why rather than only flashing it.
             self.errors[port] = str(e)
@@ -269,12 +284,19 @@ class Multi:
                     raise Refused('There is no relay to go through.')
                 # Outside the lock: bringing the relay up can take seconds.
                 via = self._relay()
+            # Outside it for the same reason: this one may have to ask the
+            # provider for a credential that has not run out.
+            try:
+                self.engine.renew(auth)
+            except RuntimeError as e:
+                raise Refused(str(e).split(': ', 1)[-1])
         except Refused as e:
             self.errors[port] = str(e)
             self.starting.discard(port)
             raise
         try:
-            child, out_path = self._launch(ip, host, port, auth, via=via)
+            child, out_path = self._launch(ip, host, port, auth, via=via,
+                                           exit_at=exit_at)
             self.children[port] = child
             self._wait(child, out_path, port)
         except Refused as e:
@@ -289,15 +311,15 @@ class Multi:
             self.starting.discard(port)
 
     def _prepare(self, port):
-        """Everything start() checks before a worker exists. (ip, host, auth),
-        or (None, None, None) when there is nothing to do; the port is in
+        """Everything start() checks before a worker exists. (ip, host, auth,
+        the exit's port), or four Nones when there is nothing to do; the port is in
         `starting` on the way out unless it is the latter."""
         with self.lock:
             slot = self._slot(port)
             if not slot:
                 raise Refused('That row is not in the list any more.')
             if self.running(port, slot) or port in self.starting:
-                return None, None, None
+                return None, None, None, None
             server = self._find(slot['file'])
             if server is None:
                 raise Refused(f'{slot["file"]} is no longer in the list.')
@@ -319,7 +341,7 @@ class Multi:
                 raise Refused(f'Sign in to {who} first, in Accounts.')
             self.starting.add(port)
             self.errors.pop(port, None)
-            return ip, host, auth
+            return ip, host, auth, paths.exit_port(host, server.path)
 
     def stop(self, port):
         port = int(port)

@@ -1,7 +1,6 @@
 package com.erelay.relay.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -56,14 +55,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.erelay.relay.data.exitPort
 import com.erelay.relay.data.City
 import com.erelay.relay.data.Country
 import com.erelay.relay.data.Exit
@@ -96,6 +96,8 @@ class PickerModel(
     val onTestAll: () -> Unit = {},
     /** Back from the favourites to everything - the foot of that list. */
     val onShowAll: () -> Unit = {},
+    /** The relay is on: Testing servers dials from the server, and says so. */
+    val relayOn: Boolean = false,
 )
 
 /**
@@ -103,7 +105,7 @@ class PickerModel(
  * searches name, code and alias with a forgiving threshold. A prefix beats
  * a substring beats letters in order; nothing else matches.
  */
-private fun score(c: Country, q: String): Int? {
+internal fun score(c: Country, q: String): Int? {
     if (q.isEmpty()) return 0
     val hay = listOf(c.name.lowercase(), c.code.lowercase()) + c.alias.map { it.lowercase() }
     var best: Int? = null
@@ -128,14 +130,14 @@ private fun inOrder(h: String, q: String): Boolean {
 }
 
 /** Starred itself, or one of its cities is: either way it goes to the top. */
-private fun Country.starredIn(favourites: Set<String>) =
+internal fun Country.starredIn(favourites: Set<String>) =
     code in favourites || cities.any { it.code in favourites }
 
 /**
  * The desktop's order: starred first, then the ones that are not known dead,
  * then by the chosen measure.
  */
-private fun ordered(list: List<Country>, sort: Sort, favourites: Set<String>): List<Country> =
+internal fun ordered(list: List<Country>, sort: Sort, favourites: Set<String>): List<Country> =
     list.sortedWith(
         compareBy<Country>({ !it.starredIn(favourites) }, { it.blocked })
             .then(when (sort) {
@@ -146,21 +148,28 @@ private fun ordered(list: List<Country>, sort: Sort, favourites: Set<String>): L
 
 /**
  * A narrow row: a small screen, or a large font on an ordinary one - what
- * counts is how much text fits across. The bolt and the star then go down
- * to the badge line, so a name keeps the row's width instead of losing its
- * end to three icons.
+ * counts is how much text fits across. The flag, the gaps and the seats of
+ * the three icons then give up some width to the name.
  */
 private val LocalNarrow = staticCompositionLocalOf { false }
 
+/** Whether the list has more than one provider's servers in it: how many columns their marks take. */
+private val LocalMany = staticCompositionLocalOf { true }
+
 /** The closest two scroll ticks may come: a fling past ten rows is a run of ticks, not a hum. */
 private const val TICK_GAP_MS = 45L
+
+/** How a row travels to its new place: quick to leave, soft to settle, no bounce. */
+private val LAND_SPRING = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
+    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)
 
 @Composable
 private fun narrowScreen(): Boolean {
     val density = LocalDensity.current
     val wide = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
-    // Most phones are 360 to 412 wide, and at those the three icons beside
-    // the name were already cutting off "2 cities  ·  11 relays".
+    // Most phones are 360 to 412 wide, and at those the counts, the marks and
+    // the three icons leave the name little more than a hundred.
     return wide.value / density.fontScale < 420f
 }
 
@@ -177,20 +186,33 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
 
     Sheet(open, "Relay network", "Choose an exit", onClose, scroll = false) {
         val q = query.trim().lowercase()
-        // The order is laid out once - on opening, on a new sort or search -
-        // and not again when results arrive, so a row never moves out from
-        // under a finger. The rows themselves still show the newest numbers.
-        val order = remember(open, m.sort, m.favourites, q, resort, m.countries.size) {
+        // The order is laid out once - on opening, on a new sort or search,
+        // and when a test run ends - and not again as single results arrive,
+        // so a row never jumps out from under a finger. The end of a run is
+        // the exception because it is the answer the run was for, and every
+        // move is animated (animateItem). The core refreshes the times before
+        // it marks the run over, so this lays out the new ones.
+        val order = remember(open, m.sort, m.favourites, q, resort, m.countries.size, m.reach.running) {
             val hits = m.countries.mapNotNull { c -> score(c, q)?.let { c to it } }
             val laid = if (q.isEmpty()) ordered(hits.map { it.first }, m.sort, m.favourites)
                 else hits.sortedBy { it.second }.map { it.first }
             laid.map { it.code to (it.tested > 0) }
         }
         val byCode = remember(m.countries) { m.countries.associateBy { it.code } }
-        val shown = order.mapNotNull { (code, _) -> byCode[code] }
+        // A Testing servers run in progress: each country that answers comes
+        // to the top as it lands and the ones before it step down, the way
+        // the pin log took each new server in at its head. The rest keep the
+        // order they were in until the run ends and the list sorts itself.
+        val landing = m.reach.running && m.reach.code == "quick" && q.isEmpty() &&
+            m.reach.landed.isNotEmpty()
+        val live = if (landing) {
+            val head = m.reach.landed.filter { it in byCode }
+            head + order.map { it.first }.filter { it !in m.reach.landed }
+        } else null
+        val shown = live?.mapNotNull { byCode[it] } ?: order.mapNotNull { (code, _) -> byCode[code] }
         // Ping order is only honest about the countries that were timed; the
         // rest go below, under their own heading, in alphabetical order.
-        val split = m.sort == Sort.PING && q.isEmpty()
+        val split = m.sort == Sort.PING && q.isEmpty() && live == null
         val timed = if (split) order.filter { it.second }.mapNotNull { byCode[it.first] } else shown
         val untimed = if (split) order.filterNot { it.second }.mapNotNull { byCode[it.first] }
             .sortedWith(compareBy<Country>({ !it.starredIn(m.favourites) }, { it.name })) else emptyList()
@@ -234,7 +256,7 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
                 SortChip(Glyph.az, "A to Z", m.sort == Sort.NAME) { m.onSort(Sort.NAME) }
                 Spacer(Modifier.weight(1f))
                 TestingPill(m.reach, onRun = { tip = false; m.onTestAll() }, onStop = m.onCancelTest,
-                    onHold = { tip = true })
+                    onHold = { tip = true }, relay = m.relayOn)
             }
             val note = when {
                 tip -> "Shows which servers are alive on your line. It signs in to nothing. " +
@@ -252,9 +274,12 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
         }
 
         val narrow = narrowScreen()
-        CompositionLocalProvider(LocalNarrow provides narrow) {
+        val many = remember(m.countries) {
+            m.countries.flatMapTo(HashSet()) { c -> c.by.filterValues { it > 0 }.keys }.size > 1
+        }
+        CompositionLocalProvider(LocalNarrow provides narrow, LocalMany provides many) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = if (narrow) 8.dp else 16.dp, vertical = 4.dp)) {
             item(key = "head") {
                 // EVERYTHING ▾ and the count: which pool the list is of, the
                 // way to the other, and how many places are in it.
@@ -277,10 +302,18 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp))
                 }
             }
-            items(timed, key = { it.code }, contentType = { "country" }) { c -> CountryItem(c, m, expanded) }
+            // Moved rather than redrawn: a row that changes place slides there,
+            // which is what makes a landing or the closing sort readable.
+            items(timed, key = { it.code }, contentType = { "country" }) { c ->
+                Box(Modifier.animateItem(placementSpec = LAND_SPRING)) { CountryItem(c, m, expanded) }
+            }
             if (untimed.isNotEmpty()) {
-                item(key = "head-untimed") { Heading("NOT TESTED YET", untimed.size) }
-                items(untimed, key = { it.code }, contentType = { "country" }) { c -> CountryItem(c, m, expanded) }
+                item(key = "head-untimed") {
+                    Box(Modifier.animateItem(placementSpec = LAND_SPRING)) { Heading("NOT TESTED YET", untimed.size) }
+                }
+                items(untimed, key = { it.code }, contentType = { "country" }) { c ->
+                    Box(Modifier.animateItem(placementSpec = LAND_SPRING)) { CountryItem(c, m, expanded) }
+                }
             }
             // The way back out of the favourites. The source chip does switch
             // it, but a list of two with nothing saying the rest is only
@@ -320,6 +353,8 @@ private fun CountryItem(c: Country, m: PickerModel, expanded: MutableMap<String,
         c, starred = c.code in m.favourites,
         picked = m.picked != "auto" && countryOfPick(m.picked).lowercase() == c.code.lowercase(),
         reach = m.reach.takeIf { it.code == c.code },
+        fresh = m.reach.takeIf { it.running && it.code == "quick" }?.landedMs?.get(c.code),
+        newest = m.reach.running && m.reach.landed.firstOrNull() == c.code,
         expandable = c.count > 1 || c.cities.size > 1, expanded = open,
         onChoose = { m.onChoose(c.code) },
         onStar = { m.onStar(c.code) },
@@ -345,10 +380,12 @@ private fun Heading(text: String, n: Int) {
 }
 
 /** What a run is doing now, said by stage: a count that goes back to the start reads as stuck. */
-private fun stageNote(r: ReachRun): String = when {
+internal fun stageNote(r: ReachRun): String = when {
+    r.stopping -> "Stopping…"
     r.again > 0 -> "Asking ${r.again} that did not answer once more…"
     r.phase == "pinging" -> "Pinging ${r.done} of ${r.total}…"
     r.phase == "checking" -> "Checking ${r.done} of ${r.total}…"
+    r.phase == "carrying" -> "Testing upload ${r.done} of ${r.total}…"
     r.login -> "Signing in ${r.done} of ${r.total}…"
     else -> "Handshake ${r.done} of ${r.total}…"
 }
@@ -434,8 +471,8 @@ private fun SortChip(icon: ImageVector, label: String, on: Boolean, onClick: () 
             .press(shape = CircleShape, sink = true,
                 feel = androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick, onClick = onClick)
             .clip(CircleShape)
-            .background(if (on) Tone.ok.copy(alpha = 0.13f) else Tone.card)
-            .border(1.dp, if (on) Tone.ok.copy(alpha = 0.5f) else Tone.wash.copy(alpha = 0.1f), CircleShape),
+            // The ring is the lamp, and nothing is painted inside it.
+            .border(1.dp, if (on) Tone.ok.copy(alpha = 0.6f) else Tone.wash.copy(alpha = 0.14f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(18.dp), tint = if (on) Tone.ok else Tone.textMuted)
@@ -461,26 +498,40 @@ private fun SourceHead(name: String, count: String, onClick: () -> Unit) {
 }
 
 /** A round time, coloured by how good it is. */
-private fun pingTone(ms: Int) = when {
+internal fun pingTone(ms: Int) = when {
     ms < 150 -> Tone.ok
     ms < 300 -> Tone.work
     else -> Tone.fail
 }
 
 /**
- * One country as a card: its flag, its name, what is in it (cities, relays,
- * the last time measured), and badges for who runs it and what it offers -
- * the provider's own mark, 10G, P2P. Opening it lays its cities out inside.
+ * One country as a card: its flag, its name over how its last test went, and
+ * 10G and P2P where it has them; then how much is there ([Counts]) and who
+ * runs it ([Providers]). Opening it lays its cities out inside.
  */
 @Composable
 private fun CountryCard(
     c: Country, starred: Boolean, picked: Boolean, reach: ReachRun?,
     expandable: Boolean, expanded: Boolean,
     onChoose: () -> Unit, onStar: () -> Unit, onTest: () -> Unit, onExpand: () -> Unit,
+    /** The time this run has just found for it, while Testing servers runs. */
+    fresh: Int? = null,
+    /** It is the one that landed last, at the top of the list. */
+    newest: Boolean = false,
     inside: @Composable () -> Unit,
 ) {
     val testing = reach?.running == true
     val shape = RoundedCornerShape(16.dp)
+    // The row that has just landed warms in teal and settles, so the eye
+    // finds what moved without the list blinking.
+    val wash = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(fresh, newest) {
+        if (newest && fresh != null) {
+            wash.snapTo(1f)
+            wash.animateTo(0f, androidx.compose.animation.core.tween(1200))
+        }
+    }
+    val narrow = LocalNarrow.current
     val tenG = c.cities.any { (it.gbps ?: 0) >= 10 }
     val p2p = c.cities.any { it.p2p == true }
     // The desktop's row: no box of its own, a hairline under it, and the one
@@ -491,60 +542,59 @@ private fun CountryCard(
             .padding(vertical = 2.dp)
             .clip(shape)
             .background(if (picked) Tone.ok.copy(alpha = 0.07f) else Color.Transparent)
-            .border(1.dp, if (picked) Tone.ok.copy(alpha = 0.5f) else Color.Transparent, shape)
-            .alpha(if (c.blocked) 0.6f else 1f),
+            .background(Tone.ok.copy(alpha = 0.10f * wash.value))
+            .border(1.dp, if (picked) Tone.ok.copy(alpha = 0.5f)
+                else Tone.ok.copy(alpha = 0.45f * wash.value), shape)
+            .alpha(if (c.blocked && fresh == null) 0.6f else 1f),
     ) {
         Row(
-            Modifier.fillMaxWidth().tap(onClick = onChoose).padding(start = 10.dp, end = 0.dp, top = 12.dp, bottom = 12.dp),
+            Modifier.fillMaxWidth().tap(onClick = onChoose)
+                .padding(start = if (narrow) 6.dp else 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Flag(c.code, 42.dp)
-            Spacer(Modifier.width(14.dp))
+            Flag(c.code, if (narrow) 38.dp else 42.dp)
+            Spacer(Modifier.width(if (narrow) 9.dp else 14.dp))
             Column(Modifier.weight(1f)) {
-                Text(c.name, style = Type.strong.copy(fontSize = 16.5.sp, fontWeight = FontWeight.W700), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
-                val places = if (c.cities.size > 1) "${c.cities.size} cities"
-                    else c.cities.firstOrNull()?.name?.takeIf { it.isNotEmpty() }
-                val rest = listOfNotNull(c.code.substringBefore('/').uppercase(), places,
-                    "${c.count} relay${if (c.count == 1) "" else "s"}")
-                Text(buildAnnotatedString {
-                    // What the line leads with when there is news: .row__lead.
-                    when {
-                        testing -> withStyle(SpanStyle(fontFamily = com.erelay.relay.ui.theme.Sans, color = Tone.work, fontWeight = FontWeight.W700)) {
-                            append("Testing ${reach.done}/${reach.total}") }
-                        c.blocked -> withStyle(SpanStyle(fontFamily = com.erelay.relay.ui.theme.Sans, color = Tone.fail, fontWeight = FontWeight.W700)) {
-                            append("● Blocked") }
-                        c.ping != null -> withStyle(SpanStyle(fontFamily = com.erelay.relay.ui.theme.Sans, color = pingTone(c.ping), fontWeight = FontWeight.W700)) {
-                            append("● ${c.ping} ms") }
+                // A long name steps down and may take a second line: "Bosnia and
+                // Herzegovina" cut short is not a country.
+                val long = c.name.length > 14
+                Text(c.name, style = Type.strong.copy(fontWeight = FontWeight.W700,
+                    fontSize = if (long && narrow) 13.5.sp else if (narrow) 15.5.sp else 16.5.sp,
+                    lineHeight = if (long && narrow) 16.sp else 21.sp),
+                    maxLines = if (long) 2 else 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(1.dp))
+                FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
+                    // How the last test went, and only that. How much is there
+                    // stands in a column of its own: on this line, after a
+                    // time, it was the part cut off.
+                    val (say, tone) = when {
+                        testing -> "Testing ${reach.done}/${reach.total}" to Tone.work
+                        // Just answered in this run: its new time, over
+                        // whatever the last run said about it.
+                        fresh != null -> "● $fresh ms" to pingTone(fresh)
+                        c.blocked -> "● Blocked" to Tone.fail
+                        c.ping != null -> "● ${c.ping} ms" to pingTone(c.ping)
+                        c.tested > 0 -> "Answered" to Tone.ok
+                        else -> "Not tested" to null
                     }
-                    if (length > 0) append("  ")
-                    // "11 relays" breaks before the number, never inside it.
-                    append(rest.joinToString(" · ") { it.replace(' ', '\u00A0') })
-                }, style = Type.mono.copy(fontSize = 12.sp, color = Tone.textOff), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-                if (tenG || p2p) {
-                    Row(Modifier.padding(top = 3.dp)) {
-                        if (tenG) Badge("10G", Tone.accent)
-                        if (p2p) Badge("P2P", Tone.ok)
-                    }
+                    Text(say, style = Type.small.copy(fontSize = 12.sp, lineHeight = 16.sp, color = tone ?: Tone.textOff,
+                        fontWeight = if (tone == null) FontWeight.W400 else FontWeight.W700), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
+                    if (tenG) Badge("10G", Tone.accent)
+                    if (p2p) Badge("P2P", Tone.ok)
                 }
             }
-            // Who runs it: the providers' own marks, in a column of their own.
-            Column(Modifier.padding(start = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                for ((provider, n) in c.by.toSortedMap()) {
-                    if (n > 0) ProviderTag(provider, tested = (c.byTested[provider] ?: 0) > 0,
-                        ok = (c.byOk[provider] ?: 0) > 0)
-                }
-            }
-            Bolt(testing, size = 38.dp, onClick = onTest)
-            Star(starred, 38.dp, onStar)
+            Counts(if (c.cities.size > 1) c.cities.size else 0, c.count)
+            Providers(c)
+            val seat = if (narrow) 32.dp else 38.dp
+            Bolt(testing, seat, onTest)
+            Star(starred, seat, onStar)
             if (expandable) {
-                IconButton(if (expanded) Glyph.minus else Glyph.plus, if (expanded) "Hide exits" else "Show exits",
-                    onExpand, size = 38.dp, tint = if (expanded) Tone.ok else Tone.textMuted)
+                LedButton(if (expanded) Glyph.minus else Glyph.plus, if (expanded) Led.MINUS else Led.PLUS,
+                    if (expanded) "Hide exits" else "Show exits", onExpand,
+                    tint = if (expanded) Tone.ok else Tone.textMuted, width = seat)
             } else {
-                Spacer(Modifier.width(38.dp))
+                Spacer(Modifier.width(seat))
             }
         }
         AnimatedVisibility(expanded) {
@@ -558,6 +608,61 @@ private fun CountryCard(
     if (!picked) Box(Modifier.fillMaxWidth().padding(start = 66.dp).height(1.dp).background(Tone.line))
 }
 
+/**
+ * How much a country has, one number over the other: its cities, then its
+ * addresses, the desktop's row__counts. A country with one city is that city
+ * and says only the second ([cities] 0). Read out, the words are whole.
+ */
+@Composable
+private fun Counts(cities: Int, ips: Int) {
+    val word = if (ips == 1) "IP" else "IPs"
+    val num = Type.mono.copy(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.W600, color = Tone.textMuted)
+    val unit = Type.small.copy(fontSize = 10.sp, lineHeight = 15.sp, color = Tone.textOff)
+    Column(Modifier.padding(start = 6.dp).clearAndSetSemantics {
+        contentDescription = (if (cities > 0) "$cities cities, " else "") + "$ips $word"
+    }, horizontalAlignment = Alignment.End) {
+        for ((n, w) in listOfNotNull((cities to "cty").takeIf { cities > 0 }, ips to word)) Row {
+            Text("$n", style = num, maxLines = 1, modifier = Modifier.alignByBaseline())
+            // One width whatever the word, so the numbers end on one line down the list.
+            Box(Modifier.padding(start = 3.dp).alignByBaseline()) {
+                Text("IPs", style = unit, maxLines = 1, modifier = Modifier.alpha(0f))
+                Text(w, style = unit, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** The order the marks stand in, the desktop's. A provider this app has not been taught goes last. */
+private val MARKS = listOf("surfshark", "windscribe", "nordvpn", "firefox", "proton")
+
+/** Which marks a country shows, and how many more it has: four fit, and from five on it is three and a number. */
+internal fun marksOf(by: Map<String, Int>): Pair<List<String>, Int> {
+    val all = by.filterValues { it > 0 }.keys
+        .sortedWith(compareBy({ MARKS.indexOf(it).let { i -> if (i < 0) MARKS.size else i } }, { it }))
+    return if (all.size > 4) all.take(3) to all.size - 3 else all to 0
+}
+
+/** Who runs a country's servers: their own marks, two by two, in the height the row already has. */
+@Composable
+private fun Providers(c: Country) {
+    val (shown, more) = marksOf(c.by)
+    val columns = if (LocalMany.current) 2 else 1
+    // Clear of the counts: closer, the numbers read as belonging to the first mark.
+    Column(Modifier.padding(start = if (LocalNarrow.current) 13.dp else 18.dp, end = 2.dp).width((17 * columns + 2 * (columns - 1)).dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (line in (shown + if (more > 0) listOf("") else emptyList()).chunked(columns)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (p in line) Box(Modifier.size(17.dp), contentAlignment = Alignment.Center) {
+                    if (p.isEmpty()) Text("+$more", style = Type.small.copy(fontSize = 10.sp, lineHeight = 12.sp,
+                        fontWeight = FontWeight.W600, color = Tone.textMuted), maxLines = 1, softWrap = false,
+                        modifier = Modifier.semantics { contentDescription = "$more more providers" })
+                    else ProviderMark(p, Tally.of(c.by[p] ?: 0, c.byTested[p] ?: 0, c.byOk[p] ?: 0))
+                }
+            }
+        }
+    }
+}
+
 /** A small coloured word: 10G, P2P. */
 @Composable
 private fun Badge(text: String, color: Color) {
@@ -568,28 +673,24 @@ private fun Badge(text: String, color: Color) {
 }
 
 @Composable
-private fun Star(starred: Boolean, size: Dp, onClick: () -> Unit) =
-    IconButton(if (starred) Glyph.starFilled else Glyph.star, if (starred) "Unstar" else "Star", onClick,
-        tint = if (starred) Tone.work else Tone.textOff, size = size)
+private fun Star(starred: Boolean, width: Dp, onClick: () -> Unit) =
+    LedButton(if (starred) Glyph.starFilled else Glyph.star, Led.STAR, if (starred) "Unstar" else "Star", onClick,
+        color = Tone.star, tint = if (starred) Tone.star else Tone.textOff, width = width)
 
+/** Asks this row's servers. While it does, a light goes round the bolt's own outline. */
 @Composable
-private fun Bolt(testing: Boolean, size: Dp = 36.dp, onClick: () -> Unit) {
-    // The pulse only exists while a test runs. One per row, always running,
-    // redrew every visible row on every frame and made the list stutter.
-    if (!testing) {
-        IconButton(Glyph.bolt, "Test these exits", onClick, tint = Tone.textOff, size = size)
-        return
-    }
-    val loop = rememberInfiniteTransition(label = "bolt")
-    val a = loop.animateFloat(1f, 0.3f, infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "a")
-    Box(Modifier.graphicsLayer { alpha = a.value }) {
-        IconButton(Glyph.bolt, "Stop testing", onClick, tint = Tone.work, size = size)
-    }
-}
+private fun Bolt(testing: Boolean, width: Dp, onClick: () -> Unit) =
+    LedButton(Glyph.bolt, Led.BOLT, if (testing) "Stop testing" else "Test these exits", onClick,
+        running = testing, width = width)
 
 /** The core's word for why an exit failed, said for a person. */
-private fun failReason(why: String): String = when {
+internal fun failReason(why: String): String = when {
     why.isEmpty() -> "It did not answer."
+    // Answered the server, signed in, and then carried next to nothing up
+    // from there: the line throttles some exits' upload (core carryPass).
+    why.startsWith("throttled at your server") ->
+        "Your server reaches it, but almost nothing gets through it from there - throttled. Pick another."
+    why.startsWith("throttled") -> "It answers, but almost nothing gets through it - throttled. Pick another."
     why.contains("timeout", true) || why.contains("deadline", true) ->
         "It did not answer in time. It may be down, or blocked on this line."
     why.contains("refused", true) -> "It refused the connection."
@@ -599,30 +700,52 @@ private fun failReason(why: String): String = when {
 
 /**
  * Who runs these exits, as the provider's own mark on its own - no capsule
- * round it, as the desktop's row__tag has it. The tint says what the last
- * test found here: the provider's colour untested, green when one answered,
- * amber when none did.
+ * round it, as the desktop's row__tag has it.
  */
 @Composable
-fun ProviderTag(provider: String, tested: Boolean = false, ok: Boolean = false) {
-    val base = brandColor(provider)
-    val c = when {
-        !tested -> base
-        ok -> Tone.ok
-        else -> Tone.work
-    }
+internal fun ProviderTag(provider: String, tally: Tally = Tally.UNTESTED) {
     Box(
         Modifier.padding(end = 6.dp).size(18.dp),
         contentAlignment = Alignment.Center,
-    ) {
-        when (provider) {
-            "windscribe" -> Icon(Glyph.windscribe, "Windscribe", Modifier.size(17.dp), tint = c)
-            "surfshark" -> Icon(Glyph.surfshark, "Surfshark", Modifier.size(17.dp), tint = c)
-            "nordvpn" -> Icon(Glyph.nordvpn, "NordVPN", Modifier.size(17.dp), tint = c)
-            "firefox" -> Icon(Glyph.firefox, "Firefox VPN", Modifier.size(17.dp), tint = c)
-            else -> Text(provider.take(1).uppercase(),
-                style = Type.mono.copy(fontSize = 10.sp, color = c, fontWeight = FontWeight.Medium))
+    ) { ProviderMark(provider, tally) }
+}
+
+/** How a provider's servers did here, the desktop's data-state (providerTag in app.js). */
+internal enum class Tally {
+    UNTESTED, OK, SOME, BLOCKED;
+
+    companion object {
+        /** [ok] of the [tested] answered, out of [count]. Blocked only once every one has been asked. */
+        fun of(count: Int, tested: Int, ok: Int) = when {
+            tested <= 0 -> UNTESTED
+            ok >= tested -> OK
+            ok > 0 || tested < count -> SOME
+            else -> BLOCKED
         }
+    }
+}
+
+/**
+ * The mark in one colour, and never the brand's: down a list of ninety rows
+ * those were louder than the flags. Its shape says who; the colour is left to
+ * say how it did, and is a dim grey until it has been asked.
+ */
+@Composable
+private fun ProviderMark(provider: String, tally: Tally) {
+    val c = when (tally) {
+        Tally.UNTESTED -> Tone.textOff
+        Tally.OK -> Tone.ok
+        Tally.SOME -> Tone.work
+        Tally.BLOCKED -> Tone.fail
+    }
+    when (provider) {
+        "windscribe" -> Icon(Glyph.windscribe, "Windscribe", Modifier.size(17.dp), tint = c)
+        "surfshark" -> Icon(Glyph.surfshark, "Surfshark", Modifier.size(17.dp), tint = c)
+        "nordvpn" -> Icon(Glyph.nordvpn, "NordVPN", Modifier.size(17.dp), tint = c)
+        "firefox" -> Icon(Glyph.firefox, "Firefox VPN", Modifier.size(17.dp), tint = c)
+        "proton" -> Icon(Glyph.proton, "Proton VPN", Modifier.size(16.dp), tint = c)
+        else -> Text(provider.take(1).uppercase(),
+            style = Type.mono.copy(fontSize = 10.sp, color = c, fontWeight = FontWeight.Medium))
     }
 }
 
@@ -670,7 +793,7 @@ private fun CityBlock(city: City, m: PickerModel) {
                 if ((city.gbps ?: 0) >= 10) Badge("10G", Tone.accent)
                 if (city.p2p == true) Badge("P2P", Tone.ok)
                 Text(buildString {
-                    append("${city.count} relay${if (city.count == 1) "" else "s"}")
+                    append("${city.count} IP${if (city.count == 1) "" else "s"}")
                     if (city.load != null) append(" · ${city.load}%")
                 }, style = Type.mono.copy(fontSize = 12.sp, color = Tone.textOff), maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
@@ -683,12 +806,13 @@ private fun CityBlock(city: City, m: PickerModel) {
         } else {
             CityPing(city)
         }
-        Bolt(testing, size = 38.dp) { if (testing) m.onCancelTest() else m.onTest(city.code) }
-        Star(starred, 38.dp) { m.onStar(city.code) }
+        val seat = if (LocalNarrow.current) 32.dp else 38.dp
+        Bolt(testing, seat) { if (testing) m.onCancelTest() else m.onTest(city.code) }
+        Star(starred, seat) { m.onStar(city.code) }
         val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, tween(220), label = "chev")
         Box(Modifier.graphicsLayer { rotationZ = turn }) {
-            IconButton(Glyph.chevDown, if (open) "Hide servers" else "Show servers", { open = !open }, size = 38.dp,
-                tint = if (open) Tone.ok else Tone.textMuted)
+            LedButton(Glyph.chevDown, Led.CHEVRON, if (open) "Hide servers" else "Show servers", { open = !open },
+                width = seat, tint = if (open) Tone.ok else Tone.textMuted)
         }
     }
     AnimatedVisibility(open) { Column(Modifier.padding(start = 22.dp)) { ExitList(city.code, m) } }
@@ -733,11 +857,13 @@ private fun ExitRow(e: Exit, picked: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ProviderTag(e.provider, tested = e.ok != null, ok = e.ok == true)
+        ProviderTag(e.provider, when (e.ok) { null -> Tally.UNTESTED; true -> Tally.OK; false -> Tally.BLOCKED })
         Spacer(Modifier.width(6.dp))
         // The city is the name; the server's number and address are what
         // tell two exits in it apart.
         val number = serverNumber(e.host.ifEmpty { e.file })
+        // One of Proton's machines has several exits, told apart by port.
+        val ip = if (e.provider == "proton") "${e.ip}:${exitPort(e.file)}" else e.ip
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(e.cityName.ifEmpty { e.host.ifEmpty { e.file } }, style = Type.strong.copy(fontSize = 14.sp),
@@ -748,7 +874,7 @@ private fun ExitRow(e: Exit, picked: Boolean, onClick: () -> Unit) {
                         overflow = TextOverflow.Ellipsis)
                 }
             }
-            Text(listOfNotNull(number ?: e.host.ifEmpty { null }, e.ip.ifEmpty { null }).joinToString(" · "),
+            Text(listOfNotNull(number ?: e.host.ifEmpty { null }, ip.ifEmpty { null }).joinToString(" · "),
                 style = Type.mono.copy(color = Tone.textOff), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         when {

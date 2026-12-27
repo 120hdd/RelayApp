@@ -81,6 +81,15 @@ with tempfile.TemporaryDirectory() as d:
 print('the real list')
 real = whatsnew.load(os.path.join(os.path.dirname(HERE), 'whatsnew.json'))
 check('the repository\'s own list loads', bool(real), True)
+with open(os.path.join(os.path.dirname(HERE), 'whatsnew.json'), encoding='utf-8') as f:
+    written = json.load(f)
+# The apps cut what is longer, and nobody would notice: 0.5.0 was nearly out
+# with nine of its lines missing. The newest of each app; older ones are out.
+for platform in whatsnew.PLATFORMS:
+    e = next(e for e in written if e['platform'] == platform)
+    check(f"{platform} {e['version']} is shown whole",
+          (len(e['items']) <= whatsnew.MAX_ITEMS,
+           [i[:40] for i in e['items'] if len(i) > whatsnew.MAX_LINE]), (True, []))
 
 print()
 print(', '.join(failed) + ' failed' if failed else 'all pass')

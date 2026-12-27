@@ -23,6 +23,8 @@ on:
   # is written on - so a branch that cannot be built is a branch that cannot
   # be reviewed either.
   push:
+    # Not tags: release.yml calls this for one, and would build it twice.
+    branches: ['**']
     paths:
       - 'android/**'
       - 'mobile/**'
@@ -63,13 +65,11 @@ env:
   GO_VERSION: '1.27'
 
 jobs:
-  # The core on its own, and allowed to be yellow. Its tests reach real exits
-  # on the real line on purpose - a stubbed certificate would prove the
-  # harness works and nothing about the exits - so on a runner they skip, and
-  # a skip is not a reason to withhold an APK.
+  # The core on its own. Its tests that reach real exits skip on a runner,
+  # which counts as passing; one that fails is a fault, and since release.yml
+  # waits for this whole workflow, it stops the release.
   core:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -137,7 +137,7 @@ jobs:
       #
       # If the secret is not set the step does nothing and the build falls
       # back to the debug key, which installs fine and cannot be upgraded
-      # over.
+      # over. A release is not made that way: nobody could update to it.
       - name: unpack the signing key
         if: inputs.release
         env:
@@ -145,6 +145,9 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.RELAY_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
+            case "$GITHUB_REF" in refs/tags/*)
+              echo "::error::no signing key, so this cannot be released"; exit 1 ;;
+            esac
             echo "::warning::no signing key configured - this build is signed with the debug key"
             exit 0
           fi
@@ -157,7 +160,7 @@ jobs:
         working-directory: android
         run: |
           if [ "${{ inputs.release }}" = "true" ]; then
-            ./gradlew --no-daemon :app:assembleRelease
+            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
           else
             ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
           fi

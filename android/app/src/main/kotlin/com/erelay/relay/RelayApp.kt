@@ -15,7 +15,18 @@ class RelayApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Device.read(this)
+        Journal.open(this)
         AppFiles.announce(this)
         core = RelayCore(this)
+        Providers.lendAccounts(this, core::providerOn)
+        RelayWidget.follow(this, core)
+        if (Device.tv) BootReceiver.Waking.follow(this)
+        QuickActivity.offer(this)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        RelayWidget.refit(this, core)
     }
 }

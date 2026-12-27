@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +51,23 @@ var ErrReachBusy = errors.New("busy")
 const (
 	CheckTLS   = "tls"
 	CheckLogin = "login"
+	// CheckPing is what a stopped run leaves on an exit it only pinged. Never
+	// asked for: see settleStopped.
+	CheckPing = "ping"
+)
+
+// The upload a real ping through the server asks of each exit that took the
+// account, how long it is given, and the least that counts as carrying
+// (engine.py CARRY, CARRY_WAIT, CARRY_MIN).
+//
+// From a server in Iran the line throttles upload per foreign exit IP: an
+// exit can answer the handshake and the sign-in from there, green in the
+// list, and then carry 0 KB/s up. Nothing short of an upload shows it, so the
+// bolt asks for one and an exit that crawls is written down as throttled.
+const (
+	CarrySize = 128 << 10
+	CarryWait = 6 * time.Second
+	CarryMin  = 32 << 10
 )
 
 // How long a finding that an exit is alive is believed, by a run that would
@@ -70,12 +89,35 @@ const (
 )
 
 // What a run asks of the network, as variables so a test can answer for it.
+// Each goes through the user's server when that is the vantage (vantage.go):
+// then the time, the handshake and the sign-in are the server's.
 var (
-	askOne   = AskExit
-	tlsCheck = TLSCheck
-	ping1    = func(addr string, timeout time.Duration) error {
+	askOne = func(s Server, l Login, timeout time.Duration) (time.Duration, error) {
+		return askExitThrough(s, l, timeout, reachVia())
+	}
+	tlsCheck = func(s Server, timeout time.Duration) (time.Duration, error) {
+		return tlsCheckThrough(s, timeout, reachVia())
+	}
+	// carryOne is how fast an exit carries an upload, through the server
+	// (only asked with one as the vantage): the desktop's carry_exit.
+	carryOne = func(s Server, l Login, timeout time.Duration) (float64, error) {
+		e := NewExit(s.Addr, s.Name, l.User, l.Password)
+		e.Port = s.ProxyPort()
+		e.Via = reachVia()
+		return UploadRate(e, CarrySize, timeout)
+	}
+	ping1 = func(s Server, timeout time.Duration) error {
+		// Proton's machines are asked where their proxy is, by name: they
+		// hang up on a handshake without one.
+		at, name := net.JoinHostPort(s.Addr, "443"), ""
+		if s.Provider == "proton" {
+			at, name = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort())), s.Name
+		}
+		if via := reachVia(); via != nil {
+			return helloThrough(via, at, name, timeout)
+		}
 		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(
-			context.Background(), "tcp", net.JoinHostPort(addr, "443"))
+			context.Background(), "tcp", at)
 		if err == nil {
 			conn.Close()
 		}
@@ -87,11 +129,25 @@ var (
 // the certificate it was pinned as. Nothing is signed in to - no CONNECT, no
 // credentials - so it cannot count against an account.
 func TLSCheck(s Server, timeout time.Duration) (time.Duration, error) {
+	return tlsCheckThrough(s, timeout, nil)
+}
+
+// TLSCheckThrough is TLSCheck with the exit dialled through via (nil:
+// straight), so the handshake is the far end's.
+func TLSCheckThrough(s Server, timeout time.Duration, via Way) (time.Duration, error) {
+	return tlsCheckThrough(s, timeout, via)
+}
+
+func tlsCheckThrough(s Server, timeout time.Duration, via Way) (time.Duration, error) {
 	e := NewExit(s.Addr, s.Name, "", "")
-	e.Port = ProxyPortFor(s.Provider)
+	e.Port = s.ProxyPort()
+	e.Via = via
 	started := time.Now()
 	conn, err := e.Dial(timeout)
 	if err != nil {
+		if via != nil {
+			return 0, atServer(err)
+		}
 		return 0, err
 	}
 	conn.Close()
@@ -219,12 +275,24 @@ func TestReach(
 	// first pass left it. Once only - an address that will not answer twice is
 	// being kept from us, and a third ask is a slower run rather than a truer
 	// one.
+	pinged := append(append([]Server{}, answered...), missed...)
+	// Missed once, and a stop came before the second look was through.
+	doubt := map[string]bool{}
+	for _, s := range missed {
+		doubt[s.File] = true
+	}
 	if len(missed) > 0 && !stopped() {
 		say(reachEvent{Phase: "pinging", Done: total, Total: total,
 			Again: len(missed)}.json())
 		back := secondLook(missed, reach, timeout, say, stopped, write, total)
 		answered = append(answered, back...)
 		SaveReach(copyReach(&mu, reach))
+		for _, s := range back {
+			delete(doubt, s.File)
+		}
+	}
+	if !stopped() {
+		doubt = nil // asked twice: what they said stands
 	}
 
 	// -- and then the handshake, or the sign-in -------------------------------
@@ -287,11 +355,35 @@ func TestReach(
 
 			n := atomic.AddInt64(&done, 1)
 			say(reachEvent{Phase: "testing", Done: int(n), Total: len(answered),
-				Login: login, File: s.File, Result: &rec}.json())
+				Login: login, File: s.File, Country: s.Country, Result: &rec}.json())
 		}(s)
 	}
 	wg.Wait()
 	SaveReach(copyReach(&mu, reach))
+
+	// -- and, from the server, whether each one carries anything up ----------
+
+	if login && reachVia() != nil && !stopped() {
+		carryPass(pool, logins, reach, &mu, width, say, stopped, write)
+		SaveReach(copyReach(&mu, reach))
+	}
+
+	tested = int(done)
+	cancelled = stopped()
+	if cancelled {
+		mu.Lock()
+		settleStopped(pinged, doubt, before, reach)
+		mu.Unlock()
+		SaveReach(copyReach(&mu, reach))
+		// The count is of what answered this run.
+		tested = len(pinged)
+		pool = pool[:0:0]
+		for _, s := range pinged {
+			if !doubt[s.File] {
+				pool = append(pool, s)
+			}
+		}
+	}
 
 	// Counted rather than left in the per-exit rows. "0 of 37 answered" is
 	// true of a line filtering every address and of an account every address
@@ -309,7 +401,136 @@ func TestReach(
 	}
 	mu.Unlock()
 
-	return int(done), total, ok, refused, stopped(), nil
+	return tested, total, ok, refused, cancelled, nil
+}
+
+// settleStopped is what a run stopped part way leaves behind: every time it
+// got. engine.py's _settle_stopped.
+//
+// The pings come first and the handshakes after, so a run stopped at half has
+// hundreds of times and hardly a verdict - and an exit with a time and no
+// verdict is drawn as untested, and its country as blocked. Somebody who stops
+// has seen the server they want, so what answered a ping counts as answering,
+// marked CheckPing for what it is.
+//
+// An older verdict is better than none: an exit that shook hands before keeps
+// that, with the new time, and one that lately answered a ping and then failed
+// stays failed. And an exit that missed one ping without the second look is
+// not called dead for it; it goes back to what was known before.
+func settleStopped(pinged []Server, doubt map[string]bool, before, reach map[string]ReachRec) {
+	now := time.Now().Unix()
+	for _, s := range pinged {
+		was, known := before[s.File]
+		rec := reach[s.File]
+		if doubt[s.File] {
+			if known {
+				reach[s.File] = was
+			} else {
+				delete(reach, s.File)
+			}
+			continue
+		}
+		if rec.OK != nil {
+			continue
+		}
+		stands := was.Answered() && was.Check != CheckPing
+		failed := was.OK != nil && !*was.OK && was.Ms != nil &&
+			!strings.Contains(was.Why, REFUSED) &&
+			now-was.At < int64(AliveFor/time.Second)
+		if stands || failed {
+			was.Ms, was.IP = rec.Ms, rec.IP
+			reach[s.File] = was
+			continue
+		}
+		yes := true
+		rec.OK = &yes
+		if rec.Check == "" {
+			rec.Check = CheckPing
+		}
+		reach[s.File] = rec
+	}
+}
+
+// carryPass asks each exit that took the account, through the server, to
+// carry an upload (carryOne). One that answers and carries less than CarryMin
+// is written down as failed, throttled, with what it did carry, so its row
+// says why in words. engine.py's _carry_pass.
+func carryPass(
+	pool []Server, logins Logins, reach map[string]ReachRec, mu *sync.Mutex,
+	width int, say func(string), stopped func() bool, write func(string, ReachRec),
+) {
+	var ready []Server
+	mu.Lock()
+	for _, s := range pool {
+		if reach[s.File].Answered() {
+			ready = append(ready, s)
+		}
+	}
+	mu.Unlock()
+	if len(ready) == 0 {
+		return
+	}
+	say(reachEvent{Phase: "carrying", Total: len(ready), Login: true}.json())
+
+	gate := newProviderGate(LoginPerProvider)
+	wide := make(chan struct{}, width)
+	var done int64
+	var wg sync.WaitGroup
+	for _, s := range ready {
+		if stopped() {
+			break
+		}
+		l, have := logins.For(s)
+		if !have {
+			continue
+		}
+		wg.Add(1)
+		go func(s Server, l Login) {
+			defer wg.Done()
+			wide <- struct{}{}
+			defer func() { <-wide }()
+			leave := gate.enter(s)
+			defer leave()
+			if stopped() {
+				return
+			}
+			rate, err := carryOne(s, l, CarryWait)
+			if stopped() {
+				return
+			}
+			mu.Lock()
+			rec := reach[s.File]
+			mu.Unlock()
+			// A throttled exit does not fail, it crawls: past the wait it is
+			// 0 KB/s, not an error about the exit.
+			var ne net.Error
+			if err != nil && (errors.Is(err, context.DeadlineExceeded) ||
+				errors.As(err, &ne) && ne.Timeout()) {
+				rate, err = 0, nil
+			}
+			no := false
+			if err != nil {
+				rec.OK = &no
+				rec.Why = why(atServer(err))
+			} else {
+				up := int(rate) >> 10
+				rec.Up = &up
+				if rate < CarryMin {
+					rec.OK = &no
+					rec.Throttled = true
+					rec.Why = fmt.Sprintf("throttled at your server: answers, carried %d KB/s up", up)
+				} else {
+					rec.Throttled = false
+				}
+			}
+			rec.At = time.Now().Unix()
+			write(s.File, rec)
+			n := atomic.AddInt64(&done, 1)
+			say(reachEvent{Phase: "carrying", Done: int(n), Total: len(ready), Login: true,
+				File: s.File, Country: s.Country, Result: &rec}.json())
+		}(s, l)
+	}
+	wg.Wait()
 }
 
 // aliveFirst is the exits worth signing in to: those that answer a handshake.
@@ -326,7 +547,8 @@ func aliveFirst(
 	var alive, need []Server
 	for _, s := range answered {
 		r := before[s.File]
-		if r.Answered() && now-r.At < int64(AliveFor/time.Second) {
+		// A ping kept by a stopped run is not a handshake.
+		if r.Answered() && r.Check != CheckPing && now-r.At < int64(AliveFor/time.Second) {
 			alive = append(alive, s)
 		} else {
 			need = append(need, s)
@@ -378,7 +600,7 @@ func aliveFirst(
 			write(s.File, rec)
 			n := atomic.AddInt64(&done, 1)
 			say(reachEvent{Phase: "checking", Done: int(n), Total: len(need),
-				File: s.File, Result: &rec}.json())
+				File: s.File, Country: s.Country, Result: &rec}.json())
 		}(s)
 	}
 	wg.Wait()
@@ -411,7 +633,7 @@ func secondLook(
 				return
 			}
 			began := time.Now()
-			err := ping1(s.Addr, wait)
+			err := ping1(s, wait)
 			remaining := int(atomic.AddInt64(&left, -1))
 			if err != nil {
 				say(reachEvent{Phase: "pinging", Done: total, Total: total,
@@ -425,7 +647,7 @@ func secondLook(
 			back = append(back, s)
 			mu.Unlock()
 			say(reachEvent{Phase: "pinging", Done: total, Total: total,
-				Again: remaining, File: s.File, Result: &rec}.json())
+				Again: remaining, File: s.File, Country: s.Country, Result: &rec}.json())
 		}(s)
 	}
 	wg.Wait()
@@ -465,7 +687,7 @@ func ping(
 			}
 
 			began := time.Now()
-			err := ping1(s.Addr, timeout)
+			err := ping1(s, timeout)
 			var rec ReachRec
 			if err == nil {
 				took := int(time.Since(began).Milliseconds())
@@ -480,11 +702,9 @@ func ping(
 				// complete.
 				no := false
 				rec = ReachRec{OK: &no, Why: why(err), At: time.Now().Unix()}
-				if !stopped() {
-					mu.Lock()
-					missed = append(missed, s)
-					mu.Unlock()
-				}
+				mu.Lock()
+				missed = append(missed, s)
+				mu.Unlock()
 			}
 			write(s.File, rec)
 
@@ -494,7 +714,7 @@ func ping(
 				at = from
 			}
 			say(reachEvent{Phase: "pinging", Done: at, Total: total,
-				File: s.File, Result: &rec}.json())
+				File: s.File, Country: s.Country, Result: &rec}.json())
 		}(s)
 	}
 	wg.Wait()

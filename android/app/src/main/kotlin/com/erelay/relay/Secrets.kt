@@ -2,7 +2,6 @@ package com.erelay.relay
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 
@@ -82,7 +81,8 @@ object Secrets {
 
     /** Everything belonging to one account, when it is removed. */
     fun dropAll(ctx: Context, id: String) {
-        for (kind in listOf("pw", "session", "proxyUser", "proxyPass", "fxAccess", "fxAccessExp", "fxPassExp")) {
+        for (kind in listOf("pw", "session", "proxyUser", "proxyPass", "fxAccess", "fxAccessExp", "fxPassExp",
+            "pvPassExp")) {
             drop(ctx, "$kind:$id")
         }
     }

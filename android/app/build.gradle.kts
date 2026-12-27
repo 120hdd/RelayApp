@@ -34,12 +34,13 @@ android {
         // The same id as the Flutter build, so this installs over it and
         // keeps its accounts, configs and VPN consent.
         applicationId = "com.erelay.relay"
+        manifestPlaceholders["appName"] = "Relay"
         // 24: VpnService.Builder.setMetered wants it.
         minSdk = 24
         targetSdk = 36
         // Above the Flutter build's 1, or Android refuses the upgrade.
-        versionCode = 14
-        versionName = "0.4.0"
+        versionCode = 19
+        versionName = "0.5.0"
     }
 
     // Android identifies an app by the key that signed it, so a release has
@@ -64,6 +65,9 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            // An app of its own beside the real one, with none of its accounts:
+            // two icons that both said Relay could not be told apart.
+            manifestPlaceholders["appName"] = "Relay test"
         }
         release {
             // R8 matters to how this feels, not only to its size: Compose in a
@@ -81,6 +85,7 @@ android {
         create("fast") {
             initWith(getByName("release"))
             applicationIdSuffix = ".debug"
+            manifestPlaceholders["appName"] = "Relay test"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }
@@ -136,6 +141,8 @@ dependencies {
     // debuggable build cannot read them out of shared_prefs.
     implementation(libs.security.crypto)
     implementation(libs.webkit)
+    // The QR codes a television shows. Drawing only: a phone reads them with its camera app.
+    implementation(libs.zxing)
 
     testImplementation(libs.junit)
     // Android's org.json is a stub on the JVM; the tests need the real one.

@@ -7,7 +7,7 @@
 # Or straight from the latest release, as Settings -> Upstream relay server
 # in the apps shows it:
 #
-#   curl -fsSL https://github.com/ERelay/ovpn-pin/releases/latest/download/install-server.sh | sudo bash -s -- <ip>
+#   curl -fsSL https://github.com/120hdd/RelayApp/releases/latest/download/install-server.sh | sudo bash -s -- <ip>
 #
 # One run sets up everything; the apps write this line themselves, with the
 # passwords they already hold, so nothing has to be copied back into them.

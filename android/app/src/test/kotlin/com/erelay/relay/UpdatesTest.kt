@@ -12,12 +12,13 @@ class UpdatesTest {
 
     private fun rel(tag: String, draft: Boolean = false, pre: Boolean = false) = JSONObject()
         .put("tag_name", tag).put("draft", draft).put("prerelease", pre)
-        .put("html_url", "https://github.com/ERelay/ovpn-pin/releases/tag/$tag")
+        .put("html_url", "https://github.com/120hdd/RelayApp/releases/tag/$tag")
 
     @Test
     fun numbers() {
         assertEquals(listOf(1, 2, 0, 0), Updates.parse("android-v1.2"))
         assertEquals(listOf(0, 2, 0, 0), Updates.parse("0.2.0"))
+        assertEquals(listOf(1, 2, 0, 0), Updates.parse("v1.2"))
         assertNull(Updates.parse("dev"))
         assertNull(Updates.parse("desktop-v1.0"))
     }
@@ -35,6 +36,25 @@ class UpdatesTest {
         assertEquals("0.2.1", a.latest)
         assertTrue(a.newer)
         assertTrue(a.url.endsWith("android-v0.2.1"))
+    }
+
+    @Test
+    fun oneReleaseForEveryApp() {
+        val shared = { tag: String, names: List<String> ->
+            rel(tag).put("assets", JSONArray().also { all ->
+                names.forEach { all.put(JSONObject().put("name", it)
+                    .put("browser_download_url", "https://github.com/120hdd/RelayApp/releases/download/$tag/$it")) }
+            })
+        }
+        val list = JSONArray()
+            .put(shared("v0.5.1", listOf("Relay-windows-x64-v0.5.1.zip")))
+            .put(shared("v0.5.0", listOf("Relay-windows-x64-v0.5.0.zip", "relay-android-v0.5.0.apk")))
+            .put(rel("android-v0.4.4"))
+        val a = Updates.compare("0.4.4", list)
+        assertTrue(a.newer)
+        assertEquals("0.5.0", a.latest)
+        assertEquals("https://github.com/120hdd/RelayApp/releases/download/v0.5.0/relay-android-v0.5.0.apk", a.apk)
+        assertFalse(Updates.compare("0.5.0", list).newer)
     }
 
     @Test

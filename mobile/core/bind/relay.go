@@ -46,6 +46,13 @@ type Result struct {
 	// providers is the ordinary case.
 	File     string
 	Provider string
+
+	// Server + exit only: a hand-picked exit that carried nothing up from
+	// the user's server was replaced. From is the one picked, "name (ip)",
+	// and Near where this one was found - "in the same city" or "in the
+	// same country". Both empty when the pick was kept.
+	From string
+	Near string
 }
 
 // Client holds the candidates and the credentials for one run.
@@ -490,8 +497,9 @@ func SetProtector(p Protector) {
 // Called after Race has chosen, with the winner's address and name - rather
 // than taking a Result, because a Result that came back from a previous run
 // and an exit that is still up are two different things and only the caller
-// knows which it has.
-func (c *Client) StartTunnel(fd int, mtu int, addr, name, provider string) error {
+// knows which it has. file is the winning config's name, which is where a
+// Proton exit's port is written.
+func (c *Client) StartTunnel(fd int, mtu int, addr, name, provider, file string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.tunnel != nil {
@@ -502,7 +510,7 @@ func (c *Client) StartTunnel(fd int, mtu int, addr, name, provider string) error
 	// successfully and then carries nothing.
 	login := c.login(provider)
 	exit := core.NewExit(addr, name, login.User, login.Password)
-	exit.Port = core.ProxyPortFor(provider)
+	exit.Port = core.ExitPort(provider, file)
 	t, err := core.StartTunnel(fd, mtu, exit)
 	if err != nil {
 		return err
@@ -645,7 +653,7 @@ func (c *Client) Avoid(addr string) {
 //
 // Same arguments as StartTunnel, for the same reason: the caller has the
 // winner of a race, and that winner's own provider is the credential to use.
-func (c *Client) SwitchExit(addr, name, provider string) error {
+func (c *Client) SwitchExit(addr, name, provider, file string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.tunnel == nil {
@@ -653,7 +661,7 @@ func (c *Client) SwitchExit(addr, name, provider string) error {
 	}
 	login := c.login(provider)
 	exit := core.NewExit(addr, name, login.User, login.Password)
-	exit.Port = core.ProxyPortFor(provider)
+	exit.Port = core.ExitPort(provider, file)
 	if err := c.tunnel.SetWay(exit); err != nil {
 		return err
 	}
@@ -714,9 +722,10 @@ func SeenAsJSON(addr, name, user, password string, timeoutMs int) string {
 }
 
 // SeenAsForJSON is SeenAsJSON for a named provider, dialling the proxy on the
-// port that provider answers on - NordVPN's 89, not the default 443.
-func SeenAsForJSON(provider, addr, name, user, password string, timeoutMs int) string {
-	return core.SeenAsForJSON(provider, addr, name, user, password,
+// port that exit answers on - NordVPN's 89, a Proton exit's own - rather than
+// the default 443. file is its config's name.
+func SeenAsForJSON(provider, file, addr, name, user, password string, timeoutMs int) string {
+	return core.SeenAsForJSON(provider, file, addr, name, user, password,
 		time.Duration(timeoutMs)*time.Millisecond)
 }
 

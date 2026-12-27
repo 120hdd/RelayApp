@@ -22,7 +22,9 @@ forwarding path and the failure is silent everywhere a browser can see.
 """
 
 import importlib.util
+import json
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -165,7 +167,7 @@ def start_upstream(refuse_connect=False, dawdle=0, stingy=None):
     return s.getsockname()[1]
 
 
-def start_proxy(up_port, exit_timeout=5):
+def start_proxy(up_port, exit_timeout=5, connect_only=False):
     """The real serve_one, with the TLS-to-the-exit part stubbed out. Only
     Exit.connect is replaced: everything the test exercises is the shipped
     code.
@@ -183,6 +185,7 @@ def start_proxy(up_port, exit_timeout=5):
                                             timeout=exit_timeout)
 
     exit_ = FakeExit()
+    exit_.connect_only = connect_only
     s = socket.socket()
     s.bind(('127.0.0.1', 0))
     s.listen(8)
@@ -295,6 +298,66 @@ def test_connect():
     c.close()
 
 
+def test_connect_asks_the_exit_plainly():
+    print('\nCONNECT reaches the exit in its plain form, whatever the client sent')
+    del asked[:]
+    port = start_proxy(start_upstream())
+    for raw, want in (
+            # Windows' own HTTP stacks (Office, system-proxy apps).
+            (b'CONNECT substrate.office.com:443 HTTP/1.1\r\n'
+             b'Host: substrate.office.com:443\r\nContent-Length: 0\r\n'
+             b'Proxy-Connection: Keep-Alive\r\nPragma: no-cache\r\n\r\n',
+             'CONNECT substrate.office.com:443 HTTP/1.1'),
+            # Telegram over an HTTP proxy.
+            (b'CONNECT 149.154.167.41:443 HTTP/1.0\r\n'
+             b'Host: 149.154.167.41\r\n\r\n',
+             'CONNECT 149.154.167.41:443 HTTP/1.1'),
+            (b'CONNECT [2001:db8::1]:443 HTTP/1.1\r\n\r\n',
+             'CONNECT [2001:db8::1]:443 HTTP/1.1')):
+        c = socket.create_connection(('127.0.0.1', port), timeout=5)
+        c.settimeout(5)
+        c.sendall(raw)
+        time.sleep(0.3)
+        check(f'{want.split(" ")[1]}: the client gets its 200',
+              first_line(c.recv(4096)), 'HTTP/1.1 200 Connection established')
+        check('and the exit was asked in HTTP/1.1, with our credentials',
+              asked[-1], (want, True))
+        c.close()
+
+    # What went on the wire, header by header: only the plain form.
+    upstream_heads = []
+
+    def recording_upstream():
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        s.listen(4)
+
+        def one():
+            conn, _ = s.accept()
+            buf = b''
+            while b'\r\n\r\n' not in buf:
+                buf += conn.recv(4096)
+            upstream_heads.append(buf.split(b'\r\n\r\n')[0])
+            conn.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+            time.sleep(0.5)
+            conn.close()
+        threading.Thread(target=one, daemon=True).start()
+        return s.getsockname()[1]
+    port = start_proxy(recording_upstream())
+    c = socket.create_connection(('127.0.0.1', port), timeout=5)
+    c.settimeout(5)
+    c.sendall(b'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n'
+              b'Content-Length: 0\r\nUser-Agent: x\r\n\r\n')
+    time.sleep(0.4)
+    c.close()
+    names = sorted(l.split(b':', 1)[0].lower()
+                   for l in upstream_heads[0].split(b'\r\n')[1:])
+    check('nothing of the client\'s headers is passed on',
+          names, [b'host', b'proxy-authorization'])
+    check('and Host carries the port',
+          b'Host: example.com:443' in upstream_heads[0], True)
+
+
 def test_connect_refused():
     print('\nCONNECT the exit refuses')
     port = start_proxy(start_upstream(refuse_connect=True))
@@ -328,6 +391,112 @@ def test_connect_407():
     time.sleep(0.4)
     check('a 407 that stays is a 502 to the browser, never a password prompt',
           first_line(c.recv(4096)), 'HTTP/1.1 502 Bad Gateway')
+    c.close()
+
+
+def start_tunnel_only_exit(seen):
+    """Firefox VPN's proxies behind Fastly: CONNECT and nothing else, and a
+    plain request answered 405 - what they did on 2026-12-16. Inside a
+    tunnel it plays the site, and records what the site was sent."""
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    s.listen(8)
+
+    def one(conn):
+        conn.settimeout(5)
+        buf = b''
+        try:
+            while b'\r\n\r\n' not in buf:
+                more = conn.recv(4096)
+                if not more:
+                    return
+                buf += more
+            head, _, buf = buf.partition(b'\r\n\r\n')
+            line = head.split(b'\r\n', 1)[0].decode('latin-1')
+            seen.append(('exit', line))
+            if not line.startswith('CONNECT'):
+                conn.sendall(b'HTTP/1.1 405 Method Not Allowed\r\n'
+                             b'Content-Length: 19\r\n\r\nmethod not allowed')
+                return
+            conn.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+            while b'\r\n\r\n' not in buf:
+                more = conn.recv(4096)
+                if not more:
+                    return
+                buf += more
+            head, _, body = buf.partition(b'\r\n\r\n')
+            size = next((int(l.split(b':', 1)[1]) for l in head.split(b'\r\n')
+                         if l.lower().startswith(b'content-length:')), 0)
+            while len(body) < size:
+                more = conn.recv(4096)
+                if not more:
+                    break
+                body += more
+            seen.append(('site', head, body))
+            conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n'
+                         b'Connection: close\r\n\r\npage')
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def loop():
+        while True:
+            conn, _ = s.accept()
+            threading.Thread(target=one, args=(conn,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return s.getsockname()[1]
+
+
+def test_plain_http_through_a_tunnel_only_exit():
+    print('\nplain HTTP through an exit that only takes CONNECT (Firefox VPN)')
+    seen = []
+    port = start_proxy(start_tunnel_only_exit(seen), connect_only=True)
+
+    def ask(raw):
+        c = socket.create_connection(('127.0.0.1', port), timeout=5)
+        c.settimeout(5)
+        c.sendall(raw)
+        got = b''
+        try:
+            while True:
+                more = c.recv(4096)
+                if not more:
+                    break
+                got += more
+        except OSError:
+            pass
+        c.close()
+        return got
+
+    got = ask(b'GET http://example.com/a?b=1 HTTP/1.1\r\nHost: example.com\r\n'
+              b'Proxy-Connection: keep-alive\r\n\r\n')
+    check('the page comes back, not 405', first_line(got), 'HTTP/1.1 200 OK')
+    check('and its body', got.endswith(b'page'), True)
+    check('the exit was asked for a tunnel to port 80',
+          seen[0], ('exit', 'CONNECT example.com:80 HTTP/1.1'))
+    site = seen[1]
+    check('the site got the path, not the whole URL',
+          site[1].split(b'\r\n', 1)[0], b'GET /a?b=1 HTTP/1.1')
+    check('and no Proxy- header',
+          any(l.lower().startswith(b'proxy-') for l in site[1].split(b'\r\n')),
+          False)
+
+    seen.clear()
+    got = ask(b'POST http://example.com:8080/form HTTP/1.1\r\n'
+              b'Host: example.com:8080\r\nContent-Length: 5\r\n\r\nhello')
+    check('a POST goes the same way, to its own port',
+          seen[0], ('exit', 'CONNECT example.com:8080 HTTP/1.1'))
+    check('with its body', seen[1][2], b'hello')
+
+    seen.clear()
+    plain = start_proxy(start_tunnel_only_exit(seen))
+    c = socket.create_connection(('127.0.0.1', plain), timeout=5)
+    c.settimeout(5)
+    c.sendall(b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n')
+    time.sleep(0.4)
+    check('every other exit is still handed the request as it is',
+          seen[0][1], 'GET http://example.com/ HTTP/1.1')
     c.close()
 
 
@@ -469,6 +638,58 @@ def test_meter():
           got and got['pid'] == os.getpid(), True)
     px.clear_traffic(port)
     check('and goes when the proxy does', px.read_traffic(port), None)
+
+
+def test_exit_health():
+    print("\nthe exit's silence, told apart from an exit that says no")
+    # 2026-12-15: nine minutes of every connection timing out at the exit,
+    # with the window saying Connected. The worker is the only thing that
+    # sees it, so the window is told - but only silence counts: a refusal is
+    # the exit answering, and most refusals that night were one Iranian
+    # server turning foreign addresses away from a perfectly good exit.
+    px.EXIT_HEALTH = px.ExitHealth()
+    dead = socket.socket()
+    dead.bind(('127.0.0.1', 0))
+    dead_port = dead.getsockname()[1]
+    dead.close()
+    port = start_proxy(dead_port)
+    for ask in (b'CONNECT a.example:443 HTTP/1.1\r\nHost: a.example:443\r\n\r\n',
+                b'CONNECT b.example:443 HTTP/1.1\r\nHost: b.example:443\r\n\r\n',
+                b'CONNECT b.example:443 HTTP/1.1\r\nHost: b.example:443\r\n\r\n',
+                b'GET http://c.example/ HTTP/1.1\r\nHost: c.example\r\n\r\n'):
+        c = socket.create_connection(('127.0.0.1', port), timeout=5)
+        c.settimeout(5)
+        c.sendall(ask)
+        c.recv(200)
+        c.close()
+    got = px.EXIT_HEALTH.reading()
+    check('every unanswered try is counted', got['misses'], 4)
+    check('and the same place twice is one place', got['targets'], 3)
+
+    # The same counter, an exit that is there and refuses: an answer.
+    port = start_proxy(start_upstream(refuse_connect=True))
+    c = socket.create_connection(('127.0.0.1', port), timeout=5)
+    c.settimeout(5)
+    c.sendall(b'CONNECT x:443 HTTP/1.1\r\nHost: x:443\r\n\r\n')
+    c.recv(200)
+    c.close()
+    got = px.EXIT_HEALTH.reading()
+    check('a refusal is an answer, and clears the silence',
+          (got['misses'], got['targets']), (0, 0))
+    check('and the quiet starts again from it', got['quiet'] < 2, True)
+
+    # And it reaches the window: in the file it already reads every second.
+    px.EXIT_HEALTH.miss('d.example:443')
+    stop = threading.Event()
+    threading.Thread(target=px.meter_writer, args=(port, stop),
+                     daemon=True).start()
+    time.sleep(1.3)
+    got = px.read_traffic(port)
+    stop.set()
+    check('the meter file carries it',
+          got and got.get('exit', {}).get('misses'), 1)
+    px.clear_traffic(port)
+    px.EXIT_HEALTH = px.ExitHealth()
 
 
 def test_ledger():
@@ -614,29 +835,93 @@ def test_via():
         shut.close()
 
 
-def test_share_password():
-    """Share on Wi-Fi: a device on the network gives the password, and is
-    never taken to this machine itself."""
-    import base64
-    check('the rule: 8 or more', px.lan_password_valid('1234567'), False)
-    check('the rule: printable ASCII', px.lan_password_valid('café-café'), False)
-    check('the rule: a good one', px.lan_password_valid('correct horse 42'), True)
-    was = px.LAN_PASSWORD
+def test_share_guests():
+    """Sharing: a device waits until the person has let it in, and is never
+    taken to this machine itself."""
+    import tempfile
+    was = px.STATE_PATH, px.device_id
+    folder = tempfile.mkdtemp(prefix='relay-guests-')
+    px.STATE_PATH = os.path.join(folder, 'state')
+    px.device_id = lambda ip: f'mac:x|{ip}'
+    says = os.path.join(folder, 'guests.json')
+
+    def decide(**kw):
+        with open(says + '.new', 'w', encoding='utf-8') as f:
+            json.dump(kw, f)
+        os.replace(says + '.new', says)
+
+    def calls(ip, kind='', n=1):
+        """`n` connections from that address: (threads, answers, sockets)."""
+        got, socks, threads = [], [], []
+        for _ in range(n):
+            a, b = socket.socketpair()
+            socks.append((a, b))
+            t = threading.Thread(target=lambda a=a: got.append(g.admit(a, ip, kind)), daemon=True)
+            t.start()
+            threads.append(t)
+        return threads, got, socks
+
+    def settle(threads):
+        for t in threads:
+            t.join(3)
+        return not any(t.is_alive() for t in threads)
     try:
-        px.LAN_PASSWORD = None
-        check('no password set lets nobody in', px.lan_password_ok('anything'), False)
-        px.LAN_PASSWORD = 'correct horse 42'
-        check('the right password', px.lan_password_ok('correct horse 42'), True)
-        check('the wrong password', px.lan_password_ok('correct horse 43'), False)
-        check('no password given', px.lan_password_ok(None), False)
+        g = px.Guests(says, 1)
+        ts, got, _ = calls('192.168.1.7', 'Android')
+        time.sleep(0.4)
+        check('nobody is in by default: the connection waits', got, [])
+        check('...and the window is told who', [(r['id'], r['ip'], r['kind']) for r in px.read_asking(1)],
+              [('mac:x|192.168.1.7', '192.168.1.7', 'Android')])
+        decide(**{'in': ['mac:x|192.168.1.7']})
+        check('let in: the same connection goes on', (settle(ts), got), (True, [True]))
+        check('...and nobody is asked about it any more', px.read_asking(1), [])
+        check('...it counts as a device', px.read_clients(1), ['192.168.1.7'])
+        ts, got, socks = calls('192.168.1.7')
+        check('the next one is not held', (settle(ts), got), (True, [True]))
+
+        decide(**{'out': ['mac:x|192.168.1.7']})
+        time.sleep(0.25)
+        g.tick()
+        socks[0][1].settimeout(2)
+        check('taken back: what it had open is cut', socks[0][1].recv(1), b'')
+        ts, got, _ = calls('192.168.1.7')
+        check('...and it is refused without asking', (settle(ts), got, px.read_asking(1)), (True, [False], []))
+
+        ts, got, _ = calls('192.168.1.8', n=g.HELD_EACH + 3)
+        time.sleep(0.6)
+        check('a browser opening many: the newest are held', (len(g.held), got), (g.HELD_EACH, [False] * 3))
+        decide(**{'in': ['mac:x|192.168.1.8']})
+        check('...and all of those let in together', (settle(ts), got.count(True)), (True, g.HELD_EACH))
+
+        many = [calls(f'192.168.1.{n}') for n in range(20, 20 + g.ASKING_MAX + 2)]
+        time.sleep(0.5)
+        check('a crowd: asked about up to a number', len(px.read_asking(1)), g.ASKING_MAX)
+        g.WAIT = 0
+        with open(says, 'w', encoding='utf-8') as f:
+            f.write('not json')
+        time.sleep(0.3)
+        ts, got, _ = calls('192.168.1.8')
+        check('a file that cannot be read lets nobody in', (settle(ts), got), (True, [False]))
+        for a in g.asking.values():
+            a['seen'] -= g.LINGER + 1
+        with g.lock:
+            g.held.clear()
+        g.tick()
+        check('one that stopped trying is no longer asked about', px.read_asking(1), [])
     finally:
-        px.LAN_PASSWORD = was
-    token = base64.b64encode(b'anyone:correct horse 42')
-    head = (b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n'
-            b'Proxy-Authorization: Basic ' + token + b'\r\n\r\n')
-    check('the password out of a Basic header', px.basic_password(head), 'correct horse 42')
-    check('no header, no password',
-          px.basic_password(b'GET / HTTP/1.1\r\nHost: x\r\n\r\n'), None)
+        px.STATE_PATH, px.device_id = was
+        decide(**{'out': [f'mac:x|192.168.1.{n}' for n in range(256)]})
+        time.sleep(0.4)
+        shutil.rmtree(folder, ignore_errors=True)
+
+    for ua, want in ((b'Mozilla/5.0 (Linux; Android 10; K) Chrome/130', 'Android'),
+                     (b'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)', 'iPhone'),
+                     (b'com.apple.WebKit.Networking/1 CFNetwork/1 Darwin/24', 'Apple'),
+                     (b'<b>your router</b>', '')):
+        check(f'what it says it is: {want or "nothing of its own words"}',
+              px.device_kind(b'CONNECT a:443 HTTP/1.1\r\nUser-Agent: ' + ua), want)
+    check('an address with no hardware address behind it',
+          px.device_id('203.0.113.9'), 'ip:203.0.113.9')
     own = {'192.168.1.5'}
     for host, want in (('127.0.0.1', True), ('localhost', True), ('[::1]', True),
                        ('169.254.1.1', True), ('0.0.0.0', True),
@@ -647,12 +932,63 @@ def test_share_password():
 
 
 
+def test_log():
+    """proxy.log reached 7 MB and 74,000 lines, two thirds of them one line."""
+    print('the log')
+    import tempfile
+    was, clock = px.LOG_PATH, px.time.monotonic
+    now = [1000.0]
+    with tempfile.TemporaryDirectory() as tmp:
+        px.LOG_PATH = os.path.join(tmp, 'proxy.log')
+        px._log_seen.clear()
+        px.time.monotonic = lambda: now[0]
+
+        def lines(path=None):
+            with open(path or px.LOG_PATH, encoding='utf-8') as f:
+                return [l.split('  ', 1)[1].strip() for l in f]
+        try:
+            for _ in range(500):
+                px.log('FAIL', 'a: refused')
+            px.log('FAIL', 'b: refused')
+            check('a line said 500 times is written once', lines(),
+                  ['FAIL  a: refused', 'FAIL  b: refused'])
+            now[0] += px.LOG_REPEAT + 1
+            px.log('FAIL', 'a: refused')
+            check('and counted when its minute is over', lines()[2:],
+                  ['FAIL  a: refused (499 more like it)', 'FAIL  a: refused'])
+            px.log('FAIL', 'a: refused')
+            px.log('STOP', 'done')
+            px.log('STOP', 'done')
+            check('a stop writes what is still counted, and is always written',
+                  lines()[4:], ['FAIL  a: refused (1 more like it)',
+                                'STOP  done', 'STOP  done'])
+            # The file somebody already has, seven times the size.
+            with open(px.LOG_PATH, 'w', encoding='utf-8') as f:
+                f.writelines(f'old  line {i:060}\n' for i in range(100_000))
+            px.log('FAIL', 'after')
+            old = px.LOG_PATH + '.1'
+            check('a log over its size is moved aside, and cut',
+                  (os.path.exists(px.LOG_PATH), os.path.getsize(old) <= px.LOG_MAX),
+                  (False, True))
+            check('its end is what is kept, from a whole line',
+                  (lines(old)[-1], lines(old)[0].startswith('line 0')),
+                  ('FAIL  after', True))
+            px.log('FAIL', 'next')
+            check('and the next line starts a new one', lines(), ['FAIL  next'])
+        finally:
+            px.LOG_PATH, px.time.monotonic = was, clock
+            px._log_seen.clear()
+
+
 def main():
     for test in (test_keepalive, test_body, test_pipelining, test_connect,
-                 test_connect_refused, test_connect_407, test_long_poll,
+                 test_connect_asks_the_exit_plainly,
+                 test_connect_refused, test_connect_407,
+                 test_plain_http_through_a_tunnel_only_exit, test_long_poll,
                  test_dead_exit,
                  test_chunked, test_socks5, test_socks5_refused, test_meter,
-                 test_ledger, test_via, test_share_password):
+                 test_exit_health, test_log,
+                 test_ledger, test_via, test_share_guests):
         test()
     print()
     if failed:

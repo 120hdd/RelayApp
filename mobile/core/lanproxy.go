@@ -3,8 +3,6 @@ package core
 import (
 	"bufio"
 	"context"
-	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +45,7 @@ import (
 // And the listener is open to the whole network it is on, which on a cafe's
 // Wi-Fi is strangers. So a connection from anywhere but a private, link-local
 // or carrier-grade-NAT address is closed before a byte is read from it, and
-// an optional password turns the rest into an authenticated proxy.
+// each device on it waits until the phone's owner has let it in (guests.go).
 
 // LANBackend is what the proxy needs from the running tunnel, and nothing
 // more - so the protocol handling can be tested against a fake, and builds on
@@ -66,21 +64,19 @@ type LANBackend interface {
 }
 
 const (
-	// LANProxyUser is the user name an HTTP client must give when a password
-	// is set. SOCKS5 is not held to it: its RFC 1929 field is whatever the
-	// client's settings box calls it, and only the password is the secret.
-	LANProxyUser = "relay"
-
 	lanMaxConns    = 256
 	lanHandshake   = 30 * time.Second
+	lanStranger    = 15 * time.Second // for a device nobody has let in yet to say hello
 	lanIdle        = 5 * time.Minute
 	lanDialTimeout = 15 * time.Second
 )
 
 // LANProxy is one listener sharing a backend's way out.
 type LANProxy struct {
-	be       LANBackend
-	password string
+	be LANBackend
+	// guests is who may use it. Nil on the listeners of this app's own, which
+	// answer the loopback alone.
+	guests *Guests
 
 	// Overridable in tests: who may connect, and how long things may idle.
 	allow func(net.IP) bool
@@ -90,16 +86,17 @@ type LANProxy struct {
 	ln     net.Listener
 	conns  map[net.Conn]struct{}
 	closed bool
+	quit   chan struct{}
 
 	live atomic.Int32
 	wg   sync.WaitGroup
 }
 
-// NewLANProxy builds one that is not listening yet. An empty password means
-// anyone on the network may use it.
-func NewLANProxy(be LANBackend, password string) *LANProxy {
+// NewLANProxy builds one that is not listening yet. Without guests it cannot
+// be opened to the network: Start refuses.
+func NewLANProxy(be LANBackend, guests *Guests) *LANProxy {
 	return &LANProxy{
-		be: be, password: password,
+		be: be, guests: guests, quit: make(chan struct{}),
 		allow: PrivateSource, idle: lanIdle,
 		conns: map[net.Conn]struct{}{},
 	}
@@ -118,6 +115,9 @@ func (p *LANProxy) LoopbackOnly() {
 // and a listener that also answered on IPv6 would be reachable by a family
 // the source filter was never written for.
 func (p *LANProxy) Start(port int) error {
+	if p.guests == nil {
+		return errors.New("nobody to ask about the devices on the network")
+	}
 	ln, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
 	if err != nil {
 		return err
@@ -167,6 +167,7 @@ func (p *LANProxy) Close() error {
 		return nil
 	}
 	p.closed = true
+	close(p.quit)
 	ln := p.ln
 	open := make([]net.Conn, 0, len(p.conns))
 	for c := range p.conns {
@@ -337,6 +338,12 @@ func (p *LANProxy) serve(raw net.Conn, clientIP string) {
 	}
 	defer p.untrack(conn)
 	defer conn.Close()
+	if p.guests != nil {
+		if !p.guests.Known(raw) {
+			conn.d.Store(int64(lanStranger))
+		}
+		defer p.guests.Gone(raw)
+	}
 
 	br := bufio.NewReaderSize(conn, 4096)
 	first, err := br.Peek(1)
@@ -344,10 +351,25 @@ func (p *LANProxy) serve(raw net.Conn, clientIP string) {
 		return
 	}
 	if first[0] == 5 {
+		if !p.admit(conn, "") {
+			return
+		}
 		p.serveSOCKS(conn, br, clientIP)
 	} else {
 		p.serveHTTP(conn, br, clientIP)
 	}
+}
+
+// admit waits until the phone's owner has let this device in.
+func (p *LANProxy) admit(conn *idleConn, kind string) bool {
+	if p.guests == nil {
+		return true
+	}
+	if !p.guests.Admit(conn.Conn, kind, p.quit) {
+		return false
+	}
+	conn.d.Store(int64(lanHandshake))
+	return true
 }
 
 // dial opens the far side of one client connection, the way the phone's own
@@ -412,30 +434,6 @@ func (p *LANProxy) finish(up net.Conn, row *hostRow) {
 
 //------------------------------------------------------------------- HTTP
 
-func (p *LANProxy) authorised(h http.Header) bool {
-	if p.password == "" {
-		return true
-	}
-	v := h.Get("Proxy-Authorization")
-	const prefix = "Basic "
-	if len(v) < len(prefix) || !strings.EqualFold(v[:len(prefix)], prefix) {
-		return false
-	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(v[len(prefix):]))
-	if err != nil {
-		return false
-	}
-	user, pass, ok := strings.Cut(string(raw), ":")
-	if !ok {
-		return false
-	}
-	// Both compared, both in constant time, and the answer taken from both -
-	// so which of the two was wrong is not something the timing tells.
-	u := subtle.ConstantTimeCompare([]byte(user), []byte(LANProxyUser))
-	w := subtle.ConstantTimeCompare([]byte(pass), []byte(p.password))
-	return u&w == 1
-}
-
 func httpReply(w io.Writer, status int, extra string) {
 	fmt.Fprintf(w, "HTTP/1.1 %d %s\r\n%sContent-Length: 0\r\nConnection: close\r\n\r\n",
 		status, http.StatusText(status), extra)
@@ -454,8 +452,8 @@ func (p *LANProxy) serveHTTP(conn *idleConn, br *bufio.Reader, clientIP string) 
 	if err != nil {
 		return
 	}
-	if !p.authorised(req.Header) {
-		httpReply(conn, http.StatusProxyAuthRequired, "Proxy-Authenticate: Basic realm=\"Relay\"\r\n")
+	if !p.admit(conn, deviceKind(req.UserAgent())) {
+		httpReply(conn, http.StatusForbidden, "")
 		return
 	}
 
@@ -535,13 +533,9 @@ func (p *LANProxy) serveSOCKS(conn *idleConn, br *bufio.Reader, clientIP string)
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return
 	}
-	want := byte(0x00)
-	if p.password != "" {
-		want = 0x02
-	}
 	found := false
 	for _, m := range methods {
-		if m == want {
+		if m == 0 {
 			found = true
 		}
 	}
@@ -549,38 +543,8 @@ func (p *LANProxy) serveSOCKS(conn *idleConn, br *bufio.Reader, clientIP string)
 		conn.Write([]byte{5, 0xff})
 		return
 	}
-	if _, err := conn.Write([]byte{5, want}); err != nil {
+	if _, err := conn.Write([]byte{5, 0}); err != nil {
 		return
-	}
-
-	if want == 0x02 {
-		// RFC 1929: ver 1, ulen, user, plen, password.
-		ver, err := br.ReadByte()
-		if err != nil || ver != 1 {
-			return
-		}
-		ul, err := br.ReadByte()
-		if err != nil {
-			return
-		}
-		if _, err := io.ReadFull(br, make([]byte, ul)); err != nil {
-			return
-		}
-		pl, err := br.ReadByte()
-		if err != nil {
-			return
-		}
-		pw := make([]byte, pl)
-		if _, err := io.ReadFull(br, pw); err != nil {
-			return
-		}
-		if subtle.ConstantTimeCompare(pw, []byte(p.password)) != 1 {
-			conn.Write([]byte{1, 1})
-			return
-		}
-		if _, err := conn.Write([]byte{1, 0}); err != nil {
-			return
-		}
 	}
 
 	req := make([]byte, 4)

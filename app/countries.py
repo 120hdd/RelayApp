@@ -111,6 +111,18 @@ NAMES = {
     'tj': 'Tajikistan',     'tt': 'Trinidad and Tobago',
     'tz': 'Tanzania',       'ye': 'Yemen',
     'zm': 'Zambia',
+    # Proton VPN's, further still: these were rows reading "CD" and "XK" with
+    # no flag. XK is not ISO's, but it is the code everybody uses for Kosovo.
+    'cd': 'DR Congo',       'ci': 'Ivory Coast',
+    'cm': 'Cameroon',       'cu': 'Cuba',
+    'er': 'Eritrea',        'ga': 'Gabon',
+    'gn': 'Guinea',         'ht': 'Haiti',
+    'ni': 'Nicaragua',      'om': 'Oman',
+    'ps': 'Palestine',      'rw': 'Rwanda',
+    'sd': 'Sudan',          'ss': 'South Sudan',
+    'sy': 'Syria',          'tg': 'Togo',
+    'tm': 'Turkmenistan',   'ug': 'Uganda',
+    'xk': 'Kosovo',         'zw': 'Zimbabwe',
 }
 
 # The provider's three-letter city codes. Only the ones its servers actually
@@ -155,6 +167,41 @@ CITIES = {
     'bua': 'Buenos Aires',  'vie': 'Vienna',        'mos': 'Moscow',
     'nai': 'Nairobi',       'las': 'Las Vegas',     'sur': 'Surabaya',
     'tro': 'Troll',
+    # Surfshark's, by the names its own list gives them.
+    'acc': 'Accra',                 'alg': 'Algiers',
+    'ash': 'Ashburn',               'atl': 'Atlanta',
+    'bcn': 'Barcelona',             'bdn': 'Bend',
+    'bkk': 'Bangkok',               'bna': 'Nashville',
+    'bog': 'Bogota',                'bos': 'Boston',
+    'buf': 'Buffalo',               'car': 'Caracas',
+    'clt': 'Charlotte',             'del': 'Delhi',
+    'den': 'Denver',                'dtw': 'Detroit',
+    'hcm': 'Ho Chi Minh City',      'hou': 'Houston',
+    'iev': 'Kyiv',                  'iom': 'Douglas',
+    'jnb': 'Johannesburg',          'kan': 'Kansas City',
+    'khi': 'Karachi',               'lim': 'Lima',
+    'ltm': 'Latham',                'mcm': 'Monte Carlo',
+    'mnl': 'Manila',                'mvd': 'Montevideo',
+    'oma': 'Omaha',                 'phx': 'Phoenix',
+    'qvu': 'Vaduz',                 'san': 'Santiago',
+    'sfo': 'San Francisco',         'sjc': 'San Jose',
+    'slc': 'Salt Lake City',        'tas': 'Tashkent',
+    'tgd': 'Podgorica',             'tlv': 'Tel Aviv',
+    'ura': 'Oral',                  'zag': 'Zagreb',
+}
+
+# The codes that mean another town in this country than they do in the rest:
+# Dubai was listed as Dublin.
+CITIES_IN = {
+    ('ae', 'dub'): 'Dubai',
+    ('cy', 'lim'): 'Limassol',
+    ('il', 'ash'): 'Ashdod',
+    ('ph', 'man'): 'Manila',
+    ('sv', 'san'): 'San Salvador',
+    ('us', 'chi'): 'Chicago',
+    ('us', 'mon'): 'Monticello',
+    ('us', 'san'): 'San Francisco',
+    ('uy', 'mon'): 'Montevideo',
 }
 
 
@@ -164,12 +211,12 @@ CITIES = {
 # are the near places and a list that buries them in Asia hides them.
 CONTINENT_ORDER = ('Europe', 'Middle East', 'Asia', 'North America', 'South America', 'Africa', 'Oceania', 'Antarctica')
 CONTINENTS = {
-    'Europe': ('ad', 'al', 'am', 'at', 'az', 'ba', 'be', 'bg', 'by', 'ch', 'cy', 'cz', 'de', 'dk', 'ee', 'es', 'fi', 'fr', 'gb', 'ge', 'gr', 'hr', 'hu', 'ie', 'im', 'is', 'it', 'je', 'li', 'lt', 'lu', 'lv', 'mc', 'md', 'me', 'mk', 'mt', 'nl', 'no', 'pl', 'pt', 'ro', 'rs', 'ru', 'se', 'si', 'sk', 'tr', 'ua', 'uk'),
-    'Middle East': ('ae', 'bh', 'il', 'iq', 'ir', 'jo', 'kw', 'lb', 'om', 'qa', 'sa', 'sy', 'ye'),
-    'Asia': ('af', 'bd', 'bn', 'bt', 'cn', 'hk', 'id', 'in', 'jp', 'kg', 'kh', 'kr', 'kz', 'la', 'lk', 'mm', 'mn', 'mo', 'mv', 'my', 'np', 'ph', 'pk', 'sg', 'th', 'tj', 'tw', 'uz', 'vn'),
-    'North America': ('ag', 'bb', 'bm', 'bs', 'bz', 'ca', 'cr', 'do', 'gl', 'gt', 'hn', 'jm', 'ky', 'lc', 'mx', 'pa', 'pr', 'sv', 'tt', 'us'),
+    'Europe': ('ad', 'al', 'am', 'at', 'az', 'ba', 'be', 'bg', 'by', 'ch', 'cy', 'cz', 'de', 'dk', 'ee', 'es', 'fi', 'fr', 'gb', 'ge', 'gr', 'hr', 'hu', 'ie', 'im', 'is', 'it', 'je', 'li', 'lt', 'lu', 'lv', 'mc', 'md', 'me', 'mk', 'mt', 'nl', 'no', 'pl', 'pt', 'ro', 'rs', 'ru', 'se', 'si', 'sk', 'tr', 'ua', 'uk', 'xk'),
+    'Middle East': ('ae', 'bh', 'il', 'iq', 'ir', 'jo', 'kw', 'lb', 'om', 'ps', 'qa', 'sa', 'sy', 'ye'),
+    'Asia': ('af', 'bd', 'bn', 'bt', 'cn', 'hk', 'id', 'in', 'jp', 'kg', 'kh', 'kr', 'kz', 'la', 'lk', 'mm', 'mn', 'mo', 'mv', 'my', 'np', 'ph', 'pk', 'sg', 'th', 'tj', 'tm', 'tw', 'uz', 'vn'),
+    'North America': ('ag', 'bb', 'bm', 'bs', 'bz', 'ca', 'cr', 'cu', 'do', 'gl', 'gt', 'hn', 'ht', 'jm', 'ky', 'lc', 'mx', 'ni', 'pa', 'pr', 'sv', 'tt', 'us'),
     'South America': ('ar', 'bo', 'br', 'cl', 'co', 'ec', 'gy', 'pe', 'py', 'sr', 'uy', 've'),
-    'Africa': ('ao', 'bf', 'bj', 'bw', 'cv', 'dz', 'eg', 'et', 'gh', 'gm', 'ke', 'km', 'lr', 'ly', 'ma', 'mg', 'mr', 'mu', 'mw', 'mz', 'ng', 'sc', 'sl', 'sn', 'so', 'td', 'tn', 'tz', 'za', 'zm'),
+    'Africa': ('ao', 'bf', 'bj', 'bw', 'cd', 'ci', 'cm', 'cv', 'dz', 'eg', 'er', 'et', 'ga', 'gh', 'gm', 'gn', 'ke', 'km', 'lr', 'ly', 'ma', 'mg', 'mr', 'mu', 'mw', 'mz', 'ng', 'rw', 'sc', 'sd', 'sl', 'sn', 'so', 'ss', 'td', 'tg', 'tn', 'tz', 'ug', 'za', 'zm', 'zw'),
     'Oceania': ('au', 'fj', 'gu', 'nz', 'pg'),
     'Antarctica': ('aq',),
 }
@@ -185,8 +232,14 @@ def country_name(code):
     return NAMES.get((code or '').lower(), (code or '').upper())
 
 
-def city_name(code):
-    return CITIES.get((code or '').lower(), (code or '').upper())
+def known_city(code, country=None):
+    """The city behind a provider's code, or None when nobody has named it."""
+    code = (code or '').lower()
+    return CITIES_IN.get(((country or '').lower(), code)) or CITIES.get(code)
+
+
+def city_name(code, country=None):
+    return known_city(code, country) or (code or '').upper()
 
 
 # What people actually type. "swiss" does not fuzzy-match "Switzerland" and
@@ -203,6 +256,7 @@ ALIASES = {
     'sa': 'ksa',                     'tw': 'formosa',
     'ru': 'russian federation',      'ir': 'persia',
     'mm': 'burma',                   'tr': 'turkiye',
+    'cd': 'congo kinshasa drc',      'ci': "cote d'ivoire",
 }
 
 

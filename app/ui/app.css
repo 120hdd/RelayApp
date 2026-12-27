@@ -287,7 +287,11 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
   content: ''; position: absolute; inset: 0 auto 0 0; width: 40%;
   background: var(--work);
   animation: sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  /* Held while there is nothing to wait for: it is not seen then, and the
+     page was drawn afresh for it all the same, behind every sheet too. */
+  animation-play-state: paused;
 }
+.card[data-busy='true'] .progress::after { animation-play-state: running; }
 @keyframes sweep {
   0%   { left: -40%; width: 40%; }
   55%  { left: 45%;  width: 55%; }
@@ -603,16 +607,18 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 }
 
 :root {
-  --bg: #09090e;
-  --surface: #17171f;
-  --control: #20212b;
-  --control-hover: #292b37;
-  --control-active: #313440;
+  --bg: #000000;
+  --surface: #0f0f0f;
+  --control: #1a1a1a;
+  --control-hover: #222222;
+  --control-active: #2a2a2a;
   --divider: rgb(var(--wash) / 0.09);
   --border: rgb(var(--wash) / 0.13);
   --text: #f5f5f8;
   --text-muted: #b9bac6;
   --text-off: #777987;
+  /* A favourite. Its own yellow, not the amber of a middling ping. */
+  --star: #ffe27a;
   --ok: #61efbf;
   --work: #ffc761;
   --fail: #ff8f9b;
@@ -626,20 +632,20 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
      one; --deep and the --raise steps are the dark surfaces cards and
      controls are made of; the rest is the page and its light. */
   --wash: 255 255 255;
-  --deep: 10 10 16;
-  --raise-top: 54 55 69;
-  --raise-hi: 47 48 61;
-  --raise-mid: 34 35 46;
-  --raise-lo: 30 31 40;
-  --bg-top: #0d0d14;
-  --bg-end: #07070b;
-  --glow: rgba(108, 92, 231, 0.17);
-  --glow-2: rgba(50, 196, 189, 0.07);
+  --deep: 0 0 0;
+  --raise-top: 46 46 46;
+  --raise-hi: 38 38 38;
+  --raise-mid: 27 27 27;
+  --raise-lo: 21 21 21;
+  --bg-top: #000000;
+  --bg-end: #000000;
+  --glow: rgba(255, 255, 255, 0.03);
+  --glow-2: rgba(50, 196, 189, 0.04);
   --disc: #ffffff;
   /* How dark a shadow or a darkening layer is: full on a dark page, a
      quarter on a light one, where the same black would read as a stain. */
   --shade: 1;
-  --raise-base: 18 18 25;
+  --raise-base: 8 8 8;
 
   /* Said out loud, because WebView2 draws its own furniture - scrollbars, the
      spin buttons on a number field, the ring inside a text one - and with
@@ -3645,6 +3651,17 @@ canvas.blob__body {
   overflow-y: auto;
 }
 
+/* Proton's: the rest of the sheet, for their page to be laid over. */
+.pv-cap {
+  flex: 1;
+  min-height: 0;
+  margin: 0 16px 16px;
+  display: grid;
+  place-content: center;
+  border: 1px solid var(--border);
+  background: var(--control);
+}
+
 /* ------------------------------------------------ the settings, as a stack */
 
 /* A list of four, then the one you picked. Not four dropdowns: collapsed
@@ -4224,7 +4241,6 @@ canvas.blob__body {
 
 /* The tag on a country row. An initial, because the country's own name is
    what the row is for and a word beside it competes with it. */
-.row__tags { display: flex; gap: 3px; margin-top: 3px; }
 .row__tag {
   display: grid;
   place-items: center;
@@ -4236,7 +4252,6 @@ canvas.blob__body {
   color: var(--text-off);
   background: none;
 }
-.row__tag[data-provider="windscribe"] { color: var(--jade-2, var(--ok)); }
 
 /* ------------------------------------- one country, two ways into it */
 
@@ -4506,16 +4521,19 @@ canvas.blob__body {
 
 /* Ask these exits, and only these. */
 .rowtest__ico { width: 14px; height: 14px; }
-/* Running. The bolt keeps its place and pulses rather than being swapped for
-   a spinner: what is happening is this row being asked, and a different
-   glyph in the same slot reads as a different control. */
-.rowtest[data-busy="true"] { color: var(--ok); opacity: 1; }
-.rowtest[data-busy="true"] .rowtest__ico {
-  animation: bolt-pulse 900ms ease-in-out infinite;
+/* Running. The bolt keeps its place and a short light goes round its outline
+   rather than it being swapped for a spinner: what is happening is this row
+   being asked, and a different glyph in the same slot reads as a different
+   control. */
+.rowtest[data-busy="true"] { opacity: 1; }
+.rowtest[data-busy="true"] .led {
+  opacity: 1;
+  stroke-dasharray: 0.3 0.7;
+  animation: led-run 1.15s linear infinite;
 }
-@keyframes bolt-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50%      { opacity: 0.45; transform: scale(0.86); }
+@keyframes led-run {
+  from { stroke-dashoffset: 1; }
+  to   { stroke-dashoffset: 0; }
 }
 /* Every other row while one is running. One at a time is the engine's rule,
    so the rest say so rather than answering a press with nothing. */
@@ -4523,8 +4541,6 @@ canvas.blob__body {
   opacity: 0.22;
   cursor: default;
 }
-.rowtest[data-idle="true"]:hover::before { opacity: 0; }
-.rowtest[data-idle="true"]:hover { color: var(--text-off); }
 /* A figure that has just been rewritten. Warm for a moment and back, rather
    than a flash: the row is being read while this happens, and something that
    blinks in the corner of the eye is harder to read past than something that
@@ -4537,7 +4553,7 @@ canvas.blob__body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rowtest[data-busy="true"] .rowtest__ico { animation: none; }
+  .rowtest[data-busy="true"] .led { animation: none; stroke-dasharray: 1; stroke-dashoffset: 0; }
   .star.just-starred .star__ico { animation: none; }
   .is-lit { animation: none; }
 }
@@ -4557,9 +4573,8 @@ canvas.blob__body {
    with three seats in it: it says these belong together and the mark beside
    it does not, and each seat is big enough to hit.
 
-   Quiet at rest and lit under the pointer. Ninety of these down a list is a
-   lot of furniture, so at rest the track is barely a shape and the two
-   things you rarely press sit back; hovering the row brings all of it up. */
+   No box anywhere: not a track behind the three, not a seat behind one.
+   What answers the pointer is the icon's own line, see .led. */
 .rail {
   flex: none;
   display: flex;
@@ -4567,21 +4582,7 @@ canvas.blob__body {
   gap: 1px;
   margin-left: 6px;
   padding: 2px;
-  border-radius: 12px;
-  background: transparent;
-  box-shadow: inset 0 0 0 1px transparent;
-  transition: background 200ms var(--ease), box-shadow 200ms var(--ease);
 }
-/* Nothing at all until the row is under the pointer. Ninety pills down a
-   list is a pattern the eye reads before it reads any of the names, and the
-   names are what the list is for. At rest the grouping is done by the
-   spacing alone - three seats a pixel apart, eight from the mark beside
-   them - and the track itself arrives on the row you are actually on. */
-.row:hover .rail, .row:focus-visible .rail, .row.is-picked .rail {
-  background: rgb(var(--wash) / 0.05);
-  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.08);
-}
-
 /* Every seat the same size, and that size is a pointer target rather than a
    glyph's bounding box. Each sits inside a row that is itself a button, so
    each is a span the list catches before the row sees the click - which is
@@ -4598,25 +4599,52 @@ canvas.blob__body {
   transition: color 140ms var(--ease), opacity 200ms var(--ease),
               transform 120ms var(--ease);
 }
-/* The fill under a seat is its own element rather than a background, so it
-   can grow into place instead of switching on. Each takes the colour of what
-   it does - asking is jade, keeping is amber - which is the same colour the
-   glyph goes, so the press reads before the glyph is even recognised. */
-.rowtest::before, .star::before, .expand::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: currentColor;
+/* Each icon is an LED outline. Under it is the line unlit; over it, in the
+   same place, the same line lit (.led), which runs along the stroke when the
+   pointer arrives and then takes a soft halo. Leaving, it does not run back:
+   it dims, slower than it came on, the way a lamp goes out. Each has the
+   colour of what it does - asking and opening are jade, keeping is amber.
+
+   The outline is one unit long (pathLength), so 1 is all of it whatever the
+   shape. The halo is on the lit copy only, so nothing at rest is blurred. */
+.rowtest, .expand { --led: var(--ok); }
+.star { --led: var(--star); }
+.rowtest > .ico, .star > .ico, .expand > .ico { position: relative; grid-area: 1 / 1; }
+.rowtest > .led, .star > .led, .expand > .led { position: absolute; }
+.led {
+  color: var(--led);
   opacity: 0;
-  transform: scale(0.72);
-  transition: opacity 160ms var(--ease), transform 200ms var(--ease);
+  pointer-events: none;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  filter: drop-shadow(0 0 0 transparent);
+  transition: opacity 520ms ease-out, filter 420ms ease-out,
+              stroke-dashoffset 0s 520ms, transform 260ms var(--ease);
 }
-.rowtest:hover::before, .star:hover::before, .expand:hover::before {
-  opacity: 0.13;
-  transform: none;
+.rowtest:not([data-idle="true"]):hover .led, .star:hover .led, .expand:hover .led {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  filter: drop-shadow(0 0 1.5px color-mix(in srgb, var(--led) 75%, transparent))
+          drop-shadow(0 0 5px color-mix(in srgb, var(--led) 55%, transparent));
+  transition: opacity 90ms linear, filter 420ms 200ms ease-out,
+              stroke-dashoffset 440ms cubic-bezier(.4, 0, .2, 1),
+              transform 260ms var(--ease);
 }
-.rowtest .ico, .star .ico, .expand .ico { position: relative; }
+/* On a white page a halo is a smudge: the line lights, and only just spills. */
+:root[data-theme='white'] :is(.rowtest:not([data-idle="true"]), .star, .expand):hover .led {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--led) 45%, transparent));
+}
+/* The row under the pointer: the unlit lines take a little of their colour,
+   which says what each one is before it is reached for. */
+.row:hover .rowtest:not([data-idle="true"]), .row:hover .expand:not([data-on="true"]) {
+  color: color-mix(in srgb, var(--led) 42%, var(--text-off));
+}
+/* Yellow let down with grey is brown, so the star only comes up a little. */
+.row:hover .star:not([data-on="true"]), #picker #list .exit:hover .star:not([data-on="true"]) {
+  color: color-mix(in srgb, var(--star) 22%, var(--text-muted));
+}
+:root[data-theme='white'] .row:hover .star:not([data-on="true"]),
+:root[data-theme='white'] #picker #list .exit:hover .star:not([data-on="true"]) { color: var(--text-off); }
 .rowtest:active, .star:active, .expand:active { transform: scale(0.9); }
 
 /* Pressed rarely, so they sit back until the row is under the pointer. Not
@@ -4625,19 +4653,12 @@ canvas.blob__body {
 .rowtest, .star { opacity: 0.62; }
 .row:hover .rowtest:not([data-idle="true"]), .row:hover .star,
 .row:focus-visible .rowtest:not([data-idle="true"]),
-.row:focus-visible .star,
+.row:focus-visible .star, .exit:hover .star,
 .star[data-on="true"], .rowtest[data-busy="true"] { opacity: 1; }
 
-.rowtest:hover { color: var(--ok); }
-.star:hover { color: var(--work, #e5c454); }
 /* A favourite is said by the glyph - filled, and amber - and by nothing
-   else. The seat under it used to stay lit as well, which left a painted
-   box sitting on the row long after the press that made it, reading as a
-   control stuck down rather than a city kept. The fill is a press now: it
-   comes up under the finger and goes again with it. */
-.star[data-on="true"] { color: var(--work, #e5c454); }
-.star:active::before { opacity: 0.18; transform: none; transition: none; }
-.expand:hover { color: var(--jade-2, var(--ok)); }
+   else: no halo left on it once the pointer has gone. */
+.star[data-on="true"] { color: var(--star); }
 .expand[data-on="true"] { color: var(--ok); }
 
 /* The + folds into the − rather than being replaced by it: the upright bar
@@ -4664,7 +4685,10 @@ canvas.blob__body {
 
 @media (prefers-reduced-motion: reduce) {
   .expand__ico, .expand__h { transition: none; }
-  .rowtest::before, .star::before, .expand::before { transition: opacity 83ms linear; }
+  /* Lit and unlit, without the run along the line. */
+  .led, :is(.rowtest, .star, .expand):hover .led {
+    stroke-dashoffset: 0; transition: opacity 83ms linear !important;
+  }
 }
 
 .row__via {
@@ -4758,6 +4782,12 @@ canvas.blob__body {
   gap: 2px;
 }
 .row__name { font-size: 13px; font-weight: 600; }
+.row__name[data-long='very'] { font-size: 11.5px; letter-spacing: -0.02em; }
+/* The window goes down to 380px: the long names give way there too. */
+@media (max-width: 410px) {
+  .row__name[data-long] { font-size: 11.5px; letter-spacing: -0.02em; }
+  .row__name[data-long='very'] { font-size: 10.5px; }
+}
 .row--city .row__name { font-size: 12.5px; font-weight: 550; }
 .row__meta { font-size: 10.5px; }
 
@@ -4782,7 +4812,39 @@ canvas.blob__body {
    every row that had them to two and a half lines while the rows that did
    not stayed at one, so a list of countries had two different heights for a
    reason nobody could see. */
-.row__tags { flex: none; margin: 0; align-self: center; }
+/* Two by two, and never taller than the name and the line beside them: four
+   in a line took the width the names needed. */
+.row__tags {
+  flex: none; align-self: center;
+  display: grid;
+  grid-template-columns: repeat(2, 14px);
+  gap: 1px 4px;
+}
+.row__tags[data-one] { grid-template-columns: 14px; }
+.row__tags .row__tag { width: 14px; height: 14px; }
+.row__tags .row__mark { width: 13px; height: 13px; }
+.row__more {
+  font-size: 9px; font-weight: 600; line-height: 14px;
+  text-align: center; white-space: nowrap;
+  color: var(--text-muted);
+}
+
+/* How much is there: cities over addresses. The words hold one width, so the
+   numbers end on the same line down the whole list. */
+.row__counts {
+  flex: none; align-self: center;
+  display: grid;
+  grid-template-columns: auto 14px;
+  gap: 1px 3px;
+  line-height: 13px;
+}
+.row__counts b {
+  font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  font-size: 10px; font-weight: 600; text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.row__counts i { font-size: 9px; font-style: normal; color: var(--text-off); }
 
 /* A provider row is the same country seen one way, so it lines up with the
    cities rather than repeating the flag above it. */
@@ -4792,15 +4854,15 @@ canvas.blob__body {
    nothing to open. It keeps its width so the bolt and the star sit in the
    same column as every other row's. */
 .expand--empty { pointer-events: none; }
-.expand--empty::before { content: none; }
 
 /* Everything down the right-hand edge in one column, whatever a row happens
    to carry: the provider mark, then the rail, always last and always the
    same width. */
-.row__marks, .row__tags { margin-left: auto; }
+.row__marks { margin-left: auto; }
 /* A little more air between the mark that says who and the track that offers
    to do something, so the two do not read as one strip of four icons. */
-.row__tags + .rail, .row__marks + .rail { margin-left: 8px; }
+.row__marks + .rail { margin-left: 8px; }
+.row__tags + .rail { margin-left: -4px; }
 
 /* The auto row is one line like the rest of them. Three lines of prose about
    racing every location was the tallest thing in a list whose whole job is
@@ -4858,11 +4920,6 @@ canvas.blob__body {
 .row__tag[data-state="some"] { color: var(--work, #e5c454); }
 .row__tag[data-state="blocked"] { color: var(--fail); }
 /* Untested keeps the default: dim, and plainly not a verdict. */
-
-/* A provider's column on a row that provider does not reach. Nothing to
-   see, and 17px wide, so the sign beside it stays in its own column and the
-   star and the plus after it do not move row to row. */
-.row__tag--none { background: none; }
 
 /* The provider sign on an individual exit, at the head of the row where the
    eye lands first - "es-006" and "es-mad" are the same kind of nothing until
@@ -5579,6 +5636,7 @@ canvas.blob__body {
   --border: rgb(0 0 0 / calc(0.14 * var(--shade)));
   --text: #16171d; --text-muted: #474b57; --text-off: #7a7f8e;
   --ok: #0c9c72; --work: #b7791f; --fail: #d23b54; --focus: #0c9c72;
+  --star: #e0a800;
   --fail-bg: rgba(210, 59, 84, 0.1);
   --wash: 0 0 0;
   --deep: 255 255 255;
@@ -5798,17 +5856,28 @@ canvas.blob__body {
   width: auto; height: 30px; padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--divider);
-  background: rgb(var(--wash) / 0.035);
+  background: none;
   color: var(--text-muted);
   font: inherit; font-size: 12px; font-weight: 500;
   white-space: nowrap;
+  transition: border-color 520ms ease-out, box-shadow 520ms ease-out;
 }
-#sortBy .pair__opt .ico { width: 13px; height: 13px; color: var(--text-off); }
+#sortBy .pair__opt .ico {
+  width: 13px; height: 13px; color: var(--text-off);
+  transition: color 520ms ease-out;
+}
+/* The ring is the lamp, and nothing is painted inside it: on for the order
+   in use, brighter with a halo under the pointer. Quick on, slow off. */
 #sortBy .pair__opt[aria-selected="true"] {
-  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-  color: var(--text); font-weight: 600;
+  border-color: color-mix(in srgb, var(--ok) 60%, transparent);
 }
+#sortBy .pair__opt:hover {
+  border-color: var(--ok);
+  box-shadow: 0 0 7px -1px color-mix(in srgb, var(--ok) 50%, transparent),
+              inset 0 0 5px -2px color-mix(in srgb, var(--ok) 45%, transparent);
+  transition-duration: 220ms;
+}
+#sortBy .pair__opt:hover .ico { color: var(--ok); transition-duration: 220ms; }
 #sortBy .pair__opt[aria-selected="true"] .ico { color: var(--ok); }
 #reach #sourcePick {
   width: auto; margin-left: auto;
@@ -6089,6 +6158,11 @@ canvas.blob__body {
 .split__add { margin-top: 8px; }
 .split__add .field__in { height: 30px; font-size: 11px; }
 .split__go { flex-wrap: wrap; }
+/* The report, whole lines of a log in it: small, and scrolled inside. */
+#prefs .report { padding-top: 12px; }
+#prefs .report .report__text { display: block; width: calc(100% - 24px); height: 380px; margin: 0 12px 12px;
+  resize: none; padding: 10px; font: 400 11px/1.5 var(--mono, monospace); white-space: pre-wrap;
+  overflow-wrap: anywhere; }
 .split__go .note { margin-top: 0; flex: 1; min-width: 140px; }
 
 /* A chip that can be taken off: the name, then a small cross. */
@@ -6162,9 +6236,7 @@ canvas.blob__body {
 .sharepop__via:hover { background: rgb(var(--wash) / 0.06); color: var(--text); }
 .sharepop__via[aria-pressed='true'] { color: var(--ok); background: rgba(31, 216, 164, 0.1); }
 
-/* Share on Wi-Fi: the switch in the head, then what to type. */
 .pane__switch { margin-left: auto; flex: none; }
-.lan { margin-top: 12px; }
 .kv {
   margin-top: 7px;
   padding: 4px 11px;
@@ -6289,7 +6361,7 @@ canvas.blob__body {
 .home-wash {
   position: absolute; inset: -30px -70px auto -70px; height: 470px;
   background: center 32% / cover no-repeat;
-  opacity: 0.12;
+  opacity: var(--flag-wash, 0.12);
   filter: blur(1.5px) saturate(0.9);
   -webkit-mask-image: radial-gradient(70% 60% at 50% 40%, #000 30%, transparent 80%);
   mask-image: radial-gradient(70% 60% at 50% 40%, #000 30%, transparent 80%);
@@ -6297,7 +6369,13 @@ canvas.blob__body {
   pointer-events: none;
   transition: opacity 400ms var(--ease);
 }
-.app[data-state='on'] .home-wash { opacity: 0.18; }
+.app[data-state='on'] .home-wash { opacity: var(--flag-wash-on, 0.18); }
+/* A pure black page swallows the 0.12 the coloured pages use: the eye tells
+   almost nothing apart that close to black, and the flag went from faint to
+   not there. The black ones show it more than twice as strongly. */
+:root:not([data-theme]), :root[data-theme='black'] {
+  --flag-wash: 0.24; --flag-wash-on: 0.32;
+}
 
 /* ------------------------------------------------------------- the core */
 
@@ -6322,6 +6400,36 @@ canvas.blob__body {
 .home-eyebrow::before, .home-eyebrow::after {
   content: ''; width: 34px; height: 1px; background: rgb(var(--wash) / 0.28);
 }
+/* The word, and the GitHub mark that takes its place (mark.js). At rest one
+   of the two is in the line; while one becomes the other both are laid over
+   each other and the script holds the width. */
+.sig { position: relative; display: block; height: 16px; flex: none; }
+.sig-clip { display: block; }
+.sig-l { display: flex; align-items: center; height: 16px; line-height: 16px; white-space: pre; }
+.sig-l > * { flex: none; }
+.sig-l i { display: inline-block; font-style: normal; }
+.sig[data-shown='word'] .sig-s, .sig[data-shown='mark'] .sig-w { display: none; }
+.sig[data-moving] .sig-clip { position: absolute; inset: -3px 0; }
+.sig[data-moving] .sig-l { display: flex; position: absolute; top: 3px; left: 50%; transform: translateX(-50%); }
+.sig[data-moving] .sig-l > * { will-change: transform; }
+.sig-s { color: var(--text); font-size: 12.5px; letter-spacing: 0.1em; }
+.sig-s svg { width: 14px; height: 14px; margin-right: 7px; overflow: visible; fill: currentColor; }
+.sig-s i:last-child { letter-spacing: 0; }
+.sig-noise { color: color-mix(in srgb, var(--accent) 72%, var(--text-muted)); }
+.sig-drop {
+  position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px;
+  border-radius: 50%; background: var(--text); transform: scale(0);
+}
+/* The light that runs in along the hairlines, over them. */
+.sig-run {
+  position: absolute; top: 7.5px; width: 34px; height: 1px; overflow: hidden;
+  opacity: 0; transition: opacity 300ms;
+}
+.sig[data-flow='true'] .sig-run { opacity: 1; }
+.sig-run--l { right: calc(100% + 14px); }
+.sig-run--r { left: calc(100% + 14px); }
+.sig-run b { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--accent) 60%, var(--text)); }
+.sig-run--r b { background: linear-gradient(270deg, transparent, var(--accent) 60%, var(--text)); }
 
 /* The stage keeps one size whatever the window does with it; the orb's
    renderer measures it rather than assuming it. */
@@ -6786,10 +6894,10 @@ canvas.blob__body {
   from { opacity: 0; }
 }
 #hero .home-pill__word.fresh { animation: home-rise 360ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-#routeLabel.fresh,
 .home-meta.fresh,
 .home-card__name.fresh,
 #wayChipLabel.fresh { display: inline-block; animation: home-rise 380ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sig.fresh .sig-w { animation: home-rise 380ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .home-meta.fresh { display: flex; }
 .home-card__name.fresh { display: block; }
 .home-addr__ip.fresh { animation: home-rise 420ms cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -6801,7 +6909,7 @@ canvas.blob__body {
 
 @media (prefers-reduced-motion: reduce) {
   #hero, .home-stage, .home-pill { transition: none; }
-  #hero .home-pill__word.fresh, #routeLabel.fresh, .home-meta.fresh, .home-card__name.fresh,
+  #hero .home-pill__word.fresh, .sig.fresh .sig-w, .home-meta.fresh, .home-card__name.fresh,
   #wayChipLabel.fresh, .home-addr__ip.fresh, .home-card__flag.fresh, .home-wash.fresh,
   .home-go__word { animation: none; }
 }
@@ -6850,7 +6958,7 @@ canvas.blob__body {
    The settings sheet in the flat style: solid surfaces, hairline dividers,
    solid teal for whatever is on or chosen, no gradients, glows or shadows.
    Grouped as the settings home lists them - Accounts (with your own
-   server), Routing, Proxy & sharing, Servers, Appearance (with the window),
+   server), Routing, Proxy, Share this connection, Servers, Appearance (with the window),
    About - each screen under small captions.
    ======================================================================== */
 #prefs {
@@ -7146,28 +7254,122 @@ canvas.blob__body {
 /* Time every country: how far the run is, under its row. Nothing is drawn
    until it runs. */
 /* Testing servers, in the country list: a pill beside the sort icons. At
-   rest it is a quiet chip; running, it is filled - a saturated teal that
-   leans green - with dark ink, so the state reads from across the room and
-   the numbers in it are the progress. Done is a tick for a moment. */
+   rest it is a quiet outline; running, a light goes round that outline and
+   the dial in it is the progress. Done is a tick for a moment. */
 #picker .qpill {
   position: relative; flex: none; margin-left: auto;
   display: inline-flex; align-items: center; gap: 7px;
   height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: 999px;
-  background: rgb(var(--wash) / 0.07); color: var(--text);
-  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.1);
+  background: transparent; color: var(--text);
+  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.14);
   font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
-  transition: background .35s ease, color .35s ease, box-shadow .35s ease;
+  transition: box-shadow .35s ease, transform .16s ease-out;
 }
-#picker .qpill:hover { background: rgb(var(--wash) / 0.12); }
+#picker .qpill:active:not(:disabled) { transform: scale(.97); }
+/* Its ring lights like the sorts' beside it. Not while it runs or asks: it
+   has a light of its own then. */
+#picker .qpill:hover:not(:disabled):not([data-busy='1']):not([data-phase='done']) {
+  box-shadow: inset 0 0 0 1px var(--ok),
+              0 0 8px -1px color-mix(in srgb, var(--ok) 50%, transparent),
+              inset 0 0 6px -2px color-mix(in srgb, var(--ok) 45%, transparent);
+  transition-duration: .22s;
+}
 #picker .qpill:disabled { opacity: .45; cursor: default; }
 #picker .qpill:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 #picker .qpill[data-busy='1'], #picker .qpill[data-phase='done'] {
-  background: linear-gradient(135deg, #1fcf8f, #22bfae); color: #04201a;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 24%, transparent);
 }
-#picker .qpill b { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Running, a light goes round the border, as it does round a country's bolt:
+   the same thing is happening, over the whole list. Done, it is lit all the
+   way for as long as the result stands there. */
+#picker .qpill__ring {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  overflow: visible; pointer-events: none;
+  fill: none; stroke: var(--ok); stroke-width: 1.5; stroke-linecap: round;
+  stroke-dasharray: 1; stroke-dashoffset: 0;
+  opacity: 0; transition: opacity .45s ease-out;
+}
+#picker .qpill__ring rect { width: calc(100% - 1.5px); height: calc(100% - 1.5px); }
+#picker .qpill[data-busy='1'] .qpill__ring, #picker .qpill[data-phase='done'] .qpill__ring {
+  opacity: 1;
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--ok) 70%, transparent))
+          drop-shadow(0 0 6px color-mix(in srgb, var(--ok) 45%, transparent));
+}
+#picker .qpill[data-busy='1'] .qpill__ring {
+  stroke-dasharray: 0.24 0.76;
+  animation: led-run 2.2s linear infinite;
+}
+#picker .qpill[data-ask='1'] .qpill__ring { opacity: 0; transition-duration: .12s; }
+#picker .qpill b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#picker .qpill b, #picker .qpill .quick__ico { transition: transform .26s cubic-bezier(.22, 1, .36, 1), opacity .2s ease-out; }
+
+/* Pressed once while it runs, it asks. The red opens from under the pointer,
+   the dial gives way to a stop's square, and the count rolls up out of the
+   way of the word. Then the red runs out, right to left, over exactly the
+   time there is to press again (STOP_ASK_MS in app.js): how long is left is
+   the thing to know here, so it is what moves. The word is there twice, red
+   on dark and white on red, so its letters turn as the edge goes past. */
+#picker .qpill {
+  --stop: #e02440; --stop-ink: #ff6b7d; --stop-bed: #21080e;
+}
+:root[data-theme='white'] #picker .qpill { --stop: #d3213c; --stop-ink: #c01c36; --stop-bed: #fde8eb; }
+#picker .qstop {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden;
+  pointer-events: none; opacity: 0;
+  transition: opacity .26s ease-out;
+}
+#picker .qstop__face {
+  position: absolute; inset: 0; border-radius: inherit;
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  color: var(--stop-ink); background: var(--stop-bed);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stop) 75%, transparent);
+}
+#picker .qstop__face--lit {
+  color: #fff; background: var(--stop); box-shadow: none;
+  clip-path: inset(0 100% 0 0);
+}
+#picker .qstop i { width: 9px; height: 9px; border-radius: 2.5px; background: currentColor; }
+#picker .qstop em { font-style: normal; font-size: 12.5px; font-weight: 700; letter-spacing: .07em; }
+#picker .qstop s { text-decoration: none; display: inline-block; transition: transform .2s ease-in, opacity .16s ease-in; }
+
+#picker .qpill[data-ask='1'] { box-shadow: 0 0 14px -3px color-mix(in srgb, var(--stop) 70%, transparent); }
+#picker .qpill[data-ask='1'] b, #picker .qpill[data-ask='1'] .quick__ico { transform: translateY(-9px); opacity: 0; }
+#picker .qpill[data-ask='1'] .qstop {
+  opacity: 1; transition-duration: 0s;
+  animation: stop-open .3s cubic-bezier(.22, 1, .36, 1) both;
+}
+#picker .qpill[data-ask='1'] .qstop i { animation: stop-square .34s .04s cubic-bezier(.34, 1.56, .64, 1) both; }
+#picker .qpill[data-ask='1'] .qstop em { animation: stop-word .3s .04s cubic-bezier(.22, 1, .36, 1) both; }
+#picker .qpill[data-ask='1'] .qstop__face--lit { animation: stop-drain 1.7s .3s linear both; }
+@keyframes stop-open {
+  from { clip-path: circle(0 at var(--x, 50%) var(--y, 50%)); }
+  to   { clip-path: circle(var(--r, 200px) at var(--x, 50%) var(--y, 50%)); }
+}
+@keyframes stop-square { from { transform: scale(.4) rotate(-90deg); } to { transform: none; } }
+@keyframes stop-word { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes stop-drain { from { clip-path: inset(0); } to { clip-path: inset(0 100% 0 0); } }
+
+/* Pressed again: the red comes back over what had run out, the question mark
+   drops, and it lets go of the word for Stopping. What is in the air still
+   has to land, so the light goes on round the border, in red, until it has. */
+#picker .qpill[data-stopping='1'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stop) 38%, transparent); }
+#picker .qpill[data-stopping='1'] .qpill__ring {
+  stroke: var(--stop-ink); animation-duration: 1.4s;
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--stop) 80%, transparent))
+          drop-shadow(0 0 6px color-mix(in srgb, var(--stop) 50%, transparent));
+}
+#picker .qpill[data-stopping='1'] .quick__ico { color: var(--stop-ink); }
+#picker .qpill[data-stopping='1'] b { color: var(--text-muted); }
+#picker .qpill[data-stopping='1'] .qstop { animation: stop-leave .52s ease-out both; }
+#picker .qpill[data-stopping='1'] .qstop :is(i, em) { animation: stop-away .16s .24s ease-in both; }
+#picker .qpill[data-stopping='1'] .qstop__face--lit { animation: stop-fill .18s cubic-bezier(.22, 1, .36, 1) both; }
+#picker .qpill[data-stopping='1'] .qstop s { transform: translateY(9px) rotate(24deg); opacity: 0; }
+#picker .qpill[data-stopping='1'] b, #picker .qpill[data-stopping='1'] .quick__ico { animation: stop-back .3s .4s cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes stop-fill { from { clip-path: inset(0 var(--gone, 0%) 0 0); } to { clip-path: inset(0); } }
+@keyframes stop-away { to { transform: translateY(-10px); opacity: 0; } }
+@keyframes stop-leave { 0%, 56% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes stop-back { from { transform: translateY(9px); opacity: 0; } to { transform: none; opacity: 1; } }
 #picker .quick__ico { position: relative; flex: none; width: 15px; height: 15px; color: var(--set-teal); }
-#picker .qpill[data-busy='1'] .quick__ico, #picker .qpill[data-phase='done'] .quick__ico { color: #04201a; }
 #picker .quick__ico .ico { position: absolute; inset: 0; width: 15px; height: 15px; transition: opacity .25s, transform .25s; }
 #picker .quick__tick { opacity: 0; transform: scale(.6); }
 #picker .quick__tick path { stroke-dasharray: 24; stroke-dashoffset: 24; }
@@ -7195,8 +7397,14 @@ canvas.blob__body {
 #picker .qpill:hover ~ .quick__tip, #picker .qpill:focus-visible ~ .quick__tip {
   opacity: 1; transform: none; transition-delay: .45s;
 }
+#picker .qpill[data-used='1'] ~ .quick__tip { opacity: 0; transition-delay: 0s; }
 @media (prefers-reduced-motion: reduce) {
   #picker .quick__needle { transition: none; }
+  #picker .qpill[data-busy='1'] .qpill__ring { animation: none; stroke-dasharray: 1; }
+  /* The colours and the time running out, without anything travelling. */
+  #picker .qpill:active:not(:disabled) { transform: none; }
+  #picker .qpill[data-ask='1'] .qstop, #picker .qpill[data-ask='1'] .qstop :is(i, em),
+  #picker .qpill[data-stopping='1'] :is(b, .quick__ico, i, em) { animation: none; }
 }
 #prefs #quickSaid:empty { display: none; }
 #prefs .srow--go:hover { background: var(--set-card2); }
@@ -7338,11 +7546,12 @@ canvas.blob__body {
 #prefs .srow--add b { color: var(--set-teal); }
 #prefs .srow--add + .srow--add { border-top: 1px solid var(--set-line); }
 #prefs #appsPage .runpop { margin: 0 12px 12px; }
-#prefs #sitesPage .split__add { display: flex; gap: 8px; padding: 12px; }
+#prefs :is(#sitesPage, #iranPage) .split__add { display: flex; gap: 8px; padding: 12px; }
 #prefs #sitesPage .chips:not(:empty) + .split__add { border-top: 1px solid var(--set-line); }
-#prefs #sitesPage .split__add .field__in { flex: 1; }
-#prefs #sitesPage > .note { margin: 0; padding: 0 12px 12px; }
-#prefs #sitesPage > .note:empty { display: none; }
+#prefs :is(#sitesPage, #iranPage) .split__add .field__in { flex: 1; }
+#prefs :is(#sitesPage, #iranPage) > .note { margin: 0; padding: 0 12px 12px; }
+#prefs :is(#sitesPage, #iranPage) > .note:empty { display: none; }
+#prefs #iranPage .ilist:not(:empty) { border-top: 1px solid var(--set-line); }
 #prefs .sfind {
   display: flex; align-items: center; gap: 8px; height: 38px; margin: 2px 0 8px; padding: 0 12px;
   border-radius: 10px; background: var(--set-card); color: var(--text-off);
@@ -7491,9 +7700,6 @@ canvas.blob__body {
 
 /* the port and Wi-Fi cards */
 #prefs .portin { flex: none; width: 76px; height: 32px; padding: 0 8px; text-align: center; font-size: 13px; }
-#prefs #prefLan .lan { border-top: 1px solid var(--set-line); }
-#prefs #prefLan .lan .srow + .srow { border-top: 1px solid var(--set-line); }
-#prefs #prefLan .sacts:not(:has(button:not([hidden]))) { display: none; }
 #prefs .scard > .snote:first-of-type { padding-top: 0; }
 /* A card with an (i) in it lets the bubble out; its first and last rows
    keep the card's corners instead. */
@@ -8172,8 +8378,7 @@ canvas.blob__body {
   color: var(--text-off);
 }
 #picker #list .exit .star .ico { width: 13px; height: 13px; }
-#picker #list .exit .star:hover { color: var(--text); background: var(--control-hover); }
-#picker #list .star[data-on='true'] { color: #f5b942; }
+#picker #list .star[data-on='true'] { color: var(--star); }
 #picker #list .star[data-on='true'] .star__ico { fill: currentColor; }
 
 /* The minus, when a row is open: the old plus folds by turning and losing
@@ -8315,31 +8520,50 @@ canvas.blob__body {
 #prefSafety #safetySaid { padding: 0 12px 10px; }
 #updateCard #updateOpen[hidden] { display: none; }
 
-/* ==== Share on Wi-Fi: the password ====
-   One field, asked for in place of the panel's body: the address and port
-   mean nothing to a phone that does not have it yet. */
-.lanpw { padding: 4px 12px 14px; display: grid; gap: 8px; }
-.lanpw[hidden] { display: none; }
-.lanpw__cap { font-size: 12px; font-weight: 600; color: var(--text-off); letter-spacing: 0.02em; }
-.lanpw__row { display: flex; gap: 8px; align-items: center; }
-.lanpw__in {
-  flex: 1; min-width: 0; height: 36px; padding: 0 12px;
-  border-radius: 10px; border: 1px solid var(--set-line, rgba(255, 255, 255, 0.12));
-  background: rgba(0, 0, 0, 0.22); color: inherit; font-size: 13px;
+/* ==== Share this connection ====
+   The address is the largest thing in its card: it is what somebody reads
+   out across a room. */
+#prefs .lanip { flex: none; font-family: 'IBM Plex Mono Relay', 'Cascadia Mono', Consolas, monospace; font-size: 16px; line-height: 20px; font-weight: 600; color: var(--text); user-select: text; -webkit-user-select: text; }
+#prefs .lanip[data-none='1'] { font-size: 12px; font-weight: 500; color: var(--text-off); }
+#prefs #lanForm .srow { min-height: 56px; }
+#prefs #lanForm .srow__copy small:empty { display: none; }
+#prefs #lanActs[hidden], #prefs #prefLan .sacts:not(:has(button:not([hidden]))) { display: none; }
+#prefs #lanActs { justify-content: flex-end; flex-direction: row-reverse; justify-content: flex-start; }
+
+#prefs .lanfor { grid-template-columns: repeat(5, 1fr); gap: 0; margin: 12px 12px 0; }
+#prefs .lanfor .seg__slide { width: calc((100% - 4px) / 5); transform: translateX(calc(100% * var(--at, 0))); }
+/* The way there, as the other device writes it. A step breaks before its
+   arrow and never inside itself. */
+#prefs .lanpath { margin: 14px 12px 10px; font-size: 12.5px; line-height: 20px; color: var(--text-muted); }
+#prefs .lanpath b { font-weight: 600; color: var(--text); white-space: nowrap; }
+#prefs .lanpath i { margin: 0 5px; font-style: normal; color: var(--text-off); }
+#prefs .lanrows { margin: 0; border-top: 1px solid var(--set-line); }
+#prefs .lanrows > div { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 12px; }
+#prefs .lanrows > div + div { border-top: 1px solid var(--set-line); }
+#prefs .lanrows dt { flex: none; font-size: 12.5px; color: var(--text-muted); }
+#prefs .lanrows dd {
+  flex: 1; min-width: 0; margin: 0; text-align: right; font-size: 13px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text;
 }
-.lanpw__in:focus { outline: none; border-color: rgba(74, 229, 195, 0.6); }
-:root[data-theme='white'] .lanpw__in { background: rgba(0, 0, 0, 0.03); }
-.lanpw__rule { margin: 0; font-size: 11.5px; color: var(--text-off); }
-.lanpw__rule.is-bad { color: var(--fail); }
-.lanpw .sacts { justify-content: flex-end; }
-#lanPw { letter-spacing: 0.04em; }
-/* Cancel is a word, not a second button competing with Share. */
-.lanpw .sacts { align-items: center; gap: 14px; }
-.lanpw__cancel {
-  border: 0; background: none; padding: 6px 2px; cursor: pointer;
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--text-off);
+#prefs #lanActs:not(:has(button:not([hidden]))) { display: none; }
+/* Who is in, who was turned away, and who is waiting at the door. */
+#prefs .guest { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 12px; }
+#prefs .guest + .guest { border-top: 1px solid var(--set-line); }
+#prefs .guest__ico { flex: none; width: 18px; height: 18px; color: var(--text-off); }
+#prefs .guest[data-ok='1'] .guest__ico { color: var(--set-teal); }
+#prefs .guest__copy { flex: 1; min-width: 0; }
+#prefs .guest__copy b { display: block; font-size: 13.5px; line-height: 18px; font-weight: 600; }
+#prefs .guest__copy small { display: block; font-size: 11px; line-height: 15px; color: var(--text-off); }
+#prefs .guest .mini { flex: none; }
+#prefs .guest[data-asking='1'] .guest__copy small { color: var(--text); }
+#prefs #lanGuests:empty::before {
+  content: 'None yet. The first time a device connects, Relay asks you about it.';
+  display: block; padding: 12px; font-size: 12px; line-height: 17px; color: var(--text-off);
 }
-.lanpw__cancel:hover { color: inherit; }
+.ask__who { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; color: var(--text-muted); font-size: 13px; }
+.ask__who .lanip { font-family: 'IBM Plex Mono Relay', 'Cascadia Mono', Consolas, monospace; font-size: 20px; line-height: 26px; font-weight: 600; color: var(--text); }
+#guestDlg:focus { outline: none; }
+#prefs .lanrows + .snote { padding-top: 10px; border-top: 1px solid var(--set-line); }
 
 /* ==== The orb, smaller, with the network around it ====
    The orb was the heaviest thing in the window by far. About two thirds of
@@ -8533,7 +8757,7 @@ canvas.blob__body {
 #prefs .mc__name b { min-width: 0; }
 #prefs .mc__name .xp__logo { width: 13px; height: 13px; }
 #prefs .mc__why { grid-column: 2 / -1; margin: 0; font-size: 11.5px; line-height: 1.4; color: #ef6b6b; }
-#prefs .mc__none { padding: 14px 12px; margin: 0; }
+#prefs .scard.mc > .mc__none { padding: 14px 12px; margin: 0; }
 #prefs .mc__acts { padding-top: 10px; border-top: 1px solid rgb(var(--wash) / 0.06); justify-content: flex-end; gap: 14px; }
 #prefs .mc__sum { margin-right: auto; font-size: 11.5px; color: var(--text-off); }
 #prefs .mc__said { padding: 0 12px; margin: 0; }
@@ -9030,3 +9254,79 @@ canvas.blob__body {
 #prefs #addProv [data-pick='firefox'] .prov__mark { width: 33px; height: 33px; }
 #acctDlg .addacct__hero[data-provider='firefox'] .addacct__mark { width: 36px; height: 36px; }
 #prefs .xp__logo--firefox, :root[data-theme='white'] #prefs .xp__logo--firefox { color: var(--brand-ff); }
+
+/* -------------------------------------------------------- Proton VPN */
+/* As Firefox VPN above, in Proton VPN's green. */
+#prefs .screen[data-prov] .prov[data-provider="proton"] .prov__badge { background: var(--set-card2); }
+#prefs .screen[data-prov] .prov[data-provider="proton"] .prov__mark { color: var(--text); }
+#prefs .prov__badge--pv { background: var(--set-card2); }
+#prefs .prov__badge--pv .prov__mark { width: 24px; height: 24px; color: var(--text); }
+#prefs .screen[data-prov="proton"] .prov:not([data-provider="proton"]) { display: none; }
+#acctDlg .addacct__hero[data-provider='proton'] .addacct__badge { background: var(--set-card2); }
+#acctDlg .addacct__hero[data-provider='proton'] .addacct__mark { color: var(--text); }
+#prefs .xp__logo--proton { color: var(--text-off); }
+:root { --brand-pv: #66deb1; --tile-pv: #0d3527; --ink-pv: #66deb1; }
+:root[data-theme='white'] { --brand-pv: #15845c; }
+.prov[data-provider='proton'], .addacct__hero[data-provider='proton'],
+[data-provider='proton'], [data-pick='proton'] {
+  --brand: var(--brand-pv); --tile: var(--tile-pv); --ink: var(--ink-pv);
+}
+#prefs #addProv [data-pick='proton'] .prov__mark { width: 33px; height: 33px; }
+#acctDlg .addacct__hero[data-provider='proton'] .addacct__mark { width: 36px; height: 36px; }
+#prefs .xp__logo--proton, :root[data-theme='white'] #prefs .xp__logo--proton { color: var(--brand-pv); }
+
+/* ---------------------------------------------- Testing servers, landing
+   A country that has just answered comes to the top of the list (see
+   liftCountry in app.js). Its card warms with the time's own colour for a
+   moment and settles, so the eye can find the row that moved without the
+   list blinking; the time sits in front of the line until the run ends. */
+#picker #list .row__live {
+  font-weight: 700;
+  margin-right: 6px;
+  color: var(--ok);
+}
+#picker #list .row__live::before {
+  content: '';
+  display: inline-block;
+  width: 6px; height: 6px;
+  margin: 0 5px 1px 0;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+#picker #list .row__live[data-level='mid'] { color: #f5b942; }
+#picker #list .row__live[data-level='high'] { color: #ff7b7b; }
+#picker[data-look='new'] #list .row__live[data-level='low'] { color: var(--set-teal, var(--ok)); }
+#picker #list .group.is-landed { animation: landed 1200ms var(--ease); }
+@keyframes landed {
+  0%   { border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+         background: color-mix(in srgb, var(--ok) 9%, transparent); }
+  100% { }
+}
+@media (prefers-reduced-motion: reduce) {
+  #picker #list .group.is-landed { animation: none; }
+}
+
+/* ------------------------------------------------- the relay, switched on
+   Not only the chip: the top of the card it sits in - where the country is
+   chosen, which is what the relay now carries - and Testing servers, which
+   with the relay on dials from the server, take the chip's green line. It
+   fades in with the chip rather than snapping, and after it. */
+:root { --relay-line: rgb(111 227 200 / 0.85); }
+:root[data-theme='white'] { --relay-line: rgb(12 156 130 / 0.85); }
+.home-card__top::after {
+  content: '';
+  position: absolute; inset: 0; z-index: 2;
+  border-radius: 18px 18px 0 0;
+  box-shadow: inset 0 0 0 1.5px var(--relay-line);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 420ms var(--ease) 200ms;
+}
+.home-card.stack[data-relay='on'] .home-card__top::after { opacity: 1; }
+#picker .qpill[data-relay='on']:not([data-busy='1']):not([data-phase='done']) {
+  box-shadow: inset 0 0 0 1.5px var(--relay-line);
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-card__top::after { transition: none; }
+}

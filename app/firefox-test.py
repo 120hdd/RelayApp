@@ -281,6 +281,7 @@ def main():
         check('Firefox\'s exits send the name and speak HTTP/1.1', e.sni is True)
         check('LocalExit still has none', px.LocalExit('127.0.0.1', 1).authz() == '')
 
+        import ssl
         seen = {}
 
         class Ctx:
@@ -308,12 +309,94 @@ def main():
             except OSError:
                 pass
             check('and without it for everyone else (it always did)', seen.get('name', 1) is None, seen)
+
+            # Windscribe is called by its name first: on some lines uploads
+            # never finish without it. A line that cuts the name still gets a
+            # connection, whichever way it cuts.
+            asked = []
+
+            class Served:
+                def getpeercert(self):
+                    return {'subjectAltName': (('DNS', '*.totallyacdn.com'),)}
+
+            class Line:
+                def __init__(self, named):
+                    self.named = named
+
+                def wrap_socket(self, raw, server_hostname=None):
+                    asked.append(server_hostname)
+                    if server_hostname and self.named:
+                        raise self.named
+                    return Served()
+
+                def fail(self):
+                    raise self.named
+
+            def windscribe_exit(named):
+                asked.clear()
+                px._unnamed_until.clear()
+                w = px.Exit('1.2.3.4', 443, 'nl-024.totallyacdn.com', 'u', 'p')
+                w.ctx = Line(named)
+                return w
+
+            w = windscribe_exit(None)
+            w.connect()
+            check('Windscribe is asked by its name', asked == ['nl-024.totallyacdn.com'], asked)
+            check('...and still takes plain requests', w.connect_only is False)
+            for how, cut in (
+                    ('hangs up', ConnectionResetError('cut')),
+                    ('hangs up inside TLS', ssl.SSLEOFError(8, 'EOF')),
+                    ('answers with a page of its own',
+                     ssl.SSLError(1, '[SSL: WRONG_VERSION_NUMBER]')),
+                    ('says nothing', TimeoutError('timed out'))):
+                w = windscribe_exit(cut)
+                w.connect()
+                w.connect()
+                check(f'a line that {how} at the name: without it, and '
+                      f'remembered',
+                      asked == ['nl-024.totallyacdn.com', None, None], asked)
+            other = px.Exit('1.2.3.5', 443, 'de-040.totallyacdn.com', 'u', 'p')
+            other.ctx = w.ctx
+            other.connect()
+            check('...and for the next server on that line too',
+                  asked[3:] == [None], asked)
+            other = px.Exit('1.2.3.5', 443, 'de-040.totallyacdn.com', 'u', 'p',
+                            bind='192.0.2.7')
+            other.ctx = w.ctx
+            other.connect()
+            check('...but not for another line',
+                  asked[4:] == ['de-040.totallyacdn.com', None], asked)
+            del asked[3:]
+            px._unnamed_until.clear()
+            w.connect()
+            check('...and the name is tried again later',
+                  asked[3:] == ['nl-024.totallyacdn.com', None], asked)
+            w = windscribe_exit(ssl.SSLCertVerificationError('not theirs'))
+            try:
+                w.connect()
+                refused = False
+            except ssl.SSLCertVerificationError:
+                refused = True
+            check('a wrong certificate is refused, not asked again',
+                  refused and len(asked) == 1, asked)
+            # A server that is down is down with and without its name, and
+            # that says nothing about the line.
+            w = windscribe_exit(None)
+            w.ctx.wrap_socket = lambda raw, server_hostname=None: (
+                asked.append(server_hostname), Line(TimeoutError()).fail())
+            try:
+                w.connect()
+            except OSError as e:
+                why = str(e)
+            check('a dead server is not taken for a cut name',
+                  asked == ['nl-024.totallyacdn.com', None]
+                  and why.startswith('filtered here')
+                  and not px._unnamed_until, (asked, why))
         finally:
             px.dial = real_dial
 
         # The chain Mozilla serves ends at a root Windows does not carry; the
         # PEM in the worker has to be a certificate OpenSSL accepts.
-        import ssl
         ctx = ssl.create_default_context()
         before = ctx.cert_store_stats()['x509_ca']
         ctx.load_verify_locations(cadata=px.FASTLY_ROOT)
@@ -332,6 +415,40 @@ def main():
               firefoxwindow.Window.FLAG == firefoxwindow.FLAG
               and nordwindow.Window.FLAG == nordwindow.FLAG
               and firefoxwindow.Window.PREFIX != nordwindow.Window.PREFIX)
+
+        print('the page on the bare line')
+        import linepage
+        cdn = 'cdn.accounts.firefox.com'
+        known = linepage.HOSTS[cdn][0]
+        real = (linepage.by_system, linepage.by_doh, linepage.prove,
+                linepage.HEAD_START)
+        linepage.HEAD_START = 0.05
+
+        def lost(_host):
+            raise OSError('no answer')
+
+        def found(system, doh, good):
+            def prove(_host, ip):
+                if ip != good:
+                    raise OSError('not Mozilla')
+            linepage.by_system = system
+            linepage.by_doh, linepage.prove = doh, prove
+            return linepage.search(cdn)
+        try:
+            check('an honest resolver is used',
+                  found(lambda h: ['5.5.5.5'], lost, '5.5.5.5') == '5.5.5.5')
+            check('a forged private address is not',
+                  found(lambda h: ['10.10.34.35'], lost, known) == known)
+            check('nor a public block page',
+                  found(lambda h: ['6.6.6.6'], lost, known) == known)
+            check('no answer at all falls to the known address',
+                  found(lost, lost, known) == known)
+            check('and a moved one to DoH',
+                  found(lost, lambda h: ['7.7.7.7'], '7.7.7.7') == '7.7.7.7')
+            check('nothing proved is nothing', found(lost, lost, 'x') is None)
+        finally:
+            (linepage.by_system, linepage.by_doh, linepage.prove,
+             linepage.HEAD_START) = real
 
     print()
     print(f'{len(PASS)} passed, {len(FAIL)} failed')

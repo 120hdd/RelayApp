@@ -47,7 +47,7 @@ func ListenLoopback(port int) (net.Listener, error) {
 // round, so a stranger on the same Wi-Fi gets nothing even if the listener
 // were ever opened wider than the loopback.
 func NewPortProxy(e *Exit) *LANProxy {
-	p := NewLANProxy(NewExitBackend(e), "")
+	p := NewLANProxy(NewExitBackend(e), nil)
 	p.allow = func(ip net.IP) bool { return ip.IsLoopback() }
 	return p
 }

@@ -91,6 +91,16 @@ def _connected(p):
          "document.getElementById('exitPlace').textContent = 'Frankfurt, DE'")
 
 
+def _marked(p):
+    """The GitHub mark in the line over the orb, held there by a download.
+
+    It comes 0.9 s after connecting and takes 1.5 s to open (mark.js).
+    """
+    _connected(p)
+    p.do("state.mode = 'on'; render()", 1.1)
+    p.do("relayMark.feed(6e6); relayMark.feed(6e6)", 2.0)
+
+
 def _crowded(p):
     """The same window with the longest text it will ever hold.
 
@@ -178,6 +188,162 @@ def _states(p):
             break
         time.sleep(0.25)
     time.sleep(0.4)
+
+
+def _many(p):
+    """One to six providers behind a country, the largest counts and the
+    longest names. A copy has only the providers its accounts bring, so the
+    fifth sign - where the logos turn into three and a "+2" - may never be on
+    screen here. Every name has to fit whole, and every row be one height."""
+    p.do("""(() => {
+      window.__manyWas = state.countries;
+      const keys = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'sixth'];
+      const say = [
+        ['us', 'United States', 24, 1316, 5, 405], ['de', 'Germany', 3, 58, 4, 142],
+        ['nl', 'Netherlands', 2, 8, 3, 131], ['ba', 'Bosnia and Herzegovina', 1, 4, 2, 1288],
+        ['uz', 'Uzbekistan', 1, 1, 1, null], ['ca', 'Canada', 12, 112, 6, 290],
+        ['ae', 'United Arab Emirates', 2, 36, 5, 188], ['tt', 'Trinidad and Tobago', 2, 14, 5, 344],
+      ];
+      state.countries = say.map(([code, name, cities, count, n, ping]) => ({
+        code, name, alias: '', cities, count, best: null,
+        cityList: Array.from({ length: cities }, (_, i) => ({
+          code: 'c' + i, name: 'City ' + i, count: 1, by: {} })),
+        by: Object.fromEntries(keys.slice(0, n).map((k) => [k, 1])),
+        tested: ping ? 1 : 0, ok: ping ? 1 : 0, refused: 0, ping,
+      }));
+      document.getElementById('list').dataset.key = '';
+      drawList('');
+    })()""", 0.6)
+    got = p.ask("""(() => {
+      const rows = [...document.querySelectorAll('#list .group > .row')];
+      const cut = (e) => e.scrollWidth > e.clientWidth;
+      return JSON.stringify({
+        heights: [...new Set(rows.map((r) => r.getBoundingClientRect().height))],
+        cut: rows.filter((r) => cut(r.querySelector('.row__name'))
+          || cut(r.querySelector('.row__meta'))).map((r) => r.dataset.code),
+        signs: rows.map((r) => r.dataset.code + ' ' + r.querySelectorAll('.row__tag').length
+          + (r.querySelector('.row__more') || { textContent: '' }).textContent),
+      });
+    })()""")
+    _out(f'  picker-many            {got}')
+
+
+def _unmany(p):
+    p.do("""(() => {
+      state.countries = window.__manyWas;
+      document.getElementById('list').dataset.key = ''; drawList('');
+    })()""", 0.3)
+    _shut_picker(p)
+
+
+def _landing(p):
+    """Testing servers part-way: three countries from the bottom of the list
+    have answered, and each has come up to the top with its time in front of
+    its line, the latest first. Fed to the page rather than run - the demo's
+    pings land in half a second, which is no moment to photograph - with
+    the same events the engine sends."""
+    for _ in range(20):
+        if (p.ask("document.querySelectorAll('#list .group').length") or 0) >= 12:
+            break
+        time.sleep(0.15)
+    p.do("""(() => {
+      window.__sortWas = state.sortBy;
+      document.getElementById('list').scrollTop = 0;
+      const codes = [...document.querySelectorAll('#list .group > .row')]
+        .map((r) => r.dataset.code).filter((c) => c && c !== 'auto');
+      window.__landing = codes.slice(-3).reverse();
+      state.testing = 'quick';
+      state.landed = [];
+      paintTesting(); paintQuick();
+    })()""", 0.1)
+    for i, ms in enumerate((212, 64, 131)):
+        p.do(f"""window.onReach({{ phase: 'pinging', done: {i + 1}, total: 16,
+          file: 'demo-{i}.ovpn', country: window.__landing[{i}],
+          result: {{ ok: null, ms: {ms} }} }})""", 0.55)
+    time.sleep(0.4)
+
+
+def _landed(p):
+    """And the run over: the list slides into fastest first and the sort
+    turns to Ping by itself. Times are given to a few countries so the order
+    has something to say."""
+    _landing(p)
+    p.do("""(() => {
+      const times = { [window.__landing[0]]: 212, [window.__landing[1]]: 64,
+                      [window.__landing[2]]: 131 };
+      const countries = state.countries.map((c) => Object.assign({}, c,
+        times[c.code] ? { tested: 1, ok: 1, ping: times[c.code] } : {}));
+      window.onReachDone({ ok: true, code: 'quick', answered: 3, tested: 16,
+                           refused: 0, countries });
+    })()""", 1.2)
+
+
+def _unlanded(p):
+    p.do("""(() => {
+      state.landed = null; state.testing = null;
+      state.sortBy = window.__sortWas || 'ping';
+      window.pywebview.api.setSort(state.sortBy);
+      paintSort(); paintTesting(); paintQuick();
+      document.getElementById('list').dataset.key = ''; drawList('');
+    })()""", 0.3)
+    _shut_picker(p)
+
+
+def _providers_changed(p):
+    """A country's servers opened, then one of its two providers switched
+    off in Accounts. The servers shown when it is opened again have to be
+    the remaining provider's: they were the old set's, cached, until a
+    search happened to redraw the list. Said on the console as well as
+    photographed, since a picture of the right list looks like the wrong."""
+    for _ in range(20):
+        if (p.ask("document.querySelectorAll('#list .group').length") or 0) >= 12:
+            break
+        time.sleep(0.15)
+    p.do("""(async () => {
+      const both = state.countries.find((c) => Object.keys(c.by || {}).length > 1
+                                        && (c.cityList || []).length <= 1);
+      window.__prov = { code: both && both.code,
+        // What Accounts has ticked now, to put back after: the boxes, since
+        // state.providers is empty until Accounts has been opened once.
+        was: PROVIDER_KEYS.filter((k) => {
+          const b = document.getElementById('use' + k[0].toUpperCase() + k.slice(1));
+          return b && !b.disabled && (b.checked || !(state.providers || []).length);
+        }) };
+      if (!both) return;
+      await toggleExits(both.code, document.querySelector(`#list .group > .row[data-code="${both.code}"]`));
+      const off = Object.keys(both.by)[0];
+      window.__prov.off = off;
+      window.__prov.before = [...new Set([...document.querySelectorAll('.exits .exit .row__tag')]
+        .map((t) => t.dataset.provider))];
+      const keep = Object.keys(both.by).filter((k) => k !== off);
+      for (const k of PROVIDER_KEYS) {
+        const b = document.getElementById('use' + k[0].toUpperCase() + k.slice(1));
+        if (b) b.checked = keep.includes(k);
+      }
+      try { await commitUse(); } catch (e) { window.__prov.error = String(e); }
+      await toggleExits(both.code, document.querySelector(`#list .group > .row[data-code="${both.code}"]`));
+      window.__prov.shown = [...new Set([...document.querySelectorAll('.exits .exit .row__tag')]
+        .map((t) => t.dataset.provider))];
+      window.__prov.done = true;
+    })()""", 0.5)
+    for _ in range(40):
+        if p.ask("!!(window.__prov && (window.__prov.done || !window.__prov.code))"):
+            break
+        time.sleep(0.25)
+    got = p.ask("JSON.stringify(window.__prov || {})")
+    _out(f'  providers-changed      {got}')
+
+
+def _providers_back(p):
+    p.do("""(async () => {
+      const was = (window.__prov || {}).was || [];
+      for (const k of PROVIDER_KEYS) {
+        const b = document.getElementById('use' + k[0].toUpperCase() + k.slice(1));
+        if (b) b.checked = was.includes(k);
+      }
+      if (was.length) await commitUse();
+    })()""", 1.5)
+    _shut_picker(p)
 
 
 def _shut_picker(p):
@@ -315,6 +481,49 @@ def _setup_unfail(p):
 _RELAY_ON = ("relay.info={hasKey:true,on:true,host:'46.29.34.53',transport:'ss',"
              "port:8389,keyHead:'relay://eyJ2IjoxLCJob3N0IjoiNDYuMjkuMzQu',"
              "hasClient:true,carrying:false};relayPaintChip()")
+
+
+# Sharing, with an answer of our own in place of the firewall's and the
+# network's: turning it on for a photograph would ask for administrator rights.
+_GUESTS = ("[{id:'a',ip:'192.168.100.37',kind:'Android',ok:true,now:true},"
+           "{id:'b',ip:'192.168.100.112',kind:'Apple',ok:true,now:false},"
+           "{id:'c',ip:'192.168.100.8',kind:'',ok:false,now:false}]")
+_ASKING = "[{id:'d',ip:'192.168.100.140',kind:'iPhone',at:1}]"
+_SHARED = ("api_=window.pywebview.api;"
+           "shareWas=shareWas||api_.lanShareState;"
+           "api_.lanShareState=async()=>({on:true,port:state.port,"
+           "addrs:['192.168.100.105','192.168.100.104'],adapters:["
+           "{ip:'192.168.100.105',name:'Wi-Fi'},{ip:'192.168.100.104',name:'Ethernet 2'}],"
+           "firewall:'%s',listening:true,clients:%d,guests:%s,asking:%s})")
+
+
+def _sharing(way=None, firewall='ok', clients=2, down=False, guests='[]',
+             asking='[]', later=False):
+    def enter(p):
+        p.do("var shareWas=window.shareWas, api_;"
+             + _SHARED % (firewall, clients, guests, asking), 0.2)
+        p.do("state.mode='on'", 0.1)
+        _prefs(p)
+        # Opening the sheet read the real settings; said again over them.
+        p.do("lanPane.take({lanShare:true})", 0.1)
+        p.click('.menu__row[data-goto="share"]', 0.9)
+        if later:
+            p.do("document.getElementById('guestDlg').dispatchEvent("
+                 "new Event('cancel',{cancelable:true}))", 0.4)
+        if way:
+            p.click(f'#lanFor [data-for="{way}"]', 0.5)
+        if down:
+            p.do("var b_=document.getElementById('prefsBody');"
+                 "b_.scrollTop=b_.scrollHeight", 0.3)
+    return enter
+
+
+def _shut_sharing(p):
+    p.do("var api_=window.pywebview.api;api_.lanShareState=shareWas;"
+         "state.mode='off';lanPane.heard([])", 0.1)
+    p.do("document.getElementById('lanFor').querySelector('[data-for=iphone]').click()", 0.1)
+    _shut_prefs(p)
+    p.do("refreshPrefs()", 0.4)
 
 
 def _log(p):
@@ -504,6 +713,24 @@ def _testing_running(p):
          "said(document.getElementById('reachSaid'), 'Handshake 1,204 of 2,141…');", 0.9)
 
 
+def _testing_ask(p):
+    """Pressed once while it runs: STOP? for two seconds, no narrower than
+    it was. Held here, because a photograph takes longer than that."""
+    _testing_running(p)
+    p.do("document.getElementById('quickRun').click();"
+         "clearTimeout(state.quickAsk);", 0.6)
+    # Its red runs out as it asks: stopped half way, where both faces show.
+    p.do("document.getElementById('quickRun').getAnimations({subtree: true})"
+         ".forEach(a => { a.pause(); a.currentTime = 1150; });", 0.3)
+
+
+def _testing_stopping(p):
+    """Pressed a second time: Stopping, with the light going round in red,
+    until what is in the air has landed."""
+    _testing_running(p)
+    p.do("stopQuick();", 1.2)
+
+
 def _testing_done(p):
     """The end of the run: a tick and what it found, for a moment."""
     _picker(p)
@@ -519,7 +746,8 @@ def _testing_tip(p):
 
 
 def _shut_testing(p):
-    p.do("clearTimeout(state.quickTick); state.testing = null; state.quickResult = '';"
+    p.do("unaskStop(); state.quickAskUntil = state.quickStopUntil = 0; state.quickStopping = false;"
+         "clearTimeout(state.quickTick); state.testing = null; state.quickResult = '';"
          "const t = document.getElementById('quickTip'); t.style.opacity = ''; t.style.transform = '';"
          "document.getElementById('quickRun').dataset.phase = '';"
          "said(document.getElementById('reachSaid'), ''); paintQuick();"
@@ -549,6 +777,39 @@ def _accounts_nordvpn(p):
     })()""", 0.8)
 
 
+def _accounts_proton(p):
+    """Proton's own page with an account on it: Servers per city above Get.
+    A stubbed row, as Nord's."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      acct.rows = [
+        {id: 'p1', provider: 'proton', providerName: 'Proton VPN',
+         label: 'someone@example.com', username: 'someone@example.com',
+         active: true, hasPassword: false, signedIn: true, health: null},
+      ];
+      acctPaint();
+      showScreen('proton');
+    })()""", 0.8)
+
+
+def _accounts_surfshark(p):
+    """Surfshark's own page with an account on it: Addresses per server, the
+    stepper Get servers reads (app/quickpin.py), above Get and Pin. A stubbed
+    row, painted by the page's own acctPaint, as Nord's."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      acct.rows = [
+        {id: 's1', provider: 'surfshark', providerName: 'Surfshark',
+         label: 'Surfshark', username: 'demo-alpha',
+         active: true, hasPassword: true, signedIn: true, health: null},
+      ];
+      acctPaint();
+      showScreen('surfshark');
+    })()""", 0.8)
+
+
 def _accounts_firefox(p):
     """Firefox VPN's own page with an account on it. Its servers arrive pinned
     like NordVPN's, and there is no per-city choice: Mozilla lists one a
@@ -566,8 +827,23 @@ def _accounts_firefox(p):
     })()""", 0.8)
 
 
+def _accounts_proton(p):
+    """Proton VPN's own page with an account on it, stubbed as Firefox's."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      acct.rows = [
+        {id: 'p1', provider: 'proton', providerName: 'Proton VPN',
+         label: 'someone@example.com', username: 'someone@example.com',
+         active: true, hasPassword: false, signedIn: true, health: null},
+      ];
+      acctPaint();
+      showScreen('proton');
+    })()""", 0.8)
+
+
 def _add_picker(p):
-    """Add account: one row per provider, four of them now."""
+    """Add account: one row per provider, five of them now."""
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
     p.do("showScreen('addprov')", 0.6)
@@ -582,6 +858,21 @@ def _add_nordvpn(p):
     p.do("acctSetProvider('nordvpn'); acctShowForm(true)", 0.8)
 
 
+def _add_surfshark(p):
+    """The add sheet for Surfshark, as it opens: its own page, like NordVPN's,
+    and a second way under the button. Opened in its own call: showModal and a
+    read in one would deadlock."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("acctSetProvider('surfshark'); acctShowForm(true)", 0.8)
+
+
+def _add_surfshark_typed(p):
+    """The same sheet with the service login typed in instead."""
+    _add_surfshark(p)
+    p.do("sfManual(true)", 0.4)
+
+
 def _add_firefox(p):
     """The add sheet for Firefox VPN: no fields of ours, the login is
     Mozilla's own page. Opened in its own call: showModal and a read in one
@@ -589,6 +880,30 @@ def _add_firefox(p):
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
     p.do("acctSetProvider('firefox'); acctShowForm(true)", 0.8)
+
+
+def _add_proton(p):
+    """The add sheet for Proton VPN: a username and a password."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("acctSetProvider('proton'); acctShowForm(true)", 0.8)
+
+
+def _proton_captcha(p):
+    """The sheet Proton's captcha is laid over, before it is there."""
+    _add_proton(p)
+    p.do("document.getElementById('pvCapDlg').showModal()", 0.8)
+
+
+def _proton_code(p):
+    """The same sheet asking only for the two-factor code."""
+    _add_proton(p)
+    p.do("pvAsk2fa(true)", 0.5)
+
+
+def _shut_proton_captcha(p):
+    p.do("document.getElementById('pvCapDlg').close(); pvAsk2fa(false)", 0.3)
+    _shut_add_nordvpn(p)
 
 
 def _shut_add_nordvpn(p):
@@ -664,6 +979,7 @@ SCENES = [
     ('main-dead', _dead_mark, _no_dead_mark),
     ('main-busy', _busy, _idle),
     ('main-on', _connected, _idle),
+    ('main-on-mark', _marked, _idle),
     ('main-on-details', lambda p: (_connected(p), _details(p)),
      lambda p: (_details(p), _idle(p))),
     # Left dirty on purpose: the next scene reloads the page, and the long
@@ -677,8 +993,12 @@ SCENES = [
      lambda p: (_unscroll(p), _shut_picker(p))),
     ('picker-exits', lambda p: (_picker(p), _exits(p)), _shut_picker),
     ('picker-states', lambda p: (_picker(p), _states(p)), _shut_picker),
+    ('picker-many', lambda p: (_picker(p), _many(p)), _unmany),
     ('picker-sorted', lambda p: (_picker(p), _sorted(p)),
      lambda p: (_unsorted(p), _shut_picker(p))),
+    ('picker-providers', lambda p: (_picker(p), _providers_changed(p)), _providers_back),
+    ('picker-landing', lambda p: (_picker(p), _landing(p)), _unlanded),
+    ('picker-landed', lambda p: (_picker(p), _landed(p)), _unlanded),
     ('prefs', _prefs, _shut_prefs),
     ('prefs-working', _prefs_working, _shut_prefs_working),
     ('log', _log, _shut_log),
@@ -702,6 +1022,17 @@ SCENES = [
     ('setup-failed', _setup_failed, _setup_unfail),
     ('setup-proxy', _setup_proxy, _setup_unfail),
     ('main-relay-on', lambda p: p.do(_RELAY_ON, 0.6), lambda p: p.do('relayRefresh()', 0.4)),
+    ('picker-relay-on', lambda p: (p.do(_RELAY_ON, 0.4), _picker(p)),
+     lambda p: (_shut_picker(p), p.do('relayRefresh()', 0.4))),
+    ('share-on', _sharing(guests=_GUESTS), _shut_sharing),
+    ('share-asks', _sharing(asking=_ASKING), _shut_sharing),
+    ('share-waiting', _sharing(guests=_GUESTS, asking=_ASKING, later=True), _shut_sharing),
+    ('share-blocked', _sharing(firewall='missing', clients=0), _shut_sharing),
+    ('share-iphone', _sharing('iphone', down=True), _shut_sharing),
+    ('share-android', _sharing('android', down=True), _shut_sharing),
+    ('share-windows', _sharing('windows', down=True), _shut_sharing),
+    ('share-mac', _sharing('mac', down=True), _shut_sharing),
+    ('share-telegram', _sharing('telegram', down=True), _shut_sharing),
     ('relay-sheet', lambda p: p.do('relaySheet(true)', 0.8),
      lambda p: p.do("document.getElementById('relayDlg').close()")),
     ('main-proxy-ask', lambda p: p.do("proxyAsk(document.getElementById('act'),"
@@ -713,13 +1044,23 @@ SCENES = [
     ('captcha-2fa', _captcha_2fa, _shut_captcha_2fa),
     ('accounts-plan', _accounts_plan, _shut_accounts_plan),
     ('testing-running', _testing_running, _shut_testing),
+    ('testing-ask', _testing_ask, _shut_testing),
+    ('testing-stopping', _testing_stopping, _shut_testing),
     ('testing-done', _testing_done, _shut_testing),
     ('testing-tip', _testing_tip, _shut_testing),
     ('accounts-nordvpn', _accounts_nordvpn, _shut_accounts_plan),
+    ('accounts-surfshark', _accounts_surfshark, _shut_accounts_plan),
+    ('accounts-proton', _accounts_proton, _shut_accounts_plan),
     ('add-picker', _add_picker, _shut_accounts_plan),
+    ('add-surfshark', _add_surfshark, _shut_add_nordvpn),
+    ('add-surfshark-typed', _add_surfshark_typed, _shut_add_nordvpn),
     ('add-nordvpn', _add_nordvpn, _shut_add_nordvpn),
     ('accounts-firefox', _accounts_firefox, _shut_accounts_plan),
     ('add-firefox', _add_firefox, _shut_add_nordvpn),
+    ('accounts-proton', _accounts_proton, _shut_accounts_plan),
+    ('add-proton', _add_proton, _shut_add_nordvpn),
+    ('captcha-proton', _proton_captcha, _shut_proton_captcha),
+    ('code-proton', _proton_code, _shut_proton_captcha),
     # The last thing in Settings, so below the fold: scrolled to, then
     # shown asking, as it does when a connection is up.
     ('prefs-reset', lambda p: (_prefs(p), p.do(
@@ -739,6 +1080,55 @@ SCENES = [
         "window.onFailed({kind: 'relay-api', detail: 'relay-api: the connection "
         "to your server was cut during the secure handshake'})", 0.8),
      lambda p: (p.do("proxyAskGone(); window.pywebview.api.notify = window.__notify"), _idle(p))),
+    # A server that turned the account away, with the wait counting down.
+    ('main-turned-away', lambda p: p.do(
+        "window.__notify = window.pywebview.api.notify;"
+        "window.pywebview.api.notify = () => null;"
+        "window.onFailed({kind: 'turned-away', refusedBy: ['nordvpn'], detail:"
+        " 'turned-away: 1 of 1 refused this account; wait 238s'})", 0.8),
+     lambda p: (p.do("window.pywebview.api.notify = window.__notify"), _idle(p))),
+    # A connect this PC's own firewall stopped: said as that, with the reset.
+    ('main-blocked-here', lambda p: p.do(
+        "window.__notify = window.pywebview.api.notify;"
+        "window.pywebview.api.notify = () => null;"
+        "window.onFailed({kind: 'all-refused', detail:"
+        " 'all-refused: 1 blocked on this PC'})", 0.8),
+     lambda p: (p.do("window.pywebview.api.notify = window.__notify"), _idle(p))),
+    # The Iranian sites, with lines of the person's own. setSplit stubbed:
+    # what is added here is not to be saved.
+    ('prefs-iran', lambda p: (_prefs(p), p.do(
+        "window.__setSplit = window.pywebview.api.setSplit;"
+        "window.__split = JSON.parse(JSON.stringify(state.split));"
+        "window.pywebview.api.setSplit = async (s) => ({ ok: true, split: s,"
+        " rejected: [], applied: 'next' });"
+        "showScreen('iran')", 1.0), p.do(
+        "document.getElementById('iranSite').value ="
+        " 'https://my-shop.example/cart, 9.9.9.0/24, digikala.ir, not a site';"
+        "document.getElementById('iranSiteAdd').click()", 1.8)),
+     lambda p: (p.do("splitPane.take({ split: window.__split });"
+                     "window.pywebview.api.setSplit = window.__setSplit;"
+                     "document.getElementById('iranSite').value = '';"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
+    # Iranian sites and what it says of Leak protection, on and off.
+    ('prefs-leak-on', lambda p: (_prefs(p), p.do(
+        "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
+        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "paintPrivacy({ ...state.privacy, webrtc: true });"
+        "showScreen('routing');"
+        "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
+     lambda p: (p.do("paintPrivacy(window.__priv); splitPane.take({ split: window.__split });"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
+    ('prefs-leak-off', lambda p: (_prefs(p), p.do(
+        "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
+        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "paintPrivacy({ ...state.privacy, webrtc: false });"
+        "showScreen('routing');"
+        "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
+     lambda p: (p.do("paintPrivacy(window.__priv); splitPane.take({ split: window.__split });"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
+    ('prefs-report', lambda p: (_prefs(p), p.do("showScreen('report')", 1.5)),
+     lambda p: (p.do("document.getElementById('reportText').value = '';"
+                     "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-reset-called', lambda p: p.do('openReset()', 1.2), _shut_prefs),
     ('export-relay', *_relay_screen('export')),
     ('export-relay-ws', *_relay_screen('export', ss=False)),

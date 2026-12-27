@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,8 +26,8 @@ func (w *reachWorld) install(t *testing.T, dead map[string]bool, noPing map[stri
 	t.Helper()
 	oldAsk, oldTLS, oldPing := askOne, tlsCheck, ping1
 	t.Cleanup(func() { askOne, tlsCheck, ping1 = oldAsk, oldTLS, oldPing })
-	ping1 = func(addr string, _ time.Duration) error {
-		if noPing[addr] {
+	ping1 = func(s Server, _ time.Duration) error {
+		if noPing[s.Addr] {
 			return errors.New("no answer")
 		}
 		return nil
@@ -174,5 +175,74 @@ func TestLoginRunNeedsAnAccountAndNeverMoreThanFourAtOnce(t *testing.T) {
 	}
 	if len(w.signedIn) != 8 {
 		t.Fatalf("signed in to %d of 8", len(w.signedIn))
+	}
+}
+
+type hears func(string)
+
+func (h hears) OnReach(p string) { h(p) }
+
+// A run stopped part way keeps every time it got, so the list can be put in
+// order by them - and calls nothing dead that it asked only once.
+func TestAStoppedRunKeepsTheTimesItGot(t *testing.T) {
+	SetDataDir(t.TempDir())
+	EnsureDirs()
+	pool := servers("surfshark", 5)
+	w := &reachWorld{}
+	w.install(t, nil, map[string]bool{pool[3].Addr: true, pool[4].Addr: true})
+
+	yes, no, old := true, false, 900
+	at := time.Now().Unix() - 90
+	reach := map[string]ReachRec{
+		// 1 shook hands before, 2 answered a ping and then failed, 3 was
+		// alive and misses this one ping. 0 and 4 were never tried.
+		pool[1].File: {OK: &yes, Ms: &old, At: at, Check: CheckTLS},
+		pool[2].File: {OK: &no, Ms: &old, At: at, Why: "timed out"},
+		pool[3].File: {OK: &yes, Ms: &old, At: at, Check: CheckTLS},
+	}
+	stop := make(chan struct{})
+	var once sync.Once
+	tested, total, ok, _, cancelled, err := TestReach(pool, Logins{}, reach, time.Second, 24,
+		CheckTLS, hears(func(p string) {
+			if strings.Contains(p, `"done":5`) {
+				once.Do(func() { close(stop) })
+			}
+		}), stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cancelled || tested != 5 || total != 5 || ok != 2 {
+		t.Fatalf("cancelled %v, tested %d of %d, %d answered", cancelled, tested, total, ok)
+	}
+	if len(w.handshakes) != 0 {
+		t.Fatalf("handshaken after the stop: %v", w.handshakes)
+	}
+	if r := reach[pool[0].File]; !r.Answered() || r.Check != CheckPing || r.Ms == nil {
+		t.Fatalf("one that only answered a ping: %+v", r)
+	}
+	if r := reach[pool[1].File]; !r.Answered() || r.Check != CheckTLS || r.At != at || *r.Ms == old {
+		t.Fatalf("one that shook hands before: %+v", r)
+	}
+	if r := reach[pool[2].File]; r.OK == nil || *r.OK {
+		t.Fatalf("one that lately failed: %+v", r)
+	}
+	if r := reach[pool[3].File]; !r.Answered() || *r.Ms != old {
+		t.Fatalf("one missed ping killed an exit: %+v", r)
+	}
+	if r, there := reach[pool[4].File]; there {
+		t.Fatalf("one never tried, missed once: %+v", r)
+	}
+	if len(LoadReach()) != 4 {
+		t.Fatalf("on disk: %v", LoadReach())
+	}
+
+	// A bolt after it still shakes hands before it signs in.
+	logins := Logins{"surfshark": {User: "u", Password: "p"}}
+	if _, _, _, _, _, err := TestReach(pool[:1], logins, reach, time.Second, 24,
+		CheckLogin, nil, make(chan struct{})); err != nil {
+		t.Fatal(err)
+	}
+	if !contains(w.handshakes, pool[0].File) {
+		t.Fatal("a kept ping was taken for a handshake")
 	}
 }

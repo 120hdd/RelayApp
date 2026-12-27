@@ -33,12 +33,13 @@ import bisect
 import ipaddress
 import json
 import os
+import re
 
 import paths
 
 MODES = ('off', 'bypass', 'only')
 
-LISTS_DIR = os.path.join(paths.RES_DIR if paths.FROZEN else paths.DATA_DIR,
+LISTS_DIR = os.path.join(paths.RES_DIR if paths.INSTALLED else paths.DATA_DIR,
                          'lists')
 WORKER_FILE = os.path.join(paths.STATE_DIR, 'split.json')
 
@@ -154,6 +155,61 @@ def iran_lists():
     return _lines('iran-domains.txt'), _lines('iran-ipv4.txt')
 
 
+def _net(entry):
+    """The entry as a network, or None when it is a name."""
+    try:
+        return ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return None
+
+
+def iran_check(text, off=(), added=()):
+    """What somebody typed to add to the Iran preset, sorted out.
+
+    {'add': [...], 'back': [...], 'covered': [[entry, by], ...], 'bad': [...]}
+    - entries to add, as a rule keeps them; lines of the preset they had
+    taken out, to be put back; entries the list already covers, and the line
+    that does (digikala.ir is under ir); and what is not a site, an address
+    or a range, as it was typed."""
+    out = {'add': [], 'back': [], 'covered': [], 'bad': []}
+    off = {str(v) for v in off or ()}
+    domains, ranges = iran_lists()
+    names = {d: d for d in domains if d not in off}
+    nets = [(n, r) for r in ranges if r not in off for n in [_net(r)] if n]
+    for v in added or ():
+        n = _net(v)
+        if n:
+            nets.append((n, v))
+        else:
+            names[v] = v
+    # A space inside an entry is a mistake to name, not a separator.
+    for part in re.split(r'[,;\n]+', str(text or '')):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            entry = normalize(part)
+        except Invalid:
+            out['bad'].append(part)
+            continue
+        if entry in off:
+            if entry not in out['back']:
+                out['back'].append(entry)
+            continue
+        net, by = _net(entry), None
+        if net:
+            by = next((r for n, r in nets if net.subnet_of(n)), None)
+        else:
+            up = entry
+            while up and not by:
+                by, up = names.get(up), up.partition('.')[2]
+        if by:
+            out['covered'].append([entry, by])
+        elif entry not in out['add']:
+            out['add'].append(entry)
+    return out
+
+
 _IRAN_NETS = []
 
 
@@ -185,7 +241,7 @@ def iran_counts():
 
 
 def clean(settings):
-    """The four settings as they are kept, from whatever was saved or sent.
+    """The settings as they are kept, from whatever was saved or sent.
 
     Returns (split, rejected): what survived, and every entry that could not
     be a rule, as it was typed - so the window can say which and why rather
@@ -195,7 +251,7 @@ def clean(settings):
     mode = settings.get('mode')
     split = {'mode': mode if mode in MODES else 'off',
              'iran': bool(settings.get('iran', True)),
-             'apps': [], 'domains': [], 'iranOff': []}
+             'apps': [], 'domains': [], 'iranOff': [], 'iranAdd': []}
     # Lines of the Iran preset taken out of it, as they are written there.
     for value in settings.get('iranOff') or []:
         value = str(value).strip()[:120]
@@ -218,6 +274,15 @@ def clean(settings):
             continue
         if entry not in split['domains']:
             split['domains'].append(entry)
+    # And lines of the person's own put into the preset.
+    for value in settings.get('iranAdd') or []:
+        try:
+            entry = normalize(value)
+        except Invalid:
+            rejected.append(str(value))
+            continue
+        if entry not in split['iranAdd']:
+            split['iranAdd'].append(entry)
     return split, rejected
 
 
@@ -294,6 +359,10 @@ def rules(split):
         off = set(split['iranOff'])
         d = [e for e in d if e not in off]
         r = [e for e in r if e not in off]
+        # The person's own are Iranian for every purpose: a range of theirs
+        # counts when the line's DNS is asked, too.
+        for e in split['iranAdd']:
+            (r if _net(e) else d).append(e)
         entries = d + r + entries
         iran_nets = _collapse(r)[1]
     names, nets = _collapse(entries)

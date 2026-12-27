@@ -29,6 +29,7 @@ fun brandMark(provider: String): ImageVector = when (provider) {
     "windscribe" -> Glyph.windscribe
     "nordvpn" -> Glyph.nordvpn
     "firefox" -> Glyph.firefox
+    "proton" -> Glyph.proton
     else -> Glyph.surfshark
 }
 
@@ -37,6 +38,7 @@ fun brandColor(provider: String): Color = when (provider) {
     "windscribe" -> Tone.windscribe
     "nordvpn" -> Tone.nordvpn
     "firefox" -> Tone.firefox
+    "proton" -> Tone.proton
     else -> Tone.surfshark
 }
 
@@ -44,6 +46,7 @@ private fun tileOf(provider: String): Color = when (provider) {
     "windscribe" -> Color(0xFF16263C)
     "nordvpn" -> Color(0xFF10224A)
     "firefox" -> Color(0xFF3B1F0C)
+    "proton" -> Color(0xFF0D3527)
     else -> Color(0xFF0A3A3C)
 }
 
@@ -51,6 +54,7 @@ private fun inkOf(provider: String): Color = when (provider) {
     "windscribe" -> Color.White
     "nordvpn" -> Color(0xFF5B95FF)
     "firefox" -> Color(0xFFFFAB63)
+    "proton" -> Color(0xFF66DEB1)
     else -> Color(0xFF36D4CC)
 }
 
@@ -59,6 +63,7 @@ private fun fill(provider: String): Float = when (provider) {
     "windscribe" -> 0.74f
     "nordvpn" -> 0.64f
     "firefox" -> 0.66f
+    "proton" -> 0.6f
     else -> 0.62f
 }
 

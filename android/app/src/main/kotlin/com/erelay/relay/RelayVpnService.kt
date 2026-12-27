@@ -1,5 +1,6 @@
 package com.erelay.relay
 
+import kotlinx.coroutines.withTimeoutOrNull
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,7 +12,6 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import android.os.PowerManager
 import android.os.SystemClock
@@ -70,10 +70,19 @@ class RelayVpnService : VpnService() {
     private var tunFd: Int = -1
     @Volatile private var client: Client? = null
 
+    /**
+     * Which start or stop was the last one asked for. Buying a provider's pass
+     * can take most of a minute on a bad line, with no client yet for a stop
+     * to stop: without this, Cancel pressed meanwhile was followed by a
+     * connection all the same, and a second Connect by two.
+     */
+    private val asks = java.util.concurrent.atomic.AtomicInteger()
+
     // The watchdog over a tunnel that is up. See watch().
     private var watcher: Job? = null
     // Buys Mozilla's next pass while a tunnel is up: it lasts ten minutes.
-    private var fxKeeper: Job? = null
+    private var keeper: Job? = null
+    private var protonAccount = false
 
     // The sentence the tunnel came up with, said again when a stall clears
     // without the exit having changed.
@@ -83,6 +92,9 @@ class RelayVpnService : VpnService() {
         const val TAG = "Relay"
         const val ACTION_START = "com.erelay.relay.START"
         const val ACTION_STOP = "com.erelay.relay.STOP"
+
+        /** The TV has just started: wait for a network, then connect as the button would. */
+        const val ACTION_BOOT = "com.erelay.relay.BOOT"
 
         /**
          * Where the traffic was measured to come out, from the window's
@@ -114,6 +126,10 @@ class RelayVpnService : VpnService() {
         // minutes old.
         const val EXTRA_FX_USER = "fxUser"
         const val EXTRA_FX_PASSWORD = "fxPassword"
+
+        // Proton VPN's, the same: a login that lasts ten minutes.
+        const val EXTRA_PV_USER = "pvUser"
+        const val EXTRA_PV_PASSWORD = "pvPassword"
         const val EXTRA_CONFIG_DIR = "configDir"
         const val EXTRA_COUNTRY = "country"
 
@@ -200,6 +216,7 @@ class RelayVpnService : VpnService() {
         // while somebody is looking at the phone, and at once when the counts
         // say apps are failing.
         private const val WATCH_EVERY_MS = 10_000L
+        private const val BOOT_WAIT_MS = 10 * 60_000L
         private const val CHECK_EVERY_MS = 60_000L
         // A working exit answers the check in one to two seconds from Iran;
         // eight is slow enough to forgive a bad moment on the line.
@@ -223,14 +240,20 @@ class RelayVpnService : VpnService() {
         fun hostsJSON(): String =
             live?.hostsJSON() ?: """{"live":false,"rows":[]}"""
 
+        /** The connections open now, for the end of a log. */
+        fun openText(): String = live?.openText().orEmpty()
+
+        /** Tries the sites people say do not open, and writes into the log what it found. */
+        fun diagnose() { live?.diagnose() }
+
         /** Who is using the Wi-Fi share, asked of whichever tunnel is up. */
         fun lanShareJSON(): String =
-            live?.lanShareJSON() ?: """{"on":false,"port":0,"addrs":[],"clients":0}"""
+            live?.lanShareJSON() ?: """{"on":false,"port":0,"addrs":[],"clients":0,"guests":[],"asking":[]}"""
 
         /** Starts the share on the live tunnel. Throws when there is none, or the port is taken. */
-        fun startLanShare(port: Int, password: String): String {
+        fun startLanShare(ctx: android.content.Context, port: Int): String {
             val c = live ?: throw IllegalStateException("The tunnel is not up.")
-            return c.startLANShare(port.toLong(), password)
+            return c.startLANShare(port.toLong()).also { ShareGuests.follow(ctx) }
         }
 
         /**
@@ -262,6 +285,13 @@ class RelayVpnService : VpnService() {
             }
         }
 
+        /** Whether the last thing asked for was a connection, and nobody has ended it since. */
+        fun wanted(ctx: android.content.Context) =
+            ctx.getSharedPreferences("relay", MODE_PRIVATE).getBoolean("wanted", false)
+
+        private fun want(ctx: android.content.Context, on: Boolean) =
+            ctx.getSharedPreferences("relay", MODE_PRIVATE).edit().putBoolean("wanted", on).apply()
+
         /**
          * Say something on the service's behalf from somewhere that is not
          * the service - a refused permission, for instance, which the
@@ -281,6 +311,12 @@ class RelayVpnService : VpnService() {
         if (intent?.action == ACTION_SEEN) {
             // Only a better word for the notification: the tunnel is not
             // touched, which is why this is checked before anything else.
+            // Arriving after a stop it would keep the service from ending:
+            // the stop ends only what had come by then.
+            if (!wanted(this)) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
             if (exitAddress.isNotEmpty()) {
                 seenCountry = intent.getStringExtra(EXTRA_SEEN_COUNTRY).orEmpty()
                 notificationManager().notify(NOTIFICATION, notification(status))
@@ -288,18 +324,37 @@ class RelayVpnService : VpnService() {
             }
             return START_STICKY
         }
-        if (intent?.action == ACTION_STOP) {
+        // As the TV starts or wakes, and the two starts Android makes itself:
+        // for "Always-on VPN", and to bring back a service it had closed for
+        // room. Neither of those says where to.
+        if (intent == null || intent.action == ACTION_BOOT || intent.action == SERVICE_INTERFACE) {
+            startForeground(NOTIFICATION, notification("finding a network"))
+            if (intent == null && !wanted(this)) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            if (boot?.isActive != true && exitAddress.isEmpty()) boot = scope.launch { connectAtBoot() }
+            return START_NOT_STICKY
+        }
+        // Anything somebody asks for since is what counts.
+        if (!intent.getStringExtra(EXTRA_COUNTRY).orEmpty().let { bootAsks && it.isNotEmpty() }) boot?.cancel()
+        bootAsks = false
+        want(this, intent.action != ACTION_STOP)
+        val ask = asks.incrementAndGet()
+        if (intent.action == ACTION_STOP) {
             // Off the main thread: closing the stack closes every connection
             // it carries, and that froze the window for as long as it took -
             // which was the stutter on every Disconnect.
             scope.launch {
-                stopTunnel()
-                stopSelf()
+                // Not over a start that has come since: it does this itself.
+                if (ask == asks.get()) stopTunnel()
+                stopSelf(startId)
             }
             return START_NOT_STICKY
         }
 
         startForeground(NOTIFICATION, notification("finding an exit"))
+        ComebackReceiver.follow(this)
 
         // Whatever was carrying traffic a moment ago stops now.
         //
@@ -317,35 +372,37 @@ class RelayVpnService : VpnService() {
         // In the coroutine below rather than here, for the same reason as Stop:
         // this runs on the main thread and the window is drawing on it.
 
-        val user = intent?.getStringExtra(EXTRA_USER).orEmpty()
-        val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
-        val wsUser = intent?.getStringExtra(EXTRA_WS_USER).orEmpty()
-        val wsPassword = intent?.getStringExtra(EXTRA_WS_PASSWORD).orEmpty()
-        val nordUser = intent?.getStringExtra(EXTRA_NORD_USER).orEmpty()
-        val nordPassword = intent?.getStringExtra(EXTRA_NORD_PASSWORD).orEmpty()
-        val fxUser = intent?.getStringExtra(EXTRA_FX_USER).orEmpty()
-        val fxPassword = intent?.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
-        val configDir = intent?.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
-        val country = intent?.getStringExtra(EXTRA_COUNTRY) ?: "auto"
-        val only = intent?.getStringExtra(EXTRA_ONLY).orEmpty()
-        val provider = intent?.getStringExtra(EXTRA_PROVIDER) ?: "surfshark"
-        val domain = intent?.getStringExtra(EXTRA_DOMAIN).orEmpty()
-        val tunnelPassword = intent?.getStringExtra(EXTRA_TUNNEL_PASSWORD).orEmpty()
-        val edges = intent?.getStringExtra(EXTRA_EDGES).orEmpty()
-        val pin = intent?.getStringExtra(EXTRA_PIN).orEmpty()
-        val apiPassword = intent?.getStringExtra(EXTRA_API_PASSWORD).orEmpty()
+        val user = intent.getStringExtra(EXTRA_USER).orEmpty()
+        val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
+        val wsUser = intent.getStringExtra(EXTRA_WS_USER).orEmpty()
+        val wsPassword = intent.getStringExtra(EXTRA_WS_PASSWORD).orEmpty()
+        val nordUser = intent.getStringExtra(EXTRA_NORD_USER).orEmpty()
+        val nordPassword = intent.getStringExtra(EXTRA_NORD_PASSWORD).orEmpty()
+        val fxUser = intent.getStringExtra(EXTRA_FX_USER).orEmpty()
+        val fxPassword = intent.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
+        val pvUser = intent.getStringExtra(EXTRA_PV_USER).orEmpty()
+        val pvPassword = intent.getStringExtra(EXTRA_PV_PASSWORD).orEmpty()
+        val configDir = intent.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
+        val country = intent.getStringExtra(EXTRA_COUNTRY) ?: "auto"
+        val only = intent.getStringExtra(EXTRA_ONLY).orEmpty()
+        val provider = intent.getStringExtra(EXTRA_PROVIDER) ?: "surfshark"
+        val domain = intent.getStringExtra(EXTRA_DOMAIN).orEmpty()
+        val tunnelPassword = intent.getStringExtra(EXTRA_TUNNEL_PASSWORD).orEmpty()
+        val edges = intent.getStringExtra(EXTRA_EDGES).orEmpty()
+        val pin = intent.getStringExtra(EXTRA_PIN).orEmpty()
+        val apiPassword = intent.getStringExtra(EXTRA_API_PASSWORD).orEmpty()
 
         scope.launch {
             stopTunnel()
             if (provider == "surfshark") {
-                connect(user, password, wsUser, wsPassword, nordUser, nordPassword,
-                    fxUser, fxPassword, configDir, country, only)
+                connect(ask, user, password, wsUser, wsPassword, nordUser, nordPassword,
+                    fxUser, fxPassword, pvUser, pvPassword, configDir, country, only)
             } else {
-                // Server + exit does not yet reach NordVPN exits: its chain is
-                // set on the user's own server, which has no port-89 path. The
-                // provider race above is where NordVPN connects for now.
+                // Each exit is signed in to with its own provider's account,
+                // NordVPN's on its port 89 (BestServerExit).
                 connectServer(provider, domain, tunnelPassword, edges, pin,
-                    ServerExit(country, apiPassword, user, password, wsUser, wsPassword))
+                    ServerExit(country, apiPassword, user, password, wsUser, wsPassword,
+                        nordUser, nordPassword))
             }
         }
         return START_STICKY
@@ -415,6 +472,9 @@ class RelayVpnService : VpnService() {
     private class CoreSplit(
         val mode: SplitMode,
         val iran: Boolean,
+        /** Lines taken out of that preset, and put into it, one a line, as saved. */
+        val iranOff: String,
+        val iranOwn: String,
         /** The user's domains, addresses and ranges, one a line, as saved. */
         val entries: String,
         /** The listed apps' uids, comma-joined, when the core is to ask whose a connection is. */
@@ -456,6 +516,8 @@ class RelayVpnService : VpnService() {
         val prefs = getSharedPreferences("relay", MODE_PRIVATE)
         val mode = SplitMode.of(prefs.getString("splitMode", "off"))
         val iran = prefs.getBoolean("splitIran", true)
+        val iranOff = prefs.getString("splitIranOff", "").orEmpty().trim()
+        val iranOwn = prefs.getString("splitIranOwn", "").orEmpty().trim()
         val entries = prefs.getString("splitDomains", "").orEmpty().trim()
         val hasDest = iran || entries.isNotEmpty()
 
@@ -465,9 +527,10 @@ class RelayVpnService : VpnService() {
         fun leaveSelfOut() = b.addDisallowedApplication(packageName)
         // WebRTC leak protection: browsers' UDP never goes around the exit,
         // wherever the split sends the rest of what they do.
-        val guard = prefs.getBoolean("webrtcGuard", false)
+        val guard = com.erelay.relay.data.guardWanted(prefs)
         var guarded = ""
-        fun told(m: SplitMode, uids: String = "") = CoreSplit(m, iran, entries, uids, guarded)
+        fun told(m: SplitMode, uids: String = "") =
+            CoreSplit(m, iran, iranOff, iranOwn, entries, uids, guarded)
 
         if (mode == SplitMode.OFF) {
             leaveSelfOut()
@@ -664,7 +727,7 @@ class RelayVpnService : VpnService() {
             "${s.uids.split(',').count { it.isNotBlank() }} apps by uid, " +
             "line DNS ${dns.ifEmpty { "unknown" }}")
         return try {
-            c.setSplit(s.mode.key, s.iran, s.entries, s.uids, s.guarded, dns)
+            c.setSplit(s.mode.key, s.iran, s.iranOff, s.iranOwn, s.entries, s.uids, s.guarded, dns)
             true
         } catch (e: Exception) {
             fail("the split tunnel settings were not taken: " + (e.message ?: e.toString()).take(140))
@@ -701,6 +764,7 @@ class RelayVpnService : VpnService() {
     private class ServerExit(
         val country: String, val apiPassword: String,
         val ssUser: String, val ssPassword: String, val wsUser: String, val wsPassword: String,
+        val nordUser: String, val nordPassword: String,
     )
 
     private fun connectServer(mode: String, domain: String, password: String, edges: String,
@@ -786,13 +850,24 @@ class RelayVpnService : VpnService() {
                 try {
                     pick.load()
                     // From a server in Iran, upload is throttled per foreign
-                    // exit: most in a city carry next to nothing up. Each is
-                    // set and asked to carry an upload, and the first that
-                    // does is kept - the location stays the one picked.
-                    say("finding an exit that uploads")
+                    // exit: most in a city carry next to nothing up. The
+                    // exits the server reaches - asked from there, in the
+                    // order the relay's own tests left them - are each set
+                    // and asked to carry an upload, and the first that does
+                    // is kept; the location stays the one picked. None that
+                    // carries anything is a failure, not "Connected".
+                    say("finding an exit your server reaches and uploads through")
                     val at = pick.bestServerExit(cfg, exit.apiPassword, exit.country.ifEmpty { "auto" },
-                        exit.ssUser, exit.ssPassword, exit.wsUser, exit.wsPassword, 6L, 4000L)
+                        exit.ssUser, exit.ssPassword, exit.wsUser, exit.wsPassword,
+                        exit.nordUser, exit.nordPassword, 6L, 4000L)
                     exitPlace = at.name + if (at.tookMs > 0) ", ${at.tookMs} KB/s up" else ", upload throttled"
+                    // A hand pick that carried nothing up from the server was
+                    // swapped for its provider's nearest that does: say so,
+                    // rather than show a server that was not the one picked.
+                    if (at.from.isNotEmpty()) {
+                        exitPlace += " - ${at.from} carries almost nothing up from your server, so one ${at.near} instead"
+                        say("${at.from} carries almost nothing up from your server - using ${at.name} ${at.near}")
+                    }
                 } catch (e: Exception) {
                     fail("$domain did not take the exit: " + (e.message ?: e.toString()).take(140))
                     return
@@ -859,9 +934,10 @@ class RelayVpnService : VpnService() {
     }
 
     private fun connect(
-        user: String, password: String, wsUser: String, wsPassword: String,
+        ask: Int, user: String, password: String, wsUser: String, wsPassword: String,
         nordUser: String, nordPassword: String,
         fxUser: String, fxPassword: String,
+        pvUser: String, pvPassword: String,
         configDir: String, country: String, only: String,
     ) {
         try {
@@ -900,6 +976,19 @@ class RelayVpnService : VpnService() {
                 else Log.i(TAG, "no fresh Firefox pass: ${got?.optString("error")}")
             }
             c.setCredentials("firefox", fxUser, fxNow)
+            // Proton VPN's, the fifth, and as short-lived. With none to be had
+            // its exits are left out: they would only turn the old one away.
+            var pvWhy = ""
+            if (pvUser.isNotEmpty()) {
+                if (Providers.protonLeft(applicationContext) < Relay.protonPassMarginSeconds()) say("signing in to Proton VPN")
+                val got = try { Providers.protonPass(applicationContext) } catch (e: Exception) {
+                    org.json.JSONObject().put("error", e.message.orEmpty())
+                }
+                if (got.optBoolean("ok")) c.setCredentials("proton", got.optString("user"), got.optString("pass"))
+                else pvWhy = got.optString("error").ifEmpty { "Proton VPN did not answer." }
+                if (pvWhy.isNotEmpty()) Log.i(TAG, "no Proton login: $pvWhy")
+            }
+            if (ask != asks.get()) return
             client = c
             live = c
 
@@ -919,6 +1008,10 @@ class RelayVpnService : VpnService() {
                 fail(if (narrowed) "pick-gone" else "no pinned configs in $configDir")
                 return
             }
+            if (pvWhy.isNotEmpty() && narrowed && only.lines().all { it.isBlank() || it.contains(".pv.") }) {
+                fail(pvWhy)
+                return
+            }
             // A start with no list - an old intent, or Android restarting the
             // service on its own - still parses the code, as it always did.
             val pool = if (narrowed) "auto" else country
@@ -926,6 +1019,7 @@ class RelayVpnService : VpnService() {
             total = c.count().toInt()
             say("racing ${c.count()} exits")
             val winner = race(c, pool)
+            if (ask != asks.get()) return
 
             say("opening the tunnel via ${winner.name}")
 
@@ -938,12 +1032,17 @@ class RelayVpnService : VpnService() {
                 return
             }
 
+            if (ask != asks.get()) {
+                pfd.close()
+                return
+            }
+
             // Handed over for good. See the class comment: two owners for one
             // descriptor is what fdsan kills the process for.
             val fd = pfd.detachFd()
             try {
                 c.startTunnel(fd.toLong(), Relay.tunMTU(), winner.addr, winner.name,
-                    winner.provider)
+                    winner.provider, winner.file)
             } catch (e: Exception) {
                 // Nobody owns it now, so adopt it back only to close it.
                 ParcelFileDescriptor.adoptFd(fd).close()
@@ -962,10 +1061,11 @@ class RelayVpnService : VpnService() {
             shareOnLan(c)
             // A replacement comes from the same pick: the narrowed list again.
             watch(c) { switchExit(c, pool) }
-            keepFirefoxPass(fxUser.isNotEmpty())
+            keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty())
         } catch (e: Exception) {
             Log.e(TAG, "connect failed", e)
-            fail(e.message ?: e.toString())
+            // One that was stopped has not failed.
+            if (ask == asks.get()) fail(e.message ?: e.toString())
         }
     }
 
@@ -1021,25 +1121,38 @@ class RelayVpnService : VpnService() {
      * vanishes, and nothing leaves by the bare line meanwhile.
      */
     /**
-     * Mozilla's pass lasts ten minutes, so a tunnel through one of its exits
-     * needs a new one every ten minutes for as long as it is up - whether or
-     * not anything has asked. The core sends whichever pass it was last given,
-     * so this only has to buy the next one a little early. Idle when the exit
-     * in use is anyone else's: asking Mozilla every few minutes for a pass
-     * nothing is using would be a request made for no one.
+     * Mozilla's pass and Proton's login last ten minutes, so a tunnel through
+     * one of their exits needs a new one every ten minutes for as long as it is
+     * up - whether or not anything has asked. The core sends whichever it was
+     * last given, so this only has to buy the next one a little early. Idle
+     * when the exit in use is anyone else's: asking every few minutes for a
+     * pass nothing is using would be a request made for no one.
      */
-    private fun keepFirefoxPass(hasAccount: Boolean) {
-        fxKeeper?.cancel()
-        if (!hasAccount) return
-        fxKeeper = scope.launch {
+    private fun keepLogins(c: Client, firefox: Boolean, proton: Boolean) {
+        keeper?.cancel()
+        protonAccount = proton
+        if (!firefox && !proton) return
+        keeper = scope.launch {
             while (isActive) {
                 if (exitProvider == "firefox") {
                     val got = try { Providers.firefoxPass(applicationContext) } catch (e: Exception) { null }
                     if (got?.optBoolean("ok") != true) Log.w(TAG, "Firefox pass not renewed: ${got?.optString("error")}")
                 }
+                if (exitProvider == "proton") renewProton(c)
                 delay(30_000)
             }
         }
+    }
+
+    /** A live Proton login, in the core and in the races still to come. */
+    private fun renewProton(c: Client): Boolean {
+        val got = try { Providers.protonPass(applicationContext) } catch (e: Exception) { null }
+        if (got?.optBoolean("ok") == true) {
+            c.setCredentials("proton", got.optString("user"), got.optString("pass"))
+            return true
+        }
+        Log.w(TAG, "Proton login not renewed: ${got?.optString("error")}")
+        return false
     }
 
     private fun watch(c: Client, recover: suspend () -> Boolean) {
@@ -1130,7 +1243,7 @@ class RelayVpnService : VpnService() {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         if (!java.io.File(filesDir, "debug-stall").delete()) return
         Log.w(TAG, "debug: pointing the tunnel at 192.0.2.1, which answers nothing")
-        c.switchExit("192.0.2.1", exitName, exitProvider)
+        c.switchExit("192.0.2.1", exitName, exitProvider, exitFile)
     }
 
     /**
@@ -1144,6 +1257,13 @@ class RelayVpnService : VpnService() {
         // answers the race's quick question more often than not, which is how
         // it would win again and carry nothing again.
         c.avoid(dead)
+        // While another provider's exit carried, Proton's login was left to
+        // run out. Its exits sit this race out rather than hold it up, and the
+        // next one, if it comes to that, finds a new login.
+        if (protonAccount && exitProvider != "proton" && Providers.protonLeft(applicationContext) < 30) {
+            c.setCredentials("proton", "", "")
+            scope.launch { renewProton(c) }
+        }
         val winner = try {
             race(c, country)
         } catch (e: Exception) {
@@ -1152,7 +1272,7 @@ class RelayVpnService : VpnService() {
             return false
         }
         if (client !== c) return false
-        c.switchExit(winner.addr, winner.name, winner.provider)
+        c.switchExit(winner.addr, winner.name, winner.provider, winner.file)
         Log.i(TAG, "switched from $dead to ${winner.addr} (${winner.name})")
         exitAddress = winner.addr
         exitName = winner.name
@@ -1193,8 +1313,8 @@ class RelayVpnService : VpnService() {
     private fun stopTunnel() {
         watcher?.cancel()
         watcher = null
-        fxKeeper?.cancel()
-        fxKeeper = null
+        keeper?.cancel()
+        keeper = null
         speedJob?.cancel()
         speedJob = null
         speedLine = ""
@@ -1253,13 +1373,59 @@ class RelayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // An end that was meant, whoever meant it. A killed process never gets here.
+        ComebackReceiver.leave(this)
         stopTunnel()
         scope.cancel()
         super.onDestroy()
     }
 
+    // -- connecting as the TV starts -----------------------------------------
+
+    private var boot: Job? = null
+
+    /** The start about to arrive is [connectAtBoot]'s own, not somebody's. */
+    @Volatile private var bootAsks = false
+
+    /**
+     * The network of a television comes up after its apps do. Nothing is
+     * dialled before there is one, so a start with the router off costs no
+     * attempt and leaves nothing in the failure log.
+     */
+    private suspend fun connectAtBoot() {
+        val core = (application as RelayApp).core
+        val net = getSystemService(ConnectivityManager::class.java)
+        for (tries in 1..Int.MAX_VALUE) {
+            say("finding a network")
+            val up = withTimeoutOrNull(BOOT_WAIT_MS) {
+                while (net.getNetworkCapabilities(net.activeNetwork)
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) delay(1500)
+            }
+            if (up == null) {
+                stopTunnel()
+                stopSelf()
+                return
+            }
+            bootAsks = true
+            // A TV goes where somebody chose, and nowhere else.
+            val chosen = !Device.tv || com.erelay.relay.ui.isChosen(core.picked.value)
+            if (!chosen || !core.connect(core.picked.value).ok) {
+                bootAsks = false
+                stopTunnel()
+                stopSelf()
+                return
+            }
+            // The start above is on its way; the old line is not its answer.
+            delay(1500)
+            while (exitAddress.isEmpty() && !status.startsWith("failed")) delay(500)
+            if (exitAddress.isNotEmpty()) return
+            delay(BootReceiver.again(status.removePrefix("failed: "), tries, System.currentTimeMillis() / 1000) ?: return)
+        }
+    }
+
     /** Android tearing the VPN down from Settings, rather than the app. */
     override fun onRevoke() {
+        want(this, false)
         stopTunnel()
         stopSelf()
         super.onRevoke()
@@ -1280,7 +1446,12 @@ class RelayVpnService : VpnService() {
             if (now - lastProgressAt < 200) return
             lastProgressAt = now
         }
-        Log.i(TAG, text)
+        when {
+            text.startsWith("asked") -> Log.d(TAG, text)
+            text.startsWith("failed") -> Log.e(TAG, text)
+            text.startsWith("reconnecting") -> Log.w(TAG, text)
+            else -> Log.i(TAG, text)
+        }
         if (text.startsWith("connected")) startSpeed()
         notificationManager().notify(NOTIFICATION, notification(text))
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName))
@@ -1348,8 +1519,8 @@ class RelayVpnService : VpnService() {
         val p = getSharedPreferences("relay", MODE_PRIVATE)
         if (!p.getBoolean("lanShare", false)) return
         try {
-            val said = c.startLANShare(p.getInt("lanSharePort", 8877).toLong(),
-                p.getString("lanSharePassword", "").orEmpty())
+            val said = c.startLANShare(p.getInt("lanSharePort", 8877).toLong())
+            ShareGuests.follow(this)
             Log.i(TAG, "sharing on the local network: $said")
         } catch (e: Exception) {
             Log.w(TAG, "sharing on the local network: ${e.message}")
@@ -1357,6 +1528,12 @@ class RelayVpnService : VpnService() {
     }
 
     private fun fail(text: String) {
+        // A line still coming up as the TV starts is not a failure to report.
+        if (boot?.isActive != true || !BootReceiver.noInternet(text)) {
+            val said = try { Relay.lastFailures() } catch (e: Throwable) { "" }
+            FailureLog.add(this, text, said)
+            said.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20).forEach { Log.w(TAG, it) }
+        }
         say("failed: $text")
     }
 
@@ -1377,6 +1554,11 @@ class RelayVpnService : VpnService() {
                 (if (exitProvider.isNotEmpty()) exitName else exitAddress)
             text.startsWith("reconnecting") -> "Reconnecting…" to
                 text.removePrefix("reconnecting: ").replaceFirstChar { it.uppercase() }
+            text.startsWith("failed: turned-away") -> "Could not connect" to
+                com.erelay.relay.ui.turnedAwaySaid(text.removePrefix("failed: "))
+            text.startsWith("failed: all-refused") -> "Could not connect" to
+                com.erelay.relay.ui.refusalSaid(text.removePrefix("failed: "))
+                    .ifEmpty { "No server accepted just now. Try again, or pick another place." }
             text.startsWith("failed") -> "Could not connect" to
                 text.removePrefix("failed: ").replaceFirstChar { it.uppercase() }
             text.startsWith("asked") -> "Connecting…" to "Asked ${asked} of $total exits"

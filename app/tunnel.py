@@ -44,6 +44,12 @@ px = engine.px
 # them learns something. engine has already loaded the module; asking it
 # again would only parse the same file twice.
 PORTS = px.TUNNEL_PORTS
+
+# An exported location k listens on SLOT_PORT_BASE + k on the server, up to
+# SLOT_MAX of them; see Tunnel.set_slot. Clear of the key's own Shadowsocks
+# ports (8388 out at the server, 8389 and 8390 by the two exit chains).
+SLOT_PORT_BASE = 8400
+SLOT_MAX = 32
 PATHS = px.TUNNEL_PATHS
 BYPASS = px.TUNNEL_BYPASS
 config_text = px.tunnel_config_text
@@ -683,8 +689,14 @@ class Tunnel:
         except (KeyError, IndexError):
             return ''
 
-    def _put_exit(self, chain, ip, user, password, name, port=443):
-        self._api(f'config/chains/{chain}', method='PUT', payload={
+    @staticmethod
+    def _chain_body(chain, ip, user, password, name, port=443, host=''):
+        """One chain with one exit in it. host is the name the exit's
+        certificate serves: a Windscribe exit is dialled by it and its
+        certificate checked, everything else as before (px.exit_chain_tls
+        says why - from the server it is the difference between ~7 KB/s
+        and ~930)."""
+        return {
             'name': chain,
             'hops': [{'name': 'exit', 'nodes': [{
                 'name': name,
@@ -694,12 +706,84 @@ class Tunnel:
                 'addr': f'{ip}:{int(port or 443)}',
                 'connector': {'type': 'http',
                               'auth': {'username': user, 'password': password}},
-                'dialer': {'type': 'tls', 'tls': {'secure': False}},
+                'dialer': {'type': 'tls', 'tls': px.exit_chain_tls(host)},
             }]}],
-        })
+        }
 
-    def set_exit(self, ip, user, password, name='current', port=443):
-        """Point multi-IP mode at a different node, live.
+    def _put_exit(self, chain, ip, user, password, name, port=443, host=''):
+        self._api(f'config/chains/{chain}', method='PUT',
+                  payload=self._chain_body(chain, ip, user, password, name,
+                                           port, host))
+
+    def _put_or_post(self, kind, name, payload):
+        """Replace a chain or service by name, or add it when the server has
+        none by that name yet. gost says so with a 404, or - for a chain,
+        measured 2026-12-16 - a 400 "chain loc-1 not found"."""
+        try:
+            self._api(f'config/{kind}/{name}', method='PUT', payload=payload)
+        except RuntimeError as e:
+            said = str(e)
+            if not ('answered 404' in said or (
+                    'answered 400' in said and 'not found' in said)):
+                raise
+            self._api(f'config/{kind}', method='POST', payload=payload)
+
+    # -- exported locations: one Shadowsocks port per exit ------------------
+    #
+    # For another device's file. Each slot k is a chain on the server, loc-k,
+    # set to one exit, and a Shadowsocks port, SLOT_PORT_BASE + k, that leaves
+    # by that chain - so a node in the file is one plain Shadowsocks server,
+    # which every client (Hiddify, v2rayNG, NekoBox, sing-box) reads as it
+    # is, and its traffic goes phone -> this server -> the exit. The file
+    # before this put a `detour` on each exit to a separate relay node:
+    # clients that import a profile as a list of nodes drop the detour, so
+    # every exit went straight from the phone, upload throttled as ever, and
+    # the relay showed up beside them as a node that leaves in Iran.
+
+    def slots(self):
+        """{exit name: k} for the slots the server holds now, by the name
+        each slot's chain was given (the exit's config file)."""
+        got = self._api('config/chains').get('data') or {}
+        out = {}
+        for c in got.get('list') or []:
+            name = str(c.get('name') or '')
+            if not name.startswith('loc-'):
+                continue
+            try:
+                k = int(name[4:])
+                node = c['hops'][0]['nodes'][0]['name']
+            except (ValueError, KeyError, IndexError, TypeError):
+                continue
+            out[node] = k
+        return out
+
+    def set_slot(self, k, ip, user, password, name, port, method, ss_password,
+                 host=''):
+        """Slot k to that exit, on its Shadowsocks port; returns the port.
+        host is the name its certificate serves (_chain_body)."""
+        chain = f'loc-{int(k)}'
+        listen = SLOT_PORT_BASE + int(k)
+        self._put_or_post('chains', chain, self._chain_body(
+            chain, ip, user, password, name, port, host))
+        self._put_or_post('services', f'ss-{chain}', {
+            'name': f'ss-{chain}',
+            'addr': f':{listen}',
+            'handler': {'type': 'ss', 'chain': chain,
+                        'auth': {'username': method, 'password': ss_password}},
+            'listener': {'type': 'tcp'},
+        })
+        return listen
+
+    def persist(self):
+        """Write the server's running configuration to the file gost starts
+        from, so the slots outlive a restart of the server. What
+        mobile/core PersistServer does."""
+        self._api('config?format=yaml&path=/etc/gost/config.yaml',
+                  method='POST')
+
+    def set_exit(self, ip, user, password, name='current', port=443, host=''):
+        """Point multi-IP mode at a different node, live. host is the name
+        the exit's certificate serves (_chain_body).
 
         This is the whole of what changing country costs: one request. The
         change takes effect on the next connection through that mode, with
@@ -710,5 +794,5 @@ class Tunnel:
         installed - the caller is the one that has to decide whether a choice
         is worth persisting.
         """
-        self._put_exit('exit-chain', ip, user, password, name, port)
+        self._put_exit('exit-chain', ip, user, password, name, port, host)
         return True
