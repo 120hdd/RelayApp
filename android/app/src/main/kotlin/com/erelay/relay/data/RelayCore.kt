@@ -27,6 +27,7 @@ import com.erelay.relay.Import
 import com.erelay.relay.Pin
 import com.erelay.relay.Providers
 import com.erelay.relay.RelayVpnService
+import com.erelay.relay.link.LinkAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -200,8 +201,6 @@ class RelayCore(private val app: Application) {
     val lanShare: StateFlow<Boolean> = _lanShare.asStateFlow()
     private val _lanSharePort = MutableStateFlow(prefs.getInt("lanSharePort", 8877))
     val lanSharePort: StateFlow<Int> = _lanSharePort.asStateFlow()
-    private val _lanSharePassword = MutableStateFlow(prefs.getString("lanSharePassword", "").orEmpty())
-    val lanSharePassword: StateFlow<String> = _lanSharePassword.asStateFlow()
     private val _lanState = MutableStateFlow(LanShareState())
     /** What the core says the share is doing right now; refreshed while the screen is visible. */
     val lanState: StateFlow<LanShareState> = _lanState.asStateFlow()
@@ -508,6 +507,8 @@ class RelayCore(private val app: Application) {
     }
 
     init {
+        // Sharing used to go by a password.
+        if (prefs.contains("lanSharePassword")) prefs.edit().remove("lanSharePassword").apply()
         ContextCompat.registerReceiver(
             app, statusReceiver, IntentFilter(RelayVpnService.ACTION_STATUS),
             ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -2787,7 +2788,7 @@ class RelayCore(private val app: Application) {
         RelayVpnService.stopLanShare()
         if (_lanShare.value) {
             try {
-                RelayVpnService.startLanShare(_lanSharePort.value, _lanSharePassword.value)
+                RelayVpnService.startLanShare(app, _lanSharePort.value)
             } catch (e: Exception) {
                 Log.w(RelayVpnService.TAG, "sharing on the local network: ${e.message}")
                 return Said(false, e.message ?: "Could not start sharing.")
@@ -2801,6 +2802,8 @@ class RelayCore(private val app: Application) {
         prefs.edit().putBoolean("lanShare", on).apply()
         _lanShare.value = on
         val r = applyLanShare()
+        // Whoever was let in was let into this one.
+        if (!on) Relay.forgetLANGuests()
         readLanShare()
         r
     }
@@ -2817,13 +2820,13 @@ class RelayCore(private val app: Application) {
         }
     }
 
-    suspend fun setLanSharePassword(password: String): Said = withContext(io) {
-        val clean = password.trim()
-        prefs.edit().putString("lanSharePassword", clean).apply()
-        _lanSharePassword.value = clean
-        val r = if (_lanShare.value) applyLanShare() else Said.OK
-        readLanShare()
-        r
+    fun answerGuest(id: String, ok: Boolean) {
+        scope.launch { com.erelay.relay.ShareGuests.answer(id, ok); readLanShare() }
+    }
+
+    /** Off the list: cut at once, and asked about again if it comes back. */
+    fun forgetGuest(id: String) {
+        scope.launch { Relay.forgetLANGuest(id); readLanShare() }
     }
 
     /** Asks the core how the share stands. Cheap; called every few seconds while Settings shows it. */
@@ -2836,8 +2839,11 @@ class RelayCore(private val app: Application) {
             LanShareState(
                 on = j.optBoolean("on"),
                 port = j.optInt("port"),
-                addrs = List(a?.length() ?: 0) { a!!.getString(it) },
+                // Shown before there is a tunnel as well: what to type on the
+                // other device is the same then.
+                addrs = List(a?.length() ?: 0) { a!!.getString(it) }.ifEmpty { LinkAddress.everywhere() },
                 clients = j.optInt("clients"),
+                guests = com.erelay.relay.ShareGuest.list(j.optJSONArray("guests")),
             )
         } catch (e: Exception) {
             LanShareState()

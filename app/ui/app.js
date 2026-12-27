@@ -319,8 +319,8 @@ function render() {
   const act = $('act');
   const visualState = state.mode === 'fail' ? 'fail'
     : (state.mode === 'off' && state.ended ? 'ended' : state.mode);
-  act.dataset.mode = state.blocked && state.mode !== 'busy' && state.mode !== 'on'
-    ? 'held' : state.mode === 'fail' ? 'off' : state.mode;
+  const held = state.blocked && state.mode !== 'busy' && state.mode !== 'on';
+  act.dataset.mode = held ? 'held' : state.mode === 'fail' ? 'off' : state.mode;
   // Owned here rather than switched off once in boot(). Adding an account is
   // a repaint and not a restart, so a button disabled at boot stayed disabled
   // for the rest of the session no matter what was signed in afterwards.
@@ -331,11 +331,12 @@ function render() {
   document.querySelector('.app').dataset.state = visualState;
   const orb = $('orb');
   orb.setAttribute('aria-disabled', String(!state.hasCredentials));
-  orb.setAttribute('aria-label', ({
+  orb.setAttribute('aria-label', held ? 'Disconnect' : ({
     off: 'Connect', ended: 'Connect', fail: 'Connect', busy: 'Cancel', on: 'Disconnect',
   })[visualState]);
   $('swap').dataset.state = visualState;
-  $('routeLabel').textContent = ({
+  // Held by the kill switch is not "secure relay", which is the idle word.
+  $('routeLabel').textContent = held ? 'BLOCKED' : ({
     // Said when there is something to press: the orb is the button.
     off: state.hasCredentials ? 'SECURE RELAY' : 'READY TO RELAY',
     busy: 'FINDING AN EXIT',
@@ -484,6 +485,30 @@ function favouritesFoot() {
   return foot;
 }
 
+/* The countries on offer and the search over them, changed together: with only
+   the first, a provider just switched on was in the list and could not be
+   found by its name. */
+function setCountries(list) {
+  state.countries = list;
+  state.fuse = new Fuse(list, {
+    keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
+  });
+}
+
+/* What was typed, as the start of a word in a country's name, its code or
+   other names, or one of its cities. Only when nothing has it, what merely
+   looks like it: "paris" used to answer with Spain and Paraguay, and never
+   with France, the cities not being searched at all. */
+function findCountries(q) {
+  const plain = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '');
+  const at = new RegExp('(^|[^\\p{L}\\p{N}])'
+    + plain(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+  const hits = state.countries.filter((c) => at.test(plain([
+    c.name, c.code, c.alias,
+    ...(c.cityList || []).flatMap((x) => [x.name, x.nick])].join('\n'))));
+  return hits.length ? hits : state.fuse.search(q).map((r) => r.item);
+}
+
 function drawList(query) {
   const list = $('list');
   const q = (query || '').trim();
@@ -517,7 +542,7 @@ function drawList(query) {
   paintTotals();
 
   let found = sortCountries(
-    q ? state.fuse.search(q).map((r) => r.item) : state.countries);
+    q ? findCountries(q) : state.countries);
   // A Testing servers run in progress: whatever has answered so far on top,
   // the latest first (see liftCountry), the rest in the order they were in.
   if (!q && state.landed && state.landed.length) {
@@ -774,6 +799,7 @@ function drawList(query) {
 
   const AT_ONCE = 14;
   found.slice(0, AT_ONCE).forEach((c, i) => list.append(...buildGroup(c, i)));
+  redrawExits();
   markCursor();
   // Restored after the first batch, and again once the tail lands: the list
   // is not tall enough to hold the old position until the rest of it is
@@ -802,6 +828,7 @@ function drawList(query) {
     rest.slice(at, at + AT_ONCE).forEach((c, i) =>
       batch.append(...buildGroup(c, AT_ONCE + at + i)));
     list.append(batch);
+    redrawExits();
     if (wasAt && list.scrollTop !== wasAt) list.scrollTop = wasAt;
     at += AT_ONCE;
     if (at < rest.length) later(more);
@@ -1193,7 +1220,7 @@ window.onFailed = (err) => {
     // that proxy is not taking connections - the servers were never asked.
     'upstream-proxy': `Could not connect: ${(err.detail || '')
       .replace(/^upstream-proxy:\s*/, '')}. Start it, or set the proxy to `
-      + 'lookups only in Proxy & sharing.',
+      + 'lookups only in Settings → Proxy.',
     // The upstream relay: the server itself, or its API choosing the exit.
     'relay-down': `Your relay did not answer: ${(err.detail || '')
       .replace(/^relay-down:\s*/, '')}. Turn the relay off to connect `
@@ -1300,6 +1327,7 @@ function showBlocked(why) {
   setIp($('exitIp'), '—', false);
   $('exitPlace').textContent = 'blocked';
   setStatus('BLOCKED', 'fail', why || 'The connection dropped. Nothing goes out until you reconnect', '');
+  $('statusWhere').dataset.why = '1';     // two lines, and the messages on a click
   render();
 }
 
@@ -1313,9 +1341,14 @@ window.onBlocked = (b) => {
 
 /* It went by itself and the kill switch is off: Windows is back as
    Disconnect would leave it, and the page says the connection is gone. */
-window.onDropped = () => {
+window.onDropped = (d) => {
   state.blocked = false;
   window.onDisconnected(null);
+  // Not a drop: a block the last window left behind, lifted by opening.
+  if (d && d.reason === 'lifted') {
+    setHint('Relay closed while the kill switch was blocking the internet. The block is lifted, and you are back on your own line.', true);
+    return;
+  }
   setStatus('DROPPED', 'fail', 'The connection went by itself', '');
   setHint('The connection dropped, and Windows went back to your own line (the kill switch is off).', true);
 };
@@ -2832,7 +2865,7 @@ const splitPane = (() => {
            flipIran, addIran, dropIran };
 })();
 
-/* ------------------------------------------------------- share on Wi-Fi */
+/* ------------------------------------------------ share this connection */
 
 /* Off, the proxy listens on this machine only. On, it listens on the LAN
    too, which needs a Windows Firewall rule - the backend asks for it with a
@@ -3498,78 +3531,259 @@ const lanPane = (() => {
   let on = false;
   let pressing = false;
   let asking = false;
-  let applied = null;      // 'now' | 'next' from the last switch press
   let snap = null;         // the last lanShareState answer
   let timer = null;
   let note = null;         // {text, kind} from the last press, until the next
-  let notice = '';         // why sharing was turned off at start, until it is on
-  let pwSet = false;       // whether a password is kept (never the password)
-  let pwShown = '';        // the password, while Show is pressed
-  let pwAsking = false;    // the password form is open
+  // The port in the field and not kept yet; null is "as it is kept".
+  let port = null;
+  let guests = [];         // [{id, ip, kind, ok, now}]
+  let askers = [];         // the devices waiting for an answer
+  const later = new Set(); // asked about, and the question was put away
+  const settled = new Map(); // id -> when it was answered
 
-  const supported = () => typeof api().setLanShare === 'function'
-    && typeof api().lanShareState === 'function';
-  const visible = () => state.screen === 'proxy' && $('prefs').open;
+  const visible = () => state.screen === 'share' && $('prefs').open;
+  const portNow = () => (port === null ? String(state.port) : port.trim());
+  const portChanged = () => portNow() !== String(state.port);
+
+  /* The way there and the fields, in the words of the device itself, so
+     nothing has to be translated on the way. 'addr' and 'port' are ours;
+     anything else is what the switch or field should read. */
+  const HOW = {
+    iphone: {
+      path: ['Settings', 'Wi-Fi', '(i) beside this network', 'Configure Proxy', 'Manual'],
+      rows: [['Server', 'addr'], ['Port', 'port'], ['Authentication', '=Off']],
+      then: 'Save, open any page, and Relay asks you here to allow it. When you '
+        + 'stop sharing, set Configure Proxy back to Off: until then that '
+        + 'iPhone has no internet on this Wi-Fi.',
+    },
+    android: {
+      path: ['Settings', 'Wi-Fi', 'this network', 'the pencil', 'Advanced options', 'Proxy', 'Manual'],
+      rows: [['Proxy hostname', 'addr'], ['Proxy port', 'port']],
+      then: 'Save, open any page, and Relay asks you here to allow it. Browsers '
+        + 'and most apps go through. A few ignore the Wi-Fi proxy; for those, '
+        + 'install Relay on that phone. Set Proxy back to None when you stop.',
+    },
+    windows: {
+      path: ['Settings', 'Network & internet', 'Proxy', 'Manual proxy setup', 'Set up'],
+      rows: [['Use a proxy server', '=On'], ['Proxy IP address', 'addr'], ['Port', 'port']],
+      then: 'Save, open any page, and Relay asks you here to allow it. When you '
+        + 'stop sharing, turn Use a proxy server off again on that PC.',
+    },
+    mac: {
+      path: ['System Settings', 'Wi-Fi', 'Details beside this network', 'Proxies'],
+      rows: [['Web proxy (HTTP)', '=On'], ['Secure web proxy (HTTPS)', '=On'],
+        ['Server', 'addr'], ['Port', 'port'], ['Proxy server requires password', '=Off']],
+      then: 'The same server and port go in both. Open any page, and Relay asks '
+        + 'you here to allow it. Turn both off again when you stop sharing.',
+    },
+    telegram: {
+      path: ['Settings', 'Data and Storage', 'Proxy', 'Add Proxy', 'SOCKS5'],
+      rows: [['Server', 'addr'], ['Port', 'port'], ['Username', '=empty'], ['Password', '=empty']],
+      then: 'Relay asks you here to allow it, once for each device. Any app with '
+        + 'a proxy setting of its own takes the same two, as SOCKS5 or HTTP.',
+    },
+  };
+  let way = 'iphone';
+
+  function valueOf(what) {
+    if (what === 'addr') return ((snap && snap.addrs) || [])[0] || '';
+    if (what === 'port') return portNow();
+    return what.slice(1);
+  }
+
+  function paintHow() {
+    const how = HOW[way];
+    const opts = [...$('lanFor').querySelectorAll('.seg__opt')];
+    $('lanFor').style.setProperty('--at', opts.findIndex((b) => b.dataset.for === way));
+    for (const b of opts) b.setAttribute('aria-pressed', String(b.dataset.for === way));
+
+    const path = [];
+    for (const step of how.path) {
+      if (path.length) {
+        const arrow = document.createElement('i');
+        arrow.textContent = '›';
+        path.push(' ', arrow);
+      }
+      const b = document.createElement('b');
+      b.textContent = step;
+      path.push(b);
+    }
+    $('lanPath').replaceChildren(...path);
+
+    $('lanRows').replaceChildren(...how.rows.map(([label, what]) => {
+      const row = document.createElement('div');
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      row.append(dt);
+      const value = valueOf(what);
+      const dd = document.createElement('dd');
+      dd.textContent = value || '—';
+      row.append(dd);
+      if (what[0] !== '=') {
+        dd.classList.add('mono');
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'xbtn';
+        copy.disabled = !value;
+        copy.setAttribute('aria-label', `Copy ${label.toLowerCase()}`);
+        copy.append(icon('#i-copy', 'ico'));
+        copy.addEventListener('click', () => copyText(copy, valueOf(what)));
+        row.append(copy);
+      }
+      return row;
+    }));
+    $('lanThen').textContent = how.then;
+  }
+
+  const called = (g) => ({ Apple: 'Apple device', Android: 'Android', Windows: 'Windows PC',
+    Linux: 'Linux PC' }[g.kind] || g.kind || 'A device');
+
+  /* Waiting first, then who is in, then who was turned away. */
+  function paintGuests() {
+    const mini = (text, label, press) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini';
+      b.textContent = text;
+      b.setAttribute('aria-label', label);
+      b.addEventListener('click', press);
+      return b;
+    };
+    const row = (g, small, buttons) => {
+      const el = document.createElement('div');
+      el.className = 'guest';
+      el.dataset.ok = g.ok ? '1' : '0';
+      el.dataset.asking = g.ok === undefined ? '1' : '0';
+      const ico = icon(/^(Windows|Mac|Linux)$/.test(g.kind) ? '#i-window' : '#i-phone', 'guest__ico');
+      const copy = document.createElement('span');
+      copy.className = 'guest__copy';
+      const b = document.createElement('b');
+      b.textContent = called(g);
+      const s = document.createElement('small');
+      s.textContent = `${g.ip} · ${small}`;
+      copy.append(b, s);
+      el.append(ico, copy, ...buttons);
+      return el;
+    };
+    const rows = [
+      ...askers.map((g) => row(g, 'wants in', [
+        mini("Don't allow", `Don't allow ${g.ip}`, () => answer(g.id, false)),
+        mini('Allow', `Allow ${g.ip}`, () => answer(g.id, true))])),
+      ...guests.map((g) => (g.ok
+        ? row(g, g.now ? 'using it' : 'allowed', [mini('Remove', `Remove ${g.ip}`, () => forget(g.id))])
+        : row(g, 'turned away', [mini('Allow', `Allow ${g.ip}`, () => answer(g.id, true))]))),
+    ];
+    // Left alone when nothing changed: a button replaced under the pointer
+    // is a press that goes nowhere.
+    const now = JSON.stringify([askers, guests]);
+    if ($('lanGuests').dataset.now === now) return;
+    $('lanGuests').dataset.now = now;
+    $('lanGuests').replaceChildren(...rows);
+  }
+
+  function heard(list) {
+    // Read before the answer reached them: not a question again.
+    list = list.filter((a) => !(Date.now() - (settled.get(a.id) || 0) < 3000));
+    const known = new Set(askers.map((a) => a.id));
+    askers = list;
+    const ids = new Set(list.map((a) => a.id));
+    for (const id of [...later]) if (!ids.has(id)) later.delete(id);
+    const fresh = list.find((a) => !known.has(a.id));
+    if (fresh && !document.hasFocus()) {
+      api().notify(`${called(fresh)} at ${fresh.ip} wants to use this connection. Open Relay to answer.`,
+        'Let this device in?');
+    }
+    paintGuests();
+    question();
+  }
+
+  /* One at a time, the longest waiting first. */
+  function question() {
+    const d = $('guestDlg');
+    const g = askers.find((a) => !later.has(a.id));
+    if (!g) { if (d.open) d.close(); return; }
+    d.dataset.id = g.id;
+    $('guestIp').textContent = g.ip;
+    $('guestKind').textContent = g.kind ? called(g) : '';
+    // The dialog takes the focus, not a button in it: this comes by itself,
+    // and a key meant for something else must not answer it.
+    if (!d.open) { d.showModal(); d.focus(); }
+  }
+
+  async function settle(call) {
+    let r;
+    try { r = await call(); } catch (err) { r = { ok: false, error: String(err) }; }
+    if (r && r.guests) guests = r.guests;
+    if (!(r && r.ok)) note = { text: (r && r.error) || 'Could not keep the answer.', kind: 'bad' };
+    paint();
+  }
+
+  function answer(id, ok) {
+    askers = askers.filter((a) => a.id !== id);
+    settled.set(id, Date.now());
+    question();
+    return settle(() => api().answerLanGuest(id, ok));
+  }
+
+  const forget = (id) => settle(() => api().forgetLanGuest(id));
+
+  /* One line under the switch: what is true now. */
+  function standing() {
+    if (note) return [note.text, note.kind];
+    if (!on) return ['', ''];
+    if (state.mode !== 'on') return ['On. Other devices get through once Relay is connected.', ''];
+    if (!snap) return ['', ''];
+    if (snap.listening === false) return ['Applies when you reconnect.', ''];
+    const n = snap.clients | 0;
+    return [n ? `${n} device${n === 1 ? '' : 's'} used it in the last five minutes.`
+      : 'Ready. Set up the other device as shown below.', n ? 'good' : ''];
+  }
 
   function paint() {
     const sw = $('lanSwitch');
     sw.setAttribute('aria-checked', String(on));
     sw.dataset.busy = pressing ? '1' : '0';
     sw.disabled = pressing;
-    $('lanBody').hidden = !on || pwAsking;
     $('lanUac').hidden = on;
-    $('lanPwAsk').hidden = !pwAsking;
-    said($('lanSaid'), note ? note.text : (!on && notice ? notice : ''),
-         note ? note.kind : (notice ? 'bad' : ''));
-    if (!on) return;
-    $('lanPw').textContent = pwShown || '\u2022'.repeat(8);
-    $('lanPwShow').textContent = pwShown ? 'Hide' : 'Show';
+    $('lanTag').textContent = on ? 'On' : '';
+    said($('lanSaid'), ...standing());
 
     const s = snap || {};
     const addrs = s.addrs || [];
-    const main = addrs[0];
-    $('lanAddr').textContent = main || (snap ? 'no address found' : 'looking…');
-    $('lanPort').textContent = String(s.port || state.port);
-    $('lanCopyAddr').hidden = !main;
+    $('lanAddr').textContent = addrs[0] || (snap ? 'not on a network' : 'looking…');
+    $('lanAddr').dataset.none = addrs[0] ? '0' : '1';
+    $('lanCopyAddr').hidden = !addrs[0];
+    // Every other way in, small: a PC on a cable and on Wi-Fi has two, and
+    // either will do for a device behind the same router.
+    const names = new Map((s.adapters || []).map((a) => [a.ip, a.name]));
+    const more = addrs.slice(1).map((ip) => (names.get(ip) ? `${ip} (${names.get(ip)})` : ip));
+    $('lanOthers').textContent = more.length ? `or ${more.join(', ')}` : '';
+    $('lanOthers').title = $('lanOthers').textContent;
 
-    // Every other way in, small. adapters carry the network's name when
-    // Windows has one.
-    const names = new Map((s.adapters || []).map((a) => [a.ip, a]));
-    const more = addrs.slice(1).map((ip) => {
-      const a = names.get(ip);
-      const tag = a ? [a.name, a.network].filter(Boolean).join(', ') : '';
-      return tag ? `${ip} (${tag})` : ip;
-    });
-    $('lanOthers').textContent = more.length ? `Also reachable at ${more.join(' · ')}` : '';
-    $('lanOthers').hidden = !more.length;
-
-    const n = s.clients | 0;
-    $('lanClients').textContent = snap
-      ? (n ? `${n} device${n === 1 ? '' : 's'} used it in the last five minutes.`
-        : 'No other device has used it yet.')
-      : '';
+    if (document.activeElement !== $('lanPortIn') || port === null) $('lanPortIn').value = portNow();
+    $('lanSave').hidden = !portChanged();
+    $('lanSave').disabled = pressing || !portNow();
 
     const fw = s.firewall;
-    const fwSaid = !snap ? ''
-      : fw === 'ok' ? 'Windows lets other devices in.'
+    const fwSaid = !snap || !on ? ''
+      : fw === 'ok' ? ((s.shut || []).length
+        ? `Windows lets other devices in, but not from ${s.shut.join(' or ')}: it treats that network as Public.`
+        : s.clients ? '' : 'Windows lets other devices in.')
         : fw === 'missing' ? 'Windows is blocking other devices: the firewall rule for this port is missing.'
           : fw === 'public-network' ? 'Windows treats this Wi-Fi as Public and blocks other devices. Set it to Private in Windows settings.'
             : 'Could not check the Windows firewall.';
-    said($('lanFw'), fwSaid,
-         fw === 'missing' || fw === 'public-network' ? 'bad' : (fw === 'ok' ? 'good' : ''));
-    $('lanFix').hidden = !(snap && fw === 'missing');
-
-    // On but not listening: the setting is saved and the proxy has not been
-    // restarted with it.
-    $('lanLater').hidden = !(applied === 'next' || (snap && s.listening === false));
+    said($('lanFw'), fwSaid, fw === 'missing' || fw === 'public-network' ? 'bad' : '');
+    $('lanFix').hidden = !(snap && on && fw === 'missing');
+    paintHow();
+    paintGuests();
   }
 
   async function poll() {
-    if (asking || !on || !supported()) return;
+    if (asking) return;
     asking = true;
     try {
       const r = await api().lanShareState();
-      if (r) snap = r;
+      if (r) { snap = r; guests = r.guests || []; heard(r.asking || []); }
       if (r && typeof r.on === 'boolean' && r.on !== on && !pressing) on = r.on;
     } catch (err) { /* keep the last answer */ }
     asking = false;
@@ -3583,64 +3797,42 @@ const lanPane = (() => {
     timer = setInterval(() => {
       if (!on || !visible()) { stop(); return; }
       poll();
-    }, 10000);
+    }, 5000);
   }
 
-  /* A password a phone can be typed: 14 characters from letters and digits
-     that cannot be mistaken for each other (no 0/O, 1/l/I). */
-  function suggest() {
-    const abc = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const n = new Uint32Array(14);
-    crypto.getRandomValues(n);
-    return Array.from(n, (x) => abc[x % abc.length]).join('');
-  }
-  const pwValid = (t) => t.length >= 8 && t.length <= 128 && /^[\x20-\x7e]+$/.test(t);
-
-  function askPassword() {
-    pwAsking = true;
-    note = null;
-    $('lanPwIn').value = '';
-    $('lanPwRule').classList.remove('is-bad');
+  function opened() {
     paint();
-    $('lanPwIn').focus();
+    poll();
+    if (on) schedule();
   }
 
-  async function set(want, password) {
+  function closed() {
+    stop();
+    port = null; note = null;
+  }
+
+  async function send(call, working) {
     if (pressing) return;
-    if (want && password === undefined && !pwSet) { askPassword(); return; }
     pressing = true;
-    note = { text: want ? 'Waiting for Windows to ask permission…' : 'Turning off…', kind: 'work' };
+    note = { text: working, kind: 'work' };
     paint();
     let r;
-    try {
-      r = password === undefined ? await api().setLanShare(want)
-        : await api().setLanShare(want, password);
-    } catch (err) { r = { ok: false, error: String(err) }; }
+    try { r = await call(); } catch (err) { r = { ok: false, error: String(err) }; }
     pressing = false;
-    if (r && r.needPassword) {
-      pwSet = false;
-      askPassword();
-      note = { text: r.error, kind: 'bad' };
-      paint();
-      return;
-    }
+    if (r && typeof r.lanShare === 'boolean') on = r.lanShare;
+    if (r && r.port) { state.port = r.port; paintPort(); }
     if (r && r.ok) {
-      if (password !== undefined) { pwSet = true; pwShown = ''; }
-      pwAsking = false;
-      notice = '';
-      on = !!r.lanShare;
-      applied = r.applied || null;
+      port = null;
       note = r.warning ? { text: r.warning, kind: 'bad' }
         : (r.firewallLeft
           ? { text: 'Off. The firewall rule was left behind; with nothing listening it lets nothing in.', kind: '' }
           : null);
     } else {
-      if (r && typeof r.lanShare === 'boolean') on = r.lanShare;
       note = { text: (r && r.error) || 'Could not change it.', kind: 'bad' };
     }
-    if (on) { snap = null; schedule(); }
+    if (on) schedule(); else stop();
     paint();
-    if (on) poll();
+    poll();
   }
 
   async function fix() {
@@ -3657,65 +3849,47 @@ const lanPane = (() => {
   }
 
   $('lanSwitch').addEventListener('click', () => {
-    if (pwAsking) { pwAsking = false; paint(); return; }
-    set(!on);
+    if (on) { send(() => api().setLanShare(false), 'Turning off…'); return; }
+    send(() => api().setLanShare(true, portNow()), 'Waiting for Windows to ask permission…');
   });
-  $('lanPwMake').addEventListener('click', () => {
-    $('lanPwIn').value = suggest();
-    $('lanPwRule').classList.remove('is-bad');
-  });
-  $('lanPwCancel').addEventListener('click', () => { pwAsking = false; note = null; paint(); });
-  $('lanPwAsk').addEventListener('submit', (e) => {
+  $('lanForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    const pw = $('lanPwIn').value;
-    if (!pwValid(pw)) {
-      $('lanPwRule').classList.add('is-bad');
-      $('lanPwRule').textContent = pw.length < 8
-        ? 'At least 8 characters.'
-        : 'Only English letters, digits, spaces and punctuation: a phone has to be able to type it.';
-      return;
-    }
-    $('lanPwRule').textContent = 'English letters, digits, spaces and punctuation.';
-    set(true, pw);
+    if ($('lanSave').hidden || $('lanSave').disabled) return;
+    send(() => api().saveLanShare(portNow()), 'Saving…');
   });
-  $('lanPwChange').addEventListener('click', askPassword);
-  async function fetchPw() {
-    let r;
-    try { r = await api().lanSharePassword(); } catch (err) { r = null; }
-    return r && r.ok ? r.password : '';
-  }
-  $('lanPwShow').addEventListener('click', async () => {
-    pwShown = pwShown ? '' : await fetchPw();
+  $('lanPortIn').addEventListener('input', (e) => {
+    const digits = e.target.value.replace(/\D/g, '');
+    if (digits !== e.target.value) e.target.value = digits;
+    port = digits;
+    note = null;
     paint();
   });
-  $('lanCopyPw').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    copyText(btn, await fetchPw());
-  });
   $('lanFix').addEventListener('click', fix);
-  $('lanCopyAddr').addEventListener('click', (e) => {
-    copyText(e.currentTarget, (snap && snap.addrs && snap.addrs[0]) || '');
+  $('guestYes').addEventListener('click', () => answer($('guestDlg').dataset.id, true));
+  $('guestNo').addEventListener('click', () => answer($('guestDlg').dataset.id, false));
+  // Put away, not answered: it stays on the sharing screen.
+  $('guestDlg').addEventListener('cancel', (e) => {
+    e.preventDefault();
+    later.add($('guestDlg').dataset.id);
+    question();
   });
-  $('lanCopyPort').addEventListener('click', (e) => {
-    copyText(e.currentTarget, String((snap && snap.port) || state.port));
+  $('lanCopyAddr').addEventListener('click', (e) => copyText(e.currentTarget, valueOf('addr')));
+  $('lanFor').addEventListener('click', (e) => {
+    const b = e.target.closest('.seg__opt');
+    if (b) { way = b.dataset.for; paint(); }
   });
 
   return {
     take(info) {
-      const has = 'lanShare' in info && supported();
-      $('prefLan').hidden = !has;
-      if (!has) return;
+      $('prefLan').hidden = !('lanShare' in info);
       if (!pressing) on = !!info.lanShare;
-      if ('lanSharePasswordSet' in info) pwSet = !!info.lanSharePasswordSet;
-      if ('lanShareNotice' in info) notice = info.lanShareNotice || '';
       paint();
-      if (on && visible()) { poll(); schedule(); }
+      if (info.lanAsking) heard(info.lanAsking);
     },
-    screen(slug) {
-      if (slug === 'proxy' && on) { poll(); schedule(); } else if (slug !== 'proxy') stop();
-    },
+    screen(slug) { if (slug === 'share') opened(); else closed(); },
     /* Connected or not: whether it is listening has probably changed. */
-    refresh() { if (on && visible()) poll(); },
+    refresh() { if (visible()) { paint(); if (on) poll(); } },
+    heard,
   };
 })();
 
@@ -3904,10 +4078,7 @@ function paintWork() {
 
 async function refreshPrefs() {
   const info = await window.pywebview.api.info();
-  state.countries = info.countries || state.countries;
-  state.fuse = new Fuse(state.countries, {
-    keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
-  });
+  setCountries(info.countries || state.countries);
   paintPrefs(info);
   state.favourites = info.favourites || state.favourites;
   state.sortBy = info.sortBy || state.sortBy;
@@ -4262,15 +4433,15 @@ function paintProxyUse(plan) {
     : `The VPN servers are reached through ${where} too, from the next `
       + 'connection on.');
   said($('pinVia'), plan.route === 'direct'
-    ? 'Names are looked up directly. Change it in Proxy & sharing.'
+    ? 'Names are looked up directly. Change it in Settings → Proxy.'
     : plan.route === 'proxy'
       ? `Names are looked up through 127.0.0.1:${plan.port}. Change it in `
-        + 'Proxy & sharing.'
+        + 'Settings → Proxy.'
       : plan.systemProxy
         ? `Names are looked up through Windows' proxy, ${plan.systemProxy}. `
-          + 'Change it in Proxy & sharing.'
+          + 'Change it in Settings → Proxy.'
         : 'Windows has no proxy set, so names are looked up directly. '
-          + 'Change it in Proxy & sharing.');
+          + 'Change it in Settings → Proxy.');
 }
 
 async function refreshPin(check) {
@@ -4654,14 +4825,17 @@ function ready() {
 
 async function bootSteps() {
   const info = await window.pywebview.api.boot();
-  state.countries = info.countries || [];
+  setCountries(info.countries || []);
   state.picked = info.picked || 'de';
   state.way = info.mode || 'surfshark';
   state.systemProxy = info.systemProxy !== false;
   state.port = info.port || state.port;
-  state.fuse = new Fuse(state.countries, {
-    keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
-  });
+  // The stars and the order chosen before. Only Settings read them, so until
+  // it was opened no place had its star, and the lit sort was not the order
+  // the list was in.
+  state.favourites = info.favourites || [];
+  state.sortBy = info.sortBy || state.sortBy;
+  paintSort();
   paintPrefs(info);
 
   // Nothing to connect with, so the welcome goes up now - before the
@@ -4965,7 +5139,9 @@ $('netReset').addEventListener('click', async () => {
   if (wasOn && r && !r.cancelled) window.onDisconnected(null, false);
   if (r && r.ok) {
     said($('netResetSaid'), 'Done. Relay holds nothing now, and every program can go out again.', 'good');
-    if (state.mode !== 'on') setStatus(idleWord(), 'off', '', '');
+    // Held a moment ago: the home screen has to let go of it as well.
+    if (state.blocked) window.onDisconnected(null, false);
+    else if (state.mode !== 'on') setStatus(idleWord(), 'off', '', '');
   } else {
     said($('netResetSaid'), (r && r.error) || 'Nothing changed.', r && r.cancelled ? '' : 'bad');
   }
@@ -7239,7 +7415,9 @@ async function fetchSurfshark(btn) {
   acctBusy(false);
   busy(btn, false);
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
-  const [text, tone] = quickPinSaid(r.added
+  const [text, tone] = quickPinSaid(r.unreached
+    ? `Surfshark's list did not answer, so these are the ${r.kept} servers already here.`
+    : r.added
     ? `${r.added} new, ${r.total} in all.`
     : `All ${r.total} servers were already here.`, r.pin);
   said($('provSaid'), text, tone);
@@ -7717,7 +7895,9 @@ function backOne() {
 
 
 $('prefsMenu').addEventListener('click', (e) => {
-  const row = e.target.closest('.menu__row');
+  // Not the rows that hold a switch or a button of their own: they lead
+  // nowhere, and "nowhere" put the menu back to its top, off what they said.
+  const row = e.target.closest('.menu__row[data-goto]');
   if (row) showScreen(row.dataset.goto);
 });
 
@@ -7910,14 +8090,12 @@ async function commitUse() {
   // whose sign said NordVPN, until a search happened to redraw it.
   afterPoolChange({ countries: r.countries || state.countries });
 
-  // A pick naming a provider that has just been switched off would ask for
-  // exits the engine has been told not to offer, and come back "no servers
-  // in that folder for that country" - which is true, and no help at all.
-  // The country is still a good answer, so it falls back to that.
-  const [where, via] = String(state.picked || '').split(':');
-  if (via && !r.providers.includes(via)) {
-    state.picked = where;
-    await window.pywebview.api.remember(where);
+  // The pick, when it was of a provider that has just been switched off: its
+  // country instead. Worked out over there, because a pick of one server
+  // ("file:<config>") does not say here whose it is.
+  if (r.picked && r.picked !== state.picked) {
+    state.picked = r.picked;
+    await window.pywebview.api.remember(r.picked);
   }
   render();
 }
@@ -8480,7 +8658,7 @@ window.onReachDone = (r) => {
   paintQuick();
   $('reachBar').style.setProperty('--at', '0%');
   if (!r.ok) { said($('reachSaid'), r.error || 'Could not test.', 'bad'); return; }
-  state.countries = r.countries || state.countries;
+  setCountries(r.countries || state.countries);
   const wasOpen = state.openExits;
   state.exits = {};            // measured again, so the old detail is stale
   // Named, because a run is now about one place and the line under the list
@@ -8583,7 +8761,22 @@ function failReason(why) {
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
-async function toggleExits(code, after) {
+/* The servers that were open, under their row again after a full draw. Left
+   out, the row said "open" over nothing and took two presses to open. */
+function redrawExits() {
+  const code = state.openExits;
+  const holder = code && $('list').querySelector(`[data-exits="${CSS.escape(code)}"]`);
+  const row = holder && holder.closest('.row');
+  if (!row || hasExits(row)) return;
+  state.openExits = null;
+  toggleExits(code, row, true);
+}
+function hasExits(row) {
+  const next = row.nextElementSibling;
+  return !!next && next.classList.contains('exits');
+}
+
+async function toggleExits(code, after, still) {
   const open = state.openExits === code;
   state.openExits = open ? null : code;
   for (const el of document.querySelectorAll('.exits')) {
@@ -8613,7 +8806,8 @@ async function toggleExits(code, after) {
     list = (r && r.exits) || [];
     state.exits[code] = list;
   }
-  if (state.openExits !== code) return;   // toggled again while it loaded
+  // Toggled again while it loaded, or drawn by whoever asked first.
+  if (state.openExits !== code || hasExits(after)) return;
 
   const box = document.createElement('div');
   box.className = 'exits';
@@ -8687,7 +8881,7 @@ async function toggleExits(code, after) {
   const group = after.parentElement && after.parentElement.classList.contains('group')
     ? after.parentElement : null;
   if (group) group.classList.add('is-open');
-  slideOpen(box);
+  if (!still) slideOpen(box);
 }
 
 
@@ -9369,12 +9563,7 @@ async function dropRestore() {
 function afterPoolChange(r) {
   // Which list this is, before it is drawn (the favourites draw no hearts).
   if (r.source) state.sources = { ...(state.sources || {}), source: r.source };
-  if (r.countries) {
-    state.countries = r.countries;
-    state.fuse = new Fuse(state.countries, {
-      keys: ['name', 'code', 'alias'], threshold: 0.4, ignoreLocation: true,
-    });
-  }
+  if (r.countries) setCountries(r.countries);
   state.exits = {};
   // A different pool: whatever server list was open belongs to the old one.
   state.openExits = null;
@@ -9840,6 +10029,7 @@ function askClose() {
 
 /* Alt+F4, or anything else that closed the window from underneath us. */
 window.onAskClose = askClose;
+window.onShareAsk = (r) => lanPane.heard((r && r.asking) || []);
 
 async function answerClose(kind) {
   $('askClose').close();

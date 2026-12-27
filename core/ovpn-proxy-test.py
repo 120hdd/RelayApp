@@ -22,7 +22,9 @@ forwarding path and the failure is silent everywhere a browser can see.
 """
 
 import importlib.util
+import json
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -833,29 +835,93 @@ def test_via():
         shut.close()
 
 
-def test_share_password():
-    """Share on Wi-Fi: a device on the network gives the password, and is
-    never taken to this machine itself."""
-    import base64
-    check('the rule: 8 or more', px.lan_password_valid('1234567'), False)
-    check('the rule: printable ASCII', px.lan_password_valid('café-café'), False)
-    check('the rule: a good one', px.lan_password_valid('correct horse 42'), True)
-    was = px.LAN_PASSWORD
+def test_share_guests():
+    """Sharing: a device waits until the person has let it in, and is never
+    taken to this machine itself."""
+    import tempfile
+    was = px.STATE_PATH, px.device_id
+    folder = tempfile.mkdtemp(prefix='relay-guests-')
+    px.STATE_PATH = os.path.join(folder, 'state')
+    px.device_id = lambda ip: f'mac:x|{ip}'
+    says = os.path.join(folder, 'guests.json')
+
+    def decide(**kw):
+        with open(says + '.new', 'w', encoding='utf-8') as f:
+            json.dump(kw, f)
+        os.replace(says + '.new', says)
+
+    def calls(ip, kind='', n=1):
+        """`n` connections from that address: (threads, answers, sockets)."""
+        got, socks, threads = [], [], []
+        for _ in range(n):
+            a, b = socket.socketpair()
+            socks.append((a, b))
+            t = threading.Thread(target=lambda a=a: got.append(g.admit(a, ip, kind)), daemon=True)
+            t.start()
+            threads.append(t)
+        return threads, got, socks
+
+    def settle(threads):
+        for t in threads:
+            t.join(3)
+        return not any(t.is_alive() for t in threads)
     try:
-        px.LAN_PASSWORD = None
-        check('no password set lets nobody in', px.lan_password_ok('anything'), False)
-        px.LAN_PASSWORD = 'correct horse 42'
-        check('the right password', px.lan_password_ok('correct horse 42'), True)
-        check('the wrong password', px.lan_password_ok('correct horse 43'), False)
-        check('no password given', px.lan_password_ok(None), False)
+        g = px.Guests(says, 1)
+        ts, got, _ = calls('192.168.1.7', 'Android')
+        time.sleep(0.4)
+        check('nobody is in by default: the connection waits', got, [])
+        check('...and the window is told who', [(r['id'], r['ip'], r['kind']) for r in px.read_asking(1)],
+              [('mac:x|192.168.1.7', '192.168.1.7', 'Android')])
+        decide(**{'in': ['mac:x|192.168.1.7']})
+        check('let in: the same connection goes on', (settle(ts), got), (True, [True]))
+        check('...and nobody is asked about it any more', px.read_asking(1), [])
+        check('...it counts as a device', px.read_clients(1), ['192.168.1.7'])
+        ts, got, socks = calls('192.168.1.7')
+        check('the next one is not held', (settle(ts), got), (True, [True]))
+
+        decide(**{'out': ['mac:x|192.168.1.7']})
+        time.sleep(0.25)
+        g.tick()
+        socks[0][1].settimeout(2)
+        check('taken back: what it had open is cut', socks[0][1].recv(1), b'')
+        ts, got, _ = calls('192.168.1.7')
+        check('...and it is refused without asking', (settle(ts), got, px.read_asking(1)), (True, [False], []))
+
+        ts, got, _ = calls('192.168.1.8', n=g.HELD_EACH + 3)
+        time.sleep(0.6)
+        check('a browser opening many: the newest are held', (len(g.held), got), (g.HELD_EACH, [False] * 3))
+        decide(**{'in': ['mac:x|192.168.1.8']})
+        check('...and all of those let in together', (settle(ts), got.count(True)), (True, g.HELD_EACH))
+
+        many = [calls(f'192.168.1.{n}') for n in range(20, 20 + g.ASKING_MAX + 2)]
+        time.sleep(0.5)
+        check('a crowd: asked about up to a number', len(px.read_asking(1)), g.ASKING_MAX)
+        g.WAIT = 0
+        with open(says, 'w', encoding='utf-8') as f:
+            f.write('not json')
+        time.sleep(0.3)
+        ts, got, _ = calls('192.168.1.8')
+        check('a file that cannot be read lets nobody in', (settle(ts), got), (True, [False]))
+        for a in g.asking.values():
+            a['seen'] -= g.LINGER + 1
+        with g.lock:
+            g.held.clear()
+        g.tick()
+        check('one that stopped trying is no longer asked about', px.read_asking(1), [])
     finally:
-        px.LAN_PASSWORD = was
-    token = base64.b64encode(b'anyone:correct horse 42')
-    head = (b'GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n'
-            b'Proxy-Authorization: Basic ' + token + b'\r\n\r\n')
-    check('the password out of a Basic header', px.basic_password(head), 'correct horse 42')
-    check('no header, no password',
-          px.basic_password(b'GET / HTTP/1.1\r\nHost: x\r\n\r\n'), None)
+        px.STATE_PATH, px.device_id = was
+        decide(**{'out': [f'mac:x|192.168.1.{n}' for n in range(256)]})
+        time.sleep(0.4)
+        shutil.rmtree(folder, ignore_errors=True)
+
+    for ua, want in ((b'Mozilla/5.0 (Linux; Android 10; K) Chrome/130', 'Android'),
+                     (b'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)', 'iPhone'),
+                     (b'com.apple.WebKit.Networking/1 CFNetwork/1 Darwin/24', 'Apple'),
+                     (b'<b>your router</b>', '')):
+        check(f'what it says it is: {want or "nothing of its own words"}',
+              px.device_kind(b'CONNECT a:443 HTTP/1.1\r\nUser-Agent: ' + ua), want)
+    check('an address with no hardware address behind it',
+          px.device_id('203.0.113.9'), 'ip:203.0.113.9')
     own = {'192.168.1.5'}
     for host, want in (('127.0.0.1', True), ('localhost', True), ('[::1]', True),
                        ('169.254.1.1', True), ('0.0.0.0', True),
@@ -922,7 +988,7 @@ def main():
                  test_dead_exit,
                  test_chunked, test_socks5, test_socks5_refused, test_meter,
                  test_exit_health, test_log,
-                 test_ledger, test_via, test_share_password):
+                 test_ledger, test_via, test_share_guests):
         test()
     print()
     if failed:

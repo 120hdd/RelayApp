@@ -183,12 +183,14 @@ def sign_in(name=NAME, secret=SECRET):
 
 def main():
     print('the captcha')
-    told = protonwindow.target('https://x', 77, [1.4, 2.6, 300, 400])
-    check('where it goes, as one argument', json.loads(told)
-          == {'url': 'https://x', 'host': 77, 'rect': [1, 3, 300, 400]}, told)
-    argv = nordwindow.command(told, 8877, 'out', 'prof', protonwindow.FLAG)
-    check('its own flag on the command line',
-          argv[-5:] == [protonwindow.FLAG, told, '8877', 'out', 'prof'])
+    # On Linux it is not a process of its own: app/lin/captcha.py, lin-test.
+    if not sys.platform.startswith('linux'):
+        told = protonwindow.target('https://x', 77, [1.4, 2.6, 300, 400])
+        check('where it goes, as one argument', json.loads(told)
+              == {'url': 'https://x', 'host': 77, 'rect': [1, 3, 300, 400]}, told)
+        argv = nordwindow.command(told, 8877, 'out', 'prof', protonwindow.FLAG)
+        check('its own flag on the command line',
+              argv[-5:] == [protonwindow.FLAG, told, '8877', 'out', 'prof'])
     check('only a page of Proton\'s is ever opened',
           pv._captcha_page({'WebUrl': 'https://verify.proton.me.evil.com/?a',
                             'HumanVerificationToken': 'a&b'})

@@ -86,8 +86,14 @@ if paths.FROZEN and paths.WORKER_FLAG not in sys.argv:
 # A packaged app keeps its executable and scripts read-only. Import the
 # shipped starter files and any state left by older portable builds before
 # engine, accounts and the worker resolve their paths.
-if paths.FROZEN and not paths.DEMO and '--ui-drive' not in sys.argv:
+if paths.INSTALLED and not paths.DEMO and '--ui-drive' not in sys.argv:
     paths.prepare_data()
+
+# On Linux the Windows-shaped modules get stand-ins (app/lin), before anything
+# imports them.
+if sys.platform.startswith('linux'):
+    import lin
+    lin.install()
 
 APP_ID = 'ovpnpin.relay.demo' if paths.DEMO else 'ovpnpin.relay'
 APP_NAME = 'Relay Demo' if paths.DEMO else 'Relay'
@@ -344,44 +350,6 @@ def load_settings():
         return {}
 
 
-# The Share on Wi-Fi password, sealed with DPAPI (windscribe._dpapi) so the
-# settings file does not hold it in the clear: only this Windows user on this
-# machine can open it. Where there is no DPAPI (a test run off Windows) it is
-# kept as typed, marked so it is never mistaken for a sealed one.
-SEALED = 'sealed:'
-
-
-def seal_secret(text):
-    sealed = windscribe._dpapi(text.encode('utf-8'))
-    if sealed is None:
-        return 'plain:' + text
-    return SEALED + base64.b64encode(sealed).decode('ascii')
-
-
-def open_secret(stored):
-    if not isinstance(stored, str) or not stored:
-        return None
-    if stored.startswith('plain:'):
-        return stored[len('plain:'):]
-    if not stored.startswith(SEALED):
-        return stored          # from before it was sealed
-    try:
-        opened = windscribe._dpapi(base64.b64decode(stored[len(SEALED):]),
-                                   unprotect=True)
-    except (ValueError, OSError):
-        return None
-    return opened.decode('utf-8', 'replace') if opened else None
-
-
-def share_password(settings):
-    """The share password the settings keep, or None when there is none or
-    it does not meet the rule - a password no phone would accept is not one
-    to share with."""
-    import engine          # --selftest asks before the module-level import
-    pw = open_secret(settings.get('lanSharePassword'))
-    return pw if engine.lan_password_ok(pw) else None
-
-
 def save_settings(data):
     try:
         os.makedirs(paths.STATE_DIR, exist_ok=True)
@@ -464,8 +432,7 @@ def run_selftest():
                           set_system_proxy=saved.get('systemProxy', True),
                           route_with=saved.get('routeWith', 'proxy'),
                           split_settings=saved.get('split'),
-                          lan_share=bool(saved.get('lanShare')),
-                          lan_password=share_password(saved))
+                          lan_share=bool(saved.get('lanShare')))
         # Set up the way the window sets it up, or this reports a different
         # app from the one that is running: it would read one folder and no
         # provider filter, and answer "533 servers" for a copy that is
@@ -677,13 +644,12 @@ import proton                                                # noqa: E402
 import protonwindow                                          # noqa: E402
 from engine import Engine                                    # noqa: E402
 
-
 # Why the proxy the exits are reached through cannot be used, by
 # pin.proxy_answer's word for it.
 UPSTREAM_SAYS = {
-    'none': 'nothing is listening on the proxy set in Proxy & sharing',
-    'auth': 'the proxy set in Proxy & sharing wants a password',
-    'refused': 'the proxy set in Proxy & sharing will not open a connection',
+    'none': 'nothing is listening on the proxy set in Settings → Proxy',
+    'auth': 'the proxy set in Settings → Proxy wants a password',
+    'refused': 'the proxy set in Settings → Proxy will not open a connection',
 }
 
 
@@ -756,19 +722,9 @@ class Api:
         # the whole bridge and leaves a page that loads and can call nothing.
         self._sysproxy = winproxy.SystemProxy(paths.SAVED_PROXY)
         self._settings_early = load_settings()
-        # Sharing needs a password now. A copy that had it switched on from
-        # before there was one comes up with it off, and says so in the
-        # Share on Wi-Fi panel until a password is chosen: a switch that is
-        # off for a reason nobody saw reads as the app forgetting.
-        share_pw = share_password(self._settings_early)
-        self._share_notice = ''
-        if self._settings_early.get('lanShare') and not share_pw:
-            self._settings_early['lanShare'] = False
+        # Sharing used to go by a password; now each device is let in by hand.
+        if self._settings_early.pop('lanSharePassword', None) is not None:
             save_settings(self._settings_early)
-            self._share_notice = (
-                'Share on Wi-Fi was turned off: it now needs a password, so '
-                'that only devices you give it to can use this connection. '
-                'Turn it on to choose one.')
         self._engine = Engine(
             self._sysproxy,
             folder=self._settings_early.get('folder') or None,
@@ -777,7 +733,6 @@ class Api:
             route_with=self._settings_early.get('routeWith', 'proxy'),
             split_settings=split.clean(self._settings_early.get('split'))[0],
             lan_share=bool(self._settings_early.get('lanShare')),
-            lan_password=share_pw,
             kill_switch=self._settings_early.get('killSwitch', True))
         self._engine.webrtc_guard = guard_wanted(self._settings_early)
         # Geo spoofing follows the connection on a thread of its own: every
@@ -819,10 +774,16 @@ class Api:
         self._exit_wait = 0.0
         self._switch_note = None
         self._settings = self._settings_early
+        self._guest_lock = threading.Lock()
+        try:
+            self._forget_guests()
+        except OSError:
+            pass                     # then nobody is in, which is the safe one
         # With nothing chosen, Germany. "auto" (whichever answers first) is no
         # longer offered in the list, so a copy still set to it moves to the
-        # default rather than keeping a choice it cannot show.
-        if self._settings.get('picked') in (None, '', 'auto'):
+        # default rather than keeping a choice it cannot show. "file" alone is
+        # what changing the providers used to leave of a pick of one server.
+        if self._settings.get('picked') in (None, '', 'auto', 'file'):
             self._settings['picked'] = DEFAULT_PICK
             save_settings(self._settings)
         # Until the page has loaded once: _connect_now.
@@ -971,10 +932,11 @@ class Api:
         through a credential that is not there any more.
         """
         usable = self._usable_providers()
-        chosen = [p for p in (self._settings.get('providers') or usable)
-                  if p in usable]
-        if not chosen:
-            chosen = usable
+        # What decides is the list of the ones switched off. Going by the ones
+        # switched on, a second account never joined them: its servers were
+        # fetched and pinned, and not one of them was ever offered.
+        off = self._settings.get('providersOff') or []
+        chosen = [p for p in usable if p not in off] or usable
         # Nothing usable is not the same as "offer nothing". With no accounts
         # at all, an empty filter empties the country list too - and a person
         # looking at 533 pinned servers and a blank picker has been told
@@ -1086,10 +1048,7 @@ class Api:
                 # Share on Wi-Fi: whether other devices on the network may
                 # use this proxy. Details are lanShareState().
                 'lanShare': self._engine.lan_share,
-                # Never the password itself: that is lanSharePassword(),
-                # asked for only when someone presses Show or Copy.
-                'lanSharePasswordSet': bool(self._engine.lan_password),
-                'lanShareNotice': self._share_notice,
+                'lanAsking': self._lan_asking(),
                 # Whether there is an adapter to offer at all, and whether
                 # bringing it up will put a UAC prompt in front of somebody.
                 'tunReady': tun.available(),
@@ -1642,7 +1601,8 @@ class Api:
         page keeps saying so."""
         try:
             if self._engine.tun.release_firewall():
-                self._emit('Dropped', {'status': self._engine.status()})
+                self._emit('Dropped', {'reason': 'lifted',
+                                       'status': self._engine.status()})
         except Exception:
             pass
 
@@ -2011,11 +1971,11 @@ class Api:
             self._emit('Connected', self._engine.status())
         return {'ok': True, **result}
 
-    # -- Share on Wi-Fi ------------------------------------------------------
+    # -- sharing with other devices ------------------------------------------
 
-    def _lan_rule_for(self, port):
-        """Make sure the firewall lets the local subnet reach `port`.
-        (ok, firewall, error). Asks nothing when the rule is already there,
+    def _lan_rule_for(self, port, drop=None):
+        """Make sure the firewall lets the local subnet reach `port`, and no
+        longer `drop`. (ok, firewall, error). Asks nothing when the rule is already there,
         and nothing when the network is Public - the rule is scoped to
         Private networks, so adding it there would cost a UAC prompt and do
         nothing; the caller reports the network instead."""
@@ -2023,13 +1983,145 @@ class Api:
         state = engine.firewall_verdict(info)
         if state in ('ok', 'public-network'):
             return True, state, None
-        ok, why = engine.change_firewall('add', port)
+        ok, why = engine.change_firewall('add', port, drop=drop)
         if not ok:
             return False, state, why
         info = engine.probe_network(port, fresh=True)
         return True, engine.firewall_verdict(info) if info else 'ok', None
 
-    def setLanShare(self, on, password=None):
+    def _share_port(self, port):
+        """`port` as one the proxy can move to, or RuntimeError with why not.
+        Asked before the firewall is, so that a no costs no prompt."""
+        port = engine.clean_port(port)
+        if port != self._engine.port:
+            if port in {s['port'] for s in self._multi.slots()}:
+                raise RuntimeError(f'{port} is used by Multi connection.')
+            if (self._engine.running()
+                    and engine.port_holder(port, paths.LAN_HOST) is not None):
+                raise RuntimeError(
+                    f'Something else is already on port {port}. Pick another.')
+        return port
+
+    # Which devices were let in and which were turned away, kept in the
+    # settings and written out for the worker: {id: {ip, kind, ok, at}}. The
+    # id is the worker's (device_id in core/ovpn-proxy.py). One that starts
+    # with "ip:" had no hardware address to go with it, so it is not kept
+    # past this sharing: tomorrow that address may be somebody else's.
+    GUESTS_KEPT = 64
+
+    def _guests(self):
+        kept = self._settings.get('lanGuests')
+        return {i: g for i, g in kept.items() if isinstance(g, dict)} \
+            if isinstance(kept, dict) else {}
+
+    def _keep_guests(self, guests):
+        if len(guests) > self.GUESTS_KEPT:
+            newest = sorted(guests, key=lambda i: guests[i].get('at') or 0)
+            guests = {i: guests[i] for i in newest[-self.GUESTS_KEPT:]}
+        self._settings['lanGuests'] = guests
+        path = engine.guests_path()
+        tmp = f'{path}.{os.getpid()}'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'in': [i for i, g in guests.items() if g.get('ok')],
+                       'out': [i for i, g in guests.items() if not g.get('ok')]}, f)
+        for again in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:       # the worker is reading it
+                if again == 19:
+                    raise
+                time.sleep(0.02)
+        save_settings(self._settings)
+
+    def _forget_guests(self):
+        """Sharing ended, or this is a new start: a no is not for ever, and
+        an address alone is nobody in particular."""
+        self._keep_guests({i: g for i, g in self._guests().items()
+                           if g.get('ok') and i.startswith('mac:')})
+
+    def _lan_asking(self):
+        """Who is waiting, without those answered a moment ago."""
+        guests = self._guests()
+        return [a for a in self._engine.lan_asking() if a['id'] not in guests] \
+            if self._engine.lan_share else []
+
+    def _guest_rows(self):
+        now = set(self._engine.lan_clients())
+        return sorted(({'id': i, 'ip': g.get('ip', ''), 'kind': g.get('kind', ''),
+                        'ok': bool(g.get('ok')), 'now': g.get('ip') in now}
+                       for i, g in self._guests().items()),
+                      key=lambda r: (not r['ok'], r['ip']))
+
+    def answerLanGuest(self, dev, ok):
+        """Let a device in, or turn it away. It counts at once: a page that
+        was waiting opens, a connection taken back is cut."""
+        dev = str(dev or '')
+        with self._guest_lock:
+            guests = self._guests()
+            who = next((a for a in self._engine.lan_asking() if a['id'] == dev),
+                       guests.get(dev))
+            if not who:
+                return {'ok': False, 'error': 'That device is no longer asking.',
+                        'guests': self._guest_rows()}
+            guests[dev] = {'ip': str(who.get('ip', '')), 'kind': str(who.get('kind', '')),
+                           'ok': bool(ok), 'at': int(time.time())}
+            try:
+                self._keep_guests(guests)
+            except OSError as e:
+                return {'ok': False, 'error': f'Could not keep the answer: {e}',
+                        'guests': self._guest_rows()}
+            return {'ok': True, 'guests': self._guest_rows()}
+
+    def forgetLanGuest(self, dev):
+        """Off the list: cut now, and asked about again if it comes back."""
+        with self._guest_lock:
+            guests = self._guests()
+            guests.pop(str(dev or ''), None)
+            try:
+                self._keep_guests(guests)
+            except OSError as e:
+                return {'ok': False, 'error': str(e), 'guests': self._guest_rows()}
+            return {'ok': True, 'guests': self._guest_rows()}
+
+    def _watch_guests(self):
+        """Tell the page as soon as a device asks to be let in, and when it
+        no longer does."""
+        told = []
+        said = False
+        while not self._stop.wait(0.7):
+            try:
+                asking = self._lan_asking()
+            except Exception:
+                # Once: a device nobody is asked about never gets in, and
+                # this is the only place that would say why.
+                if not said:
+                    said = True
+                    traceback.print_exc()
+                continue
+            if asking != told:
+                told = asking
+                self._emit('ShareAsk', {'asking': asking})
+
+    def saveLanShare(self, port):
+        """The port from the sharing screen. While sharing is on it applies
+        now, which is setLanShare's work; while it is off nothing is opened
+        to anyone."""
+        if self._engine.lan_share:
+            return self.setLanShare(True, port)
+        try:
+            port = self._share_port(port)
+        except RuntimeError as e:
+            return {'ok': False, 'lanShare': False, 'badPort': True,
+                    'error': str(e)}
+        moved = self.setPort(port)
+        if not moved['ok']:
+            return {'ok': False, 'lanShare': False, 'badPort': True,
+                    'port': self._engine.port, 'error': moved['error']}
+        return {'ok': True, 'lanShare': False, 'port': self._engine.port}
+
+    def setLanShare(self, on, port=None):
         """Offer the connection to other devices on the same Wi-Fi.
 
         A phone sets its Wi-Fi HTTP proxy to this PC's address and this
@@ -2050,33 +2142,25 @@ class Api:
         new setting and 'next' when nothing was up and the next connect will
         listen the way it was asked.
 
-        Sharing needs a password: with none kept and none given, nothing
-        changes and the answer has `needPassword`, which is the page's cue
-        to ask for one. A password sent with the switch replaces the kept
-        one, and a worker already sharing is restarted to take it.
+        On is not open: each device waits until answerLanGuest() lets it in.
+        A port sent with the switch is where the whole proxy moves, for this
+        PC as well: there is one listener, not one for each side.
         """
         on = bool(on)
         was = self._engine.lan_share
         if self._busy:
             return {'ok': False, 'lanShare': was,
                     'error': 'Not while it is connecting. Try once it settles.'}
-        port = self._engine.port
+        old = self._engine.port
+        try:
+            port = old if port is None else self._share_port(port)
+        except RuntimeError as e:
+            return {'ok': False, 'lanShare': was, 'badPort': True,
+                    'error': str(e)}
         out = {}
-        changed = False
         if on:
-            given = password if isinstance(password, str) else None
-            pw = given if given is not None else self._engine.lan_password
-            if not engine.lan_password_ok(pw):
-                return {'ok': False, 'lanShare': was, 'needPassword': True,
-                        'error': (f'Choose a password of '
-                                  f'{engine.LAN_PASSWORD_MIN} to '
-                                  f'{engine.LAN_PASSWORD_MAX} characters - '
-                                  'English letters, digits, spaces and '
-                                  'punctuation. Devices give it to use this '
-                                  'PC as their proxy.')}
-            changed = pw != self._engine.lan_password
-        if on:
-            ok, state, why = self._lan_rule_for(port)
+            ok, state, why = self._lan_rule_for(
+                port, drop=old if was and port != old else None)
             if not ok:
                 return {'ok': False, 'lanShare': was, 'firewall': state,
                         'error': why}
@@ -2087,17 +2171,17 @@ class Api:
                                   'this PC. Set the Wi-Fi to Private in '
                                   'Windows settings, then try the phone '
                                   'again.')
-        if on and changed:
-            # Kept before the move, so a move that fails still leaves the
-            # password chosen rather than asking for it again.
-            self._engine.lan_password = pw
-            self._settings['lanSharePassword'] = seal_secret(pw)
-            self._share_notice = ''
-            save_settings(self._settings)
+        if port != old:
+            # One restart, not two: the worker this move starts already
+            # listens the way that was asked.
+            self._engine.lan_share = on
+            moved = self.setPort(port)
+            if not moved['ok']:
+                self._engine.lan_share = was
+                return {'ok': False, 'lanShare': was, 'badPort': True,
+                        'port': self._engine.port, 'error': moved['error']}
         try:
-            # A new password for a worker already sharing means a new
-            # worker: the old one holds the old password in its environment.
-            result = self._engine.set_lan_share(on, force=on and changed)
+            result = self._engine.set_lan_share(on)
         except Exception as e:
             # A move that fell over mid-flight leaves nothing running, and
             # the page has to hear that rather than a switch that "worked".
@@ -2106,6 +2190,12 @@ class Api:
             return {'ok': False, 'lanShare': self._engine.lan_share,
                     'error': f'The connection did not come back up: {e}'}
         self._settings['lanShare'] = on
+        if not on:
+            with self._guest_lock:
+                try:
+                    self._forget_guests()
+                except OSError:
+                    pass
         save_settings(self._settings)
         if result.get('moved'):
             self._emit('Connected', self._engine.status())
@@ -2119,15 +2209,7 @@ class Api:
                                       f'"{engine.firewall_rule_name(port)}" '
                                       f'could not be removed: {why}')
         return {'ok': True, 'lanShare': on, 'applied': result['applied'],
-                **out}
-
-    def lanSharePassword(self):
-        """The share password, for the moment someone asks to see it - to
-        type it into a phone. Never part of info() or lanShareState(), which
-        are painted on every visit to the screen."""
-        pw = self._engine.lan_password
-        ok = engine.lan_password_ok(pw)
-        return {'ok': ok, 'password': pw if ok else ''}
+                'port': self._engine.port, **out}
 
     def fixLanShareFirewall(self):
         """Add the firewall rule again while sharing is on - after a port
@@ -2135,7 +2217,7 @@ class Api:
         Returns {ok, firewall, error?}."""
         if not self._engine.lan_share:
             return {'ok': False, 'firewall': 'unknown',
-                    'error': 'Share on Wi-Fi is off.'}
+                    'error': 'Sharing is off.'}
         ok, state, why = self._lan_rule_for(self._engine.port)
         out = {'ok': ok, 'firewall': state}
         if why:
@@ -2150,6 +2232,9 @@ class Api:
         Wi-Fi first - not the loopback, not what an adapter gives itself
         with no network, and not the virtual ones (the TUN adapter, Hyper-V,
         WSL, VM hosts, other VPNs) that a phone can never reach.
+
+        `shut` names the networks Windows calls Public and lets nobody in
+        from, when there is another that works.
 
         `firewall` is 'ok', 'missing' (no rule for the current port),
         'public-network' (Windows treats the Wi-Fi as Public and will block
@@ -2167,15 +2252,20 @@ class Api:
             if isinstance(adapters, dict):
                 adapters = [adapters]
             lan = engine.usable_lan_adapters(adapters)
+            shut = engine.shut_lan_adapters(adapters)
         else:
             lan = engine.socket_addresses()
+            shut = []
         return {'on': self._engine.lan_share,
                 'port': port,
                 'addrs': [a for a, _, _ in lan],
                 'adapters': [{'ip': a, 'name': n, 'network': c}
                              for a, n, c in lan],
                 'firewall': engine.firewall_verdict(info),
+                'shut': shut,
                 'listening': self._engine.lan_listening(),
+                'asking': self._lan_asking(),
+                'guests': self._guest_rows(),
                 'clients': len(self._engine.lan_clients())}
 
     def setSplit(self, payload):
@@ -2550,6 +2640,11 @@ class Api:
             # account comes back - but the provider stops being offered,
             # which is what _sync_providers does next.
             self._forget_provider(gone['provider'])
+            # Added again one day, it starts switched on like any new one.
+            self._settings['providersOff'] = [
+                p for p in self._settings.get('providersOff') or []
+                if p != gone['provider']]
+            save_settings(self._settings)
         self._sync_providers()
         return {'ok': True, 'label': gone.get('label') or '',
                 'provider': gone['provider'],
@@ -2833,7 +2928,17 @@ class Api:
         try:
             out = surfshark.write_configs()
         except surfshark.ApiError as e:
-            return {'ok': False, 'error': str(e)}
+            # The configs already in the folder can be pinned without the
+            # list, and on a filtered line the list is often the one thing
+            # that does not answer.
+            kept = self._unpinned_by_provider()[accounts.SURFSHARK]
+            if not kept:
+                return {'ok': False, 'error': str(e)}
+            _log_line('setup.log', f'surfshark: the list was not reached, '
+                                   f'going on with the {kept} here ({e})')
+            return {'ok': True, 'unreached': str(e), 'total': kept,
+                    'kept': kept, 'added': 0,
+                    'pin': self._quick_pin(accounts.SURFSHARK)}
         except OSError as e:
             return {'ok': False,
                     'error': f'Could not write into {surfshark.CONFIG_DIR}: {e}'}
@@ -3645,10 +3750,29 @@ class Api:
             return {'ok': False, 'error': (' and '.join(why) or 'nothing to '
                                            'connect through') + '.'}
 
+        # A pick naming a provider that is being switched off would ask for
+        # exits the engine has been told not to offer. Its country is still a
+        # good answer, so it falls back to that.
+        pick = self._settings.get('picked') or ''
+        one = self._pool_for(pick) if pick.startswith('file:') else []
+        was = self._settings.get('providersOff') or []
+
         self._engine.providers = set(usable)
         self._settings['providers'] = sorted(usable)
+        # One that cannot be used now has no tick to go by, so it stays as it
+        # was.
+        self._settings['providersOff'] = [
+            p for p in accounts.PROVIDERS
+            if (p not in usable if state[p]['usable'] else p in was)]
         save_settings(self._settings)
-        return {'ok': True, 'providers': sorted(usable),
+
+        where, _, via = pick.partition(':')
+        if where == 'file':
+            if one and not self._pool_for(pick):
+                pick = one[0].country
+        elif via and via not in usable:
+            pick = where
+        return {'ok': True, 'providers': sorted(usable), 'picked': pick,
                 'serverCount': len(self._engine.servers()),
                 'countries': self._engine.catalogue()}
 
@@ -5013,17 +5137,12 @@ class Api:
         hide = {s for s in hide if s.lower() not in (
             'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn',
             'proton', 'proton vpn', 'uid')}
-        try:
-            ver = sys.getwindowsversion()
-            windows = f'Windows {ver.major}.{ver.minor}.{ver.build}'
-        except AttributeError:
-            windows = sys.platform
         now = dict(self._settings, webrtcGuard=self._engine.webrtc_guard,
                    killSwitch=self._engine.kill_switch,
                    systemProxy=self._engine.set_system_proxy,
                    routeWith=self._engine.route_with)
         return {'ok': True, 'text': report.build(
-            app_version(), windows, now,
+            app_version(), report.system()[1], now,
             split=split.clean(self._settings.get('split'))[0],
             providers=sorted({str(a.get('provider')) for a in roster}),
             connected=bool(self._engine.running()),
@@ -5036,7 +5155,7 @@ class Api:
         where the page put it, and the form says so."""
         import report
         url, paste = report.issue_url(
-            f'Problem report: Relay {app_version()} on Windows',
+            f'Problem report: Relay {app_version()} on {report.system()[0]}',
             str(text or '')[:60_000])
         try:
             os.startfile(url)
@@ -5883,12 +6002,16 @@ class Api:
                 # happened: what to do about it differs between them.
                 by = (sorted(getattr(self._engine, 'refused_by', None) or {})
                       if kind in ('turned-away', 'credentials-refused') else [])
-                self._emit('Failed', {'kind': kind, 'detail': str(e),
+                self._emit('Failed', {'kind': kind,
+                                      'detail': tun.explain(e) or str(e),
                                       'port': self._engine.port,
                                       'refusedBy': by,
                                       'blocked': blocked, 'locked': locked})
             finally:
                 self._busy = False
+                # Again, now that it is over: the menu built above was built
+                # while busy, and went on offering "Cancel connecting".
+                self._retray()
 
         threading.Thread(target=work, daemon=True).start()
         return {'ok': True}
@@ -6309,8 +6432,12 @@ class Tray:
         if not code:
             code = DEFAULT_PICK
         if code.startswith('file:'):
-            base = os.path.basename(code[5:])
-            return base[:-5] if base.lower().endswith('.ovpn') else base
+            # "Netherlands · nl-024", as the page has it (nameOf in app.js).
+            base = re.sub(r'^\d+\.\d+s-', '', os.path.basename(code[5:]))
+            host = re.sub(r'^[a-z]{2}-[a-z0-9]{3}\.(?:prod|ws)\.', '', base,
+                          flags=re.I).split('.')[0]
+            country = countries.country_name(base[:2].lower())
+            return f'{country} · {host}' if country else host
         where, _, provider = code.partition(':')
         country, _, city = where.partition('/')
         name = countries.country_name(country)
@@ -7610,6 +7737,8 @@ def main():
 
     if paths.DEMO:
         demo.install_api(Api, accounts)
+    if sys.platform.startswith('linux'):
+        lin.install_api(Api, Tray, WidgetApi, webview)
     api = Api()
     undo = install_safety(api)
 
@@ -7756,6 +7885,8 @@ def main():
                      lambda: threading.Thread(target=api._watch_drop,
                                               daemon=True).start(),
                      lambda: threading.Thread(target=api._watch_exit,
+                                              daemon=True).start(),
+                     lambda: threading.Thread(target=api._watch_guests,
                                               daemon=True).start(),
                      # Not over a check's shoulder: it is a window more.
                      lambda: CHECKING or threading.Thread(

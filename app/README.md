@@ -411,6 +411,35 @@ nearest monitor if the one it was on is gone. See `winwindow.py`.
 
 ---
 
+## On Linux
+
+The same page and the same engine, packaged for Ubuntu 24.04 and newer:
+
+```
+python app/build_deb.py       writes dist/relay-vpn_<version>-1_amd64.deb
+relay --demo                  once installed: made-up servers, touches nothing
+```
+
+It builds on any system with Go, Git and Pillow. sing-box and the few Python
+packages Ubuntu does not carry are downloaded once and checked against the
+digests in `build_deb.py`. The desktop release's workflow builds it, installs
+it, runs the tests and opens its window before a tag may publish it.
+
+Everything Linux has of its own is in `app/lin`:
+
+| | |
+|---|---|
+| `__init__.py`, `host.py`, `api.py` | put a Linux version in the place of each Windows one, before anything imports it |
+| `gproxy.py` | GNOME's proxy setting, for `winproxy.py` |
+| `gtkwin.py` | the windows, for `winwindow.py`, and what pywebview's GTK side needs told |
+| `captcha.py` | Proton's captcha inside the window, for `protonwindow.py` |
+| `tunnel.py`, `root_helper.py` | the adapter and the kill switch. The second is all that runs as root, through polkit; sing-box itself runs as the user |
+| `wording.py` | the sentences that name Windows, swapped as the package is built |
+| `ui/` | the few styles and scripts only this window has |
+
+Accounts, settings and servers are in `~/.local/share/Relay`. Passwords are
+sealed with a key kept in the desktop's keyring.
+
 ## Checking a build
 
 ```

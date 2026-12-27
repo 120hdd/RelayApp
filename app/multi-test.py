@@ -31,7 +31,6 @@ class Server:
 
 
 class Px:
-    LAN_PASSWORD_ENV = 'X'
 
     def __init__(self):
         self.live = {}
@@ -221,6 +220,18 @@ def main():
     check('no relay at all: a relayed row is refused', refused(m7.add, 'de-fra.ovpn', None, True))
     r = m7.add('de-fra.ovpn')
     check('and cannot be switched to one', refused(m7.set_relay, r['port'], True))
+
+    said = ('  [fail] nl-048.example.com will not take the credentials just now\n'
+            '         %s\n'
+            '         A good many exits refuse at any one time. Either try one of\n'
+            '         its other addresses, or let it choose:  ovpn proxy connect')
+    check('a server that refused the account is said to have',
+          'turned your account away' in multi.why(said % 'no proxy for this account'))
+    slow = multi.why(said % 'timed out')
+    check('any other reason is the headline and the cause',
+          slow.endswith('just now - timed out') and 'ovpn proxy' not in slow)
+    check('a worker that said nothing is no error of its own',
+          multi.why('') == 'It did not come up.')
 
     print()
     print('FAILED: ' + ', '.join(FAILED) if FAILED else 'all passed')

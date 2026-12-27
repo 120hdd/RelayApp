@@ -11,8 +11,8 @@ one is running is never stored - it is read off the record every worker
 writes for itself (see read_states in core/ovpn-proxy.py), so a worker
 that was killed outside the app reads as stopped rather than as running.
 
-Loopback only. Share on Wi-Fi is about the main connection and comes with
-its own password; these ports are for programs on this PC.
+Loopback only. Share on Wi-Fi is about the main connection and asks
+about each device; these ports are for programs on this PC.
 """
 import os
 import socket
@@ -44,6 +44,24 @@ def clean_port(value):
     if not PORT_MIN <= port <= PORT_MAX:
         raise Refused(f'Use a port from {PORT_MIN} to {PORT_MAX}.', 'port')
     return port
+
+
+def why(said):
+    """The reason in what a worker printed before it gave up, in words for a
+    row. It is the line after [fail] and the one under it; what follows is
+    advice for a terminal, and the last line of that used to be the whole
+    message."""
+    if 'no proxy for this account' in said:
+        return ('It did not come up: this server turned your account away '
+                'just now. Try another one.')
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        if line.startswith('[fail]'):
+            lines = [line[len('[fail]'):].strip(), *lines[i + 1:i + 2]]
+            break
+    else:
+        lines = lines[-1:]
+    return f'It did not come up. {" - ".join(lines)}'.strip()
 
 
 def bindable(port, host=paths.LOOPBACK_HOST):
@@ -201,14 +219,11 @@ class Multi:
                                  listen=paths.LOOPBACK_HOST,
                                  via=via or getattr(self.engine, 'via', None),
                                  exit_at=exit_at)
-        env = dict(os.environ)
-        # Never shared, so never handed the Wi-Fi password either.
-        env.pop(self.px.LAN_PASSWORD_ENV, None)
         flags = 0x08 | 0x200 if os.name == 'nt' else 0   # DETACHED, NEW_GROUP
         with open(out_path, 'w', encoding='utf-8') as out:
             child = subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=flags, env=env)
+                stderr=subprocess.STDOUT, creationflags=flags)
         return child, out_path
 
     def _wait(self, child, out_path, port):
@@ -234,8 +249,7 @@ class Multi:
         if 'cannot listen on' in said:
             raise Refused(f'Something else is listening on {port}. '
                           'Choose another port.', 'port')
-        last = said.splitlines()[-1] if said else ''
-        raise Refused(f'It did not come up. {last}'.strip())
+        raise Refused(why(said))
 
     def running(self, port, slot=None):
         """The worker record on that port, when it is this slot's exit."""

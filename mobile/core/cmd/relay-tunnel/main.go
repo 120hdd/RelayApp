@@ -140,7 +140,7 @@ func main() {
 		srv := core.NewTunnelServer(*domain, password, edgeList, m.mode)
 		srv.Port = *port
 		srv.Pin = strings.ToLower(*pin)
-		p := core.NewLANProxy(backend{srv, skip}, "")
+		p := core.NewLANProxy(backend{srv, skip}, nil)
 		p.LoopbackOnly()
 		ln, err := core.ListenLoopback(m.port)
 		if err != nil {

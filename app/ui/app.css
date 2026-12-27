@@ -287,7 +287,11 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
   content: ''; position: absolute; inset: 0 auto 0 0; width: 40%;
   background: var(--work);
   animation: sweep 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  /* Held while there is nothing to wait for: it is not seen then, and the
+     page was drawn afresh for it all the same, behind every sheet too. */
+  animation-play-state: paused;
 }
+.card[data-busy='true'] .progress::after { animation-play-state: running; }
 @keyframes sweep {
   0%   { left: -40%; width: 40%; }
   55%  { left: 45%;  width: 55%; }
@@ -6232,9 +6236,7 @@ canvas.blob__body {
 .sharepop__via:hover { background: rgb(var(--wash) / 0.06); color: var(--text); }
 .sharepop__via[aria-pressed='true'] { color: var(--ok); background: rgba(31, 216, 164, 0.1); }
 
-/* Share on Wi-Fi: the switch in the head, then what to type. */
 .pane__switch { margin-left: auto; flex: none; }
-.lan { margin-top: 12px; }
 .kv {
   margin-top: 7px;
   padding: 4px 11px;
@@ -6926,7 +6928,7 @@ canvas.blob__body {
    The settings sheet in the flat style: solid surfaces, hairline dividers,
    solid teal for whatever is on or chosen, no gradients, glows or shadows.
    Grouped as the settings home lists them - Accounts (with your own
-   server), Routing, Proxy & sharing, Servers, Appearance (with the window),
+   server), Routing, Proxy, Share this connection, Servers, Appearance (with the window),
    About - each screen under small captions.
    ======================================================================== */
 #prefs {
@@ -7668,9 +7670,6 @@ canvas.blob__body {
 
 /* the port and Wi-Fi cards */
 #prefs .portin { flex: none; width: 76px; height: 32px; padding: 0 8px; text-align: center; font-size: 13px; }
-#prefs #prefLan .lan { border-top: 1px solid var(--set-line); }
-#prefs #prefLan .lan .srow + .srow { border-top: 1px solid var(--set-line); }
-#prefs #prefLan .sacts:not(:has(button:not([hidden]))) { display: none; }
 #prefs .scard > .snote:first-of-type { padding-top: 0; }
 /* A card with an (i) in it lets the bubble out; its first and last rows
    keep the card's corners instead. */
@@ -8491,31 +8490,50 @@ canvas.blob__body {
 #prefSafety #safetySaid { padding: 0 12px 10px; }
 #updateCard #updateOpen[hidden] { display: none; }
 
-/* ==== Share on Wi-Fi: the password ====
-   One field, asked for in place of the panel's body: the address and port
-   mean nothing to a phone that does not have it yet. */
-.lanpw { padding: 4px 12px 14px; display: grid; gap: 8px; }
-.lanpw[hidden] { display: none; }
-.lanpw__cap { font-size: 12px; font-weight: 600; color: var(--text-off); letter-spacing: 0.02em; }
-.lanpw__row { display: flex; gap: 8px; align-items: center; }
-.lanpw__in {
-  flex: 1; min-width: 0; height: 36px; padding: 0 12px;
-  border-radius: 10px; border: 1px solid var(--set-line, rgba(255, 255, 255, 0.12));
-  background: rgba(0, 0, 0, 0.22); color: inherit; font-size: 13px;
+/* ==== Share this connection ====
+   The address is the largest thing in its card: it is what somebody reads
+   out across a room. */
+#prefs .lanip { flex: none; font-family: 'IBM Plex Mono Relay', 'Cascadia Mono', Consolas, monospace; font-size: 16px; line-height: 20px; font-weight: 600; color: var(--text); user-select: text; -webkit-user-select: text; }
+#prefs .lanip[data-none='1'] { font-size: 12px; font-weight: 500; color: var(--text-off); }
+#prefs #lanForm .srow { min-height: 56px; }
+#prefs #lanForm .srow__copy small:empty { display: none; }
+#prefs #lanActs[hidden], #prefs #prefLan .sacts:not(:has(button:not([hidden]))) { display: none; }
+#prefs #lanActs { justify-content: flex-end; flex-direction: row-reverse; justify-content: flex-start; }
+
+#prefs .lanfor { grid-template-columns: repeat(5, 1fr); gap: 0; margin: 12px 12px 0; }
+#prefs .lanfor .seg__slide { width: calc((100% - 4px) / 5); transform: translateX(calc(100% * var(--at, 0))); }
+/* The way there, as the other device writes it. A step breaks before its
+   arrow and never inside itself. */
+#prefs .lanpath { margin: 14px 12px 10px; font-size: 12.5px; line-height: 20px; color: var(--text-muted); }
+#prefs .lanpath b { font-weight: 600; color: var(--text); white-space: nowrap; }
+#prefs .lanpath i { margin: 0 5px; font-style: normal; color: var(--text-off); }
+#prefs .lanrows { margin: 0; border-top: 1px solid var(--set-line); }
+#prefs .lanrows > div { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 12px; }
+#prefs .lanrows > div + div { border-top: 1px solid var(--set-line); }
+#prefs .lanrows dt { flex: none; font-size: 12.5px; color: var(--text-muted); }
+#prefs .lanrows dd {
+  flex: 1; min-width: 0; margin: 0; text-align: right; font-size: 13px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text;
 }
-.lanpw__in:focus { outline: none; border-color: rgba(74, 229, 195, 0.6); }
-:root[data-theme='white'] .lanpw__in { background: rgba(0, 0, 0, 0.03); }
-.lanpw__rule { margin: 0; font-size: 11.5px; color: var(--text-off); }
-.lanpw__rule.is-bad { color: var(--fail); }
-.lanpw .sacts { justify-content: flex-end; }
-#lanPw { letter-spacing: 0.04em; }
-/* Cancel is a word, not a second button competing with Share. */
-.lanpw .sacts { align-items: center; gap: 14px; }
-.lanpw__cancel {
-  border: 0; background: none; padding: 6px 2px; cursor: pointer;
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--text-off);
+#prefs #lanActs:not(:has(button:not([hidden]))) { display: none; }
+/* Who is in, who was turned away, and who is waiting at the door. */
+#prefs .guest { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 12px; }
+#prefs .guest + .guest { border-top: 1px solid var(--set-line); }
+#prefs .guest__ico { flex: none; width: 18px; height: 18px; color: var(--text-off); }
+#prefs .guest[data-ok='1'] .guest__ico { color: var(--set-teal); }
+#prefs .guest__copy { flex: 1; min-width: 0; }
+#prefs .guest__copy b { display: block; font-size: 13.5px; line-height: 18px; font-weight: 600; }
+#prefs .guest__copy small { display: block; font-size: 11px; line-height: 15px; color: var(--text-off); }
+#prefs .guest .mini { flex: none; }
+#prefs .guest[data-asking='1'] .guest__copy small { color: var(--text); }
+#prefs #lanGuests:empty::before {
+  content: 'None yet. The first time a device connects, Relay asks you about it.';
+  display: block; padding: 12px; font-size: 12px; line-height: 17px; color: var(--text-off);
 }
-.lanpw__cancel:hover { color: inherit; }
+.ask__who { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; color: var(--text-muted); font-size: 13px; }
+.ask__who .lanip { font-family: 'IBM Plex Mono Relay', 'Cascadia Mono', Consolas, monospace; font-size: 20px; line-height: 26px; font-weight: 600; color: var(--text); }
+#guestDlg:focus { outline: none; }
+#prefs .lanrows + .snote { padding-top: 10px; border-top: 1px solid var(--set-line); }
 
 /* ==== The orb, smaller, with the network around it ====
    The orb was the heaviest thing in the window by far. About two thirds of
@@ -8709,7 +8727,7 @@ canvas.blob__body {
 #prefs .mc__name b { min-width: 0; }
 #prefs .mc__name .xp__logo { width: 13px; height: 13px; }
 #prefs .mc__why { grid-column: 2 / -1; margin: 0; font-size: 11.5px; line-height: 1.4; color: #ef6b6b; }
-#prefs .mc__none { padding: 14px 12px; margin: 0; }
+#prefs .scard.mc > .mc__none { padding: 14px 12px; margin: 0; }
 #prefs .mc__acts { padding-top: 10px; border-top: 1px solid rgb(var(--wash) / 0.06); justify-content: flex-end; gap: 14px; }
 #prefs .mc__sum { margin-right: auto; font-size: 11.5px; color: var(--text-off); }
 #prefs .mc__said { padding: 0 12px; margin: 0; }

@@ -49,6 +49,8 @@ data class LanShareState(
     /** This phone's addresses on the networks it is on; the other device types one. */
     val addrs: List<String> = emptyList(),
     val clients: Int = 0,
+    /** Let in or turned away already. */
+    val guests: List<com.erelay.relay.ShareGuest> = emptyList(),
 )
 
 /** How the app looks and answers a touch, as Settings → Look and feel has it. */

@@ -66,7 +66,7 @@ func OpenHelperPage() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	p := core.NewLANProxy(be, "")
+	p := core.NewLANProxy(be, nil)
 	p.LoopbackOnly()
 	if err := p.Serve(ln); err != nil {
 		return 0, err

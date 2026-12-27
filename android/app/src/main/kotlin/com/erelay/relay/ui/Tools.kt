@@ -31,6 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -458,22 +461,14 @@ private fun RoutePath(relayHost: String?) {
 
 // -- share this connection ---------------------------------------------------------
 
-/** What the Wi-Fi share asks of a password: enough that a café's Wi-Fi cannot guess it. */
-private fun sharePasswordProblem(p: String): String? = when {
-    p.length < 6 -> "At least 6 characters."
-    p.length > 64 -> "At most 64 characters."
-    p.any { it.isWhitespace() } -> "No spaces."
-    else -> null
-}
-
 @Composable
 fun ShareScreen(core: RelayCore) {
     val scope = rememberCoroutineScope()
     val conn by core.conn.collectAsStateWithLifecycle()
     val on by core.lanShare.collectAsStateWithLifecycle()
     val port by core.lanSharePort.collectAsStateWithLifecycle()
-    val saved by core.lanSharePassword.collectAsStateWithLifecycle()
     val lan by core.lanState.collectAsStateWithLifecycle()
+    val asking by com.erelay.relay.ShareGuests.asking.collectAsStateWithLifecycle()
     val up = conn.mode == Mode.ON
     var said by remember { mutableStateOf<Said?>(null) }
 
@@ -485,10 +480,10 @@ fun ShareScreen(core: RelayCore) {
     }
 
     var portText by remember(port) { mutableStateOf(port.toString()) }
-    var pass by remember(saved) { mutableStateOf(saved) }
-    val passProblem = sharePasswordProblem(pass.trim())
+    suspend fun keep(): Said =
+        if (portText != port.toString()) core.setLanSharePort(portText.toIntOrNull() ?: 0) else Said.OK
 
-    Pane(icon = Glyph.globe, title = "Wi-Fi and hotspot",
+    Pane(icon = Glyph.wifi, title = "Wi-Fi and hotspot",
         pill = when {
             !on -> "off"
             !up -> "waits for connect"
@@ -496,80 +491,167 @@ fun ShareScreen(core: RelayCore) {
             else -> "starting"
         }, pillGood = on && lan.on,
         help = "Phones and laptops on the same Wi-Fi, or on this phone's hotspot, use Relay's " +
-            "connection through this phone - a proxy, with a password. Only devices on the " +
-            "same network can reach it, and only while Relay is connected.") {
+            "connection through this phone. Relay asks you about each new device, and until " +
+            "you allow it, it gets nothing.") {
         ToggleRow("Let other devices use it", null, on) { v ->
             said = null
-            if (v && sharePasswordProblem(saved) != null) {
-                said = Said(false, "Set a password below first: without one, anything on the same Wi-Fi could use your connection.")
-            } else {
-                scope.launch { said = core.setLanShare(v).takeIf { !it.ok } }
+            scope.launch {
+                val kept = if (v) keep() else Said.OK
+                said = (if (kept.ok) core.setLanShare(v) else kept).takeIf { !it.ok }
             }
         }
         said?.let { SaidLine(it.text, bad = !it.ok) }
+        if (on && said == null) {
+            Text(when {
+                !up -> "Other devices get through once Relay is connected."
+                lan.clients == 1 -> "1 device is using it."
+                lan.clients > 1 -> "${lan.clients} devices are using it."
+                else -> "Ready. Set up the other device as shown below."
+            }, style = Type.small, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
 
-        if (on) {
-            Spacer(Modifier.height(12.dp))
-            Divider()
-            Spacer(Modifier.height(12.dp))
-            Text("TYPE THIS ON THE OTHER DEVICE", style = Type.eyebrow)
-            Spacer(Modifier.height(8.dp))
-            val shown = if (lan.on && lan.port > 0) lan.port else port
-            if (lan.on && lan.addrs.isNotEmpty()) {
-                for (a in lan.addrs) {
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .tap { core.copy("$a:$shown"); said = Said(true, "Copied $a:$shown.") }
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("$a:$shown", style = Type.mono.copy(fontSize = 16.sp, color = Tone.text),
-                            modifier = Modifier.weight(1f))
-                        Icon(Glyph.copy, "Copy", Modifier.size(16.dp), tint = Tone.textMuted)
-                    }
-                }
-                Text("User name relay, and the password below. " +
-                    (if (lan.clients == 1) "1 device is using it." else "${lan.clients} devices are using it."),
-                    style = Type.small, modifier = Modifier.padding(top = 6.dp))
-            } else {
-                Text(if (!up) "Connect first. The address shows here once Relay is up."
-                     else "No Wi-Fi or hotspot address. Join a Wi-Fi network, or turn on the hotspot.",
-                    style = Type.small)
+    val address = lan.addrs.firstOrNull().orEmpty()
+    Pane(icon = Glyph.key, title = "Address and port") {
+        Text("ADDRESS", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp))
+        if (address.isEmpty()) {
+            Text("No Wi-Fi or hotspot address. Join a Wi-Fi network, or turn on the hotspot.",
+                style = Type.small, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        } else {
+            CopyLine(address, big = true) { core.copy(address) }
+            if (lan.addrs.size > 1) {
+                // Wi-Fi and a hotspot at once: which one depends on what the
+                // other device joined, and the address tells them apart.
+                Text("or " + lan.addrs.drop(1).joinToString(", ") + ", for a device on this phone's other network",
+                    style = Type.small, modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+        Text("PORT", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
+        Field(portText, { portText = it.filter(Char::isDigit).take(5); said = null }, "8877",
+            mono = true, keyboard = KeyboardType.Number)
+        if (portText != port.toString()) ButtonRow {
+            Btn("Save", {
+                scope.launch { said = keep().let { if (it.ok) Said(true, "Saved.") else it } }
+            }, strong = true)
+        }
+    }
+
+    Pane(icon = Glyph.phone, title = "Devices") {
+        if (asking.isEmpty() && lan.guests.isEmpty()) {
+            Text("None yet. The first time a device connects, Relay asks you about it.", style = Type.small)
+        }
+        // Waiting first, then who is in, then who was turned away.
+        for ((i, g) in asking.withIndex()) {
+            if (i > 0) Divider()
+            GuestLine(g, "wants in") {
+                Btn("Don't allow", { core.answerGuest(g.id, false) })
+                Btn("Allow", { core.answerGuest(g.id, true) }, strong = true)
+            }
+        }
+        for ((i, g) in lan.guests.withIndex()) {
+            if (i > 0 || asking.isNotEmpty()) Divider()
+            GuestLine(g, if (!g.ok) "turned away" else if (g.now) "using it" else "allowed") {
+                if (g.ok) Btn("Remove", { core.forgetGuest(g.id) })
+                else Btn("Allow", { core.answerGuest(g.id, true) })
             }
         }
     }
 
-    Pane(icon = Glyph.key, title = "Port and password") {
-        Text("PORT", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
-        Field(portText, { portText = it.filter(Char::isDigit).take(5) }, "8877",
-            mono = true, keyboard = KeyboardType.Number)
-        Text("PASSWORD  ·  USER NAME relay", style = Type.eyebrow,
-            modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
-        Field(pass, { pass = it }, "6 characters or more", secret = true)
-        if (pass.isNotEmpty() && passProblem != null) SaidLine(passProblem, bad = true)
-        ButtonRow {
-            Btn("Save", {
-                scope.launch {
-                    val a = core.setLanSharePort(portText.toIntOrNull() ?: 0)
-                    said = if (!a.ok) a else core.setLanSharePassword(pass).takeIf { !it.ok } ?: Said(true, "Saved.")
+    var how by remember { mutableStateOf(ShareHow.IPHONE) }
+    Pane(icon = Glyph.info, title = "What to enter on the other device") {
+        Segment(ShareHow.entries, how, { it.label }, { how = it })
+        Text(buildAnnotatedString {
+            for ((i, step) in how.path.withIndex()) {
+                if (i > 0) withStyle(SpanStyle(color = Tone.textOff)) { append("  ›  ") }
+                // A step breaks before its arrow and never inside itself.
+                withStyle(SpanStyle(color = Tone.text, fontWeight = FontWeight.W600)) {
+                    append(step.replace(' ', '\u00a0'))
                 }
-            }, strong = true, enabled = (portText != port.toString() || pass.trim() != saved) && passProblem == null)
+            }
+        }, style = Type.small.copy(fontSize = 13.sp, lineHeight = 21.sp),
+            modifier = Modifier.padding(top = 14.dp, bottom = 10.dp))
+        for (row in how.rows) {
+            Divider()
+            val value = when (row.holds) {
+                ShareRow.Holds.ADDRESS -> address
+                ShareRow.Holds.PORT -> portText
+                ShareRow.Holds.SAID -> row.text
+            }
+            if (row.holds == ShareRow.Holds.SAID) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(row.label, style = Type.small.copy(fontSize = 13.sp), modifier = Modifier.weight(1f))
+                    Text(value, style = Type.strong.copy(fontSize = 13.sp))
+                }
+            } else {
+                CopyLine(value.ifEmpty { "—" }, label = row.label) {
+                    if (value.isNotEmpty()) core.copy(value)
+                }
+            }
+        }
+        Divider()
+        Text(how.then, style = Type.small, modifier = Modifier.padding(top = 10.dp))
+        Text("On this phone's hotspot the address changes when the hotspot is turned off and on again.",
+            style = Type.small, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/** One device: what it says it is, its address, and what can be done about it. */
+@Composable
+private fun GuestLine(g: com.erelay.relay.ShareGuest, how: String, buttons: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(g.called, style = Type.strong.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${g.ip} · $how", style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        buttons()
+    }
+}
+
+/**
+ * A device wants in, asked wherever the app happens to be. The kind is what
+ * the device says of itself, so the address is what stands out.
+ */
+@Composable
+fun GuestDialog(core: RelayCore) {
+    val asking by com.erelay.relay.ShareGuests.asking.collectAsStateWithLifecycle()
+    // Put away, not answered: it stays on the sharing screen.
+    var later by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(asking) { later = later intersect asking.map { it.id }.toSet() }
+    val g = asking.firstOrNull { it.id !in later } ?: return
+    val shape = RoundedCornerShape(18.dp)
+    androidx.compose.ui.window.Dialog(onDismissRequest = { later = later + g.id }) {
+        Column(Modifier.fillMaxWidth().clip(shape).background(Tone.bg).border(1.dp, Tone.border, shape).padding(20.dp)) {
+            Text("Let this device in?", style = Type.strong.copy(fontSize = 17.sp))
+            Text(g.ip, style = Type.mono.copy(fontSize = 24.sp, color = Tone.text), modifier = Modifier.padding(top = 12.dp))
+            if (g.kind.isNotEmpty()) Text(g.called, style = Type.small, modifier = Modifier.padding(top = 2.dp))
+            Text("It is on your network and wants to use this connection. Allow it only if it is yours or you " +
+                "know whose it is.", style = Type.small, modifier = Modifier.padding(top = 12.dp, bottom = 16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                Btn("Don't allow", { core.answerGuest(g.id, false) })
+                Btn("Allow", { core.answerGuest(g.id, true) }, strong = true)
+            }
         }
     }
+}
 
-    Pane(icon = Glyph.info, title = "On the other device") {
-        Text("iPhone or iPad", style = Type.strong.copy(fontSize = 14.sp))
-        Text("Settings → Wi-Fi → (i) beside this network → Configure Proxy → Manual. The address " +
-            "and port above, Authentication on, user relay and the password.", style = Type.small,
-            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-        Text("Android, Windows or a Mac", style = Type.strong.copy(fontSize = 14.sp))
-        Text("Set the Wi-Fi network's proxy to manual, with the same address and port. An app " +
-            "with its own proxy setting can use SOCKS5 on the same port.", style = Type.small,
-            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-        Text("On this phone's hotspot", style = Type.strong.copy(fontSize = 14.sp))
-        Text("Turn the hotspot on, join it from the other device, and use the address shown " +
-            "above. It changes when the hotspot is turned off and on again.", style = Type.small,
-            modifier = Modifier.padding(top = 4.dp))
+/** A value to be typed somewhere else; a tap copies it. */
+@Composable
+private fun CopyLine(value: String, label: String? = null, big: Boolean = false, onCopy: () -> Unit) {
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(900); copied = false } }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).tap { onCopy(); copied = true }
+            .padding(vertical = if (big) 8.dp else 11.dp, horizontal = if (big) 4.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (label != null) Text(label, style = Type.small.copy(fontSize = 13.sp))
+        Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = Type.mono.copy(fontSize = if (big) 22.sp else 13.5.sp, color = Tone.text),
+            textAlign = if (label != null) androidx.compose.ui.text.style.TextAlign.End else null,
+            modifier = Modifier.weight(1f).padding(start = if (label != null) 12.dp else 0.dp, end = 12.dp))
+        Icon(if (copied) Glyph.check else Glyph.copy, if (label != null) "Copy ${label.lowercase()}" else "Copy",
+            Modifier.size(16.dp), tint = if (copied) Tone.teal else Tone.textMuted)
     }
 }
 

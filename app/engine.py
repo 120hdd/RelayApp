@@ -396,7 +396,7 @@ class Server:
 
 # -- sharing it on the Wi-Fi -------------------------------------------------
 #
-# "Share on Wi-Fi" is two things that have to agree. The worker has to listen
+# Sharing this connection is two things that have to agree. The worker has to listen
 # on more than the loopback (paths.worker_argv, Engine.set_lan_share), and
 # Windows Firewall has to let another device reach that port, which it does
 # not by default: an unknown inbound TCP port is dropped without a word, and
@@ -432,20 +432,12 @@ VIRTUAL_ADAPTERS = re.compile(
     r'npcap|openvpn|tunnel|vpn|isatap|teredo', re.I)
 
 
-# And a password, which the firewall cannot give. "From the local subnet"
-# is everyone on a cafe's Wi-Fi, so sharing cannot be turned on without one:
-# devices give it as the proxy password (HTTP) or the SOCKS5 password, and
-# the worker refuses anything else (core/ovpn-proxy.py, "who may use it") -
-# it will not even start listening beyond the loopback without one.
-LAN_PASSWORD_MIN = 8
-LAN_PASSWORD_MAX = 128
-
-
-def lan_password_ok(text):
-    """8 to 128 characters of printable ASCII (0x20-0x7E), so a password
-    set here can be typed into any phone's proxy screen. The worker's own
-    rule, so the two cannot disagree about a password."""
-    return px.lan_password_valid(text)
+# And somebody saying yes, which the firewall cannot do. "From the local
+# subnet" is everyone on a cafe's Wi-Fi, so each device waits until the
+# person at this PC has let it in (core/ovpn-proxy.py, "who may use it").
+# The answers are this file: the window writes it, the worker reads it.
+def guests_path():
+    return os.path.join(paths.STATE_DIR, 'guests.json')
 
 
 def firewall_rule_name(port):
@@ -475,7 +467,7 @@ def firewall_script(action, port):
         '-Action Allow -Protocol TCP -LocalPort ' + str(port) + ' '
         '-RemoteAddress LocalSubnet -Profile Private -Enabled True '
         "-Description 'Relay: lets devices on your own Wi-Fi use this PC as "
-        "their proxy. Removed when Share on Wi-Fi is turned off.' | Out-Null\n")
+        "their proxy. Removed when sharing is turned off.' | Out-Null\n")
 
 
 def firewall_probe_script(port):
@@ -498,7 +490,8 @@ def firewall_probe_script(port):
         '$ads = @(Get-NetIPAddress -AddressFamily IPv4 | '
         "Where-Object { $_.IPAddress -notlike '127.*' } | ForEach-Object {\n"
         '  $p = Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex\n'
-        '  [pscustomobject]@{ip = $_.IPAddress; alias = $_.InterfaceAlias; '
+        '  [pscustomobject]@{ip = $_.IPAddress; prefix = $_.PrefixLength; '
+        'alias = $_.InterfaceAlias; '
         'category = "$($p.NetworkCategory)"}\n'
         '})\n'
         '[pscustomobject]@{rule = $good; found = ($found.Count -gt 0); '
@@ -509,7 +502,33 @@ def usable_lan_adapters(adapters):
     """[(address, alias, category)] for the addresses worth giving to a phone:
     private IPv4 on a real adapter. Not loopback, not link-local (what an
     adapter gives itself when it has no network), not CGNAT (a VPN's), and not
-    anything on an adapter that is plainly virtual. The Wi-Fi first."""
+    anything on an adapter that is plainly virtual. The Wi-Fi first.
+
+    One that Windows calls Public is left out while there is another: the
+    rule lets nobody in there. A PC on a cable and on Wi-Fi to one router can
+    be Private on the first and Public on the second, and the Wi-Fi's
+    address, shown first, was the one nobody could reach."""
+    lan = _lan_adapters(adapters)
+    return [a for a in lan if a[2].lower() != 'public'] or lan
+
+
+def shut_lan_adapters(adapters):
+    """The names of the networks nobody gets in from, though they do from
+    another: Public ones, and not the same network as one that is open."""
+    nets = {}
+    for a in adapters or []:
+        try:
+            nets[str(a.get('ip'))] = ipaddress.ip_network(
+                f"{a.get('ip')}/{int(a.get('prefix') or 24)}", strict=False)
+        except (ValueError, TypeError):
+            pass
+    used = usable_lan_adapters(adapters)
+    here = [nets.get(ip) for ip, _, _ in used]
+    return [alias for ip, alias, kind in _lan_adapters(adapters)
+            if (ip, alias, kind) not in used and nets.get(ip) not in here]
+
+
+def _lan_adapters(adapters):
     out = []
     for a in adapters or []:
         try:
@@ -667,13 +686,15 @@ def run_elevated(script, tag, refused, silent='It did not report back.',
     return False, said or silent
 
 
-def change_firewall(action, port, timeout=180):
-    """Add or remove the rule, elevated. (ok, message)."""
+def change_firewall(action, port, timeout=180, drop=None):
+    """Add or remove the rule, elevated. (ok, message). `drop` is a port whose
+    rule goes in the same prompt: the one sharing is moving off."""
     if os.name != 'nt':
         return False, 'Windows Firewall is a Windows thing.'
     try:
         return run_elevated(
-            firewall_script(action, port), f'share-{action}',
+            (firewall_script('remove', drop) if drop else '')
+            + firewall_script(action, port), f'share-{action}',
             refused=('Administrator rights were refused, so '
                      'Windows Firewall was not changed.'),
             silent='Windows Firewall did not report back.', timeout=timeout)
@@ -817,8 +838,7 @@ class Engine:
 
     def __init__(self, sysproxy, folder=None, auth_file=None,
                  set_system_proxy=True, port=None, route_with='proxy',
-                 split_settings=None, lan_share=False, kill_switch=True,
-                 lan_password=None):
+                 split_settings=None, lan_share=False, kill_switch=True):
         self.sysproxy = sysproxy
         self.folder = folder or paths.servers_dir()
         # Every folder worth looking in, the primary one first. A list rather
@@ -863,10 +883,6 @@ class Engine:
         # set this machine as its HTTP proxy. Off, the port is reachable
         # from this machine alone, which is what it always was.
         self.lan_share = bool(lan_share)
-        # What devices on the Wi-Fi give as the proxy password. Handed to
-        # the worker in its environment, never on its command line, which
-        # `stop` prints and the process table lists.
-        self.lan_password = lan_password or None
         # A proxy of the person's own to reach the exits through, as
         # (host, port), or None to dial them straight. Set by the window from
         # the upstream-proxy settings; see the via property.
@@ -1323,6 +1339,10 @@ class Engine:
         nearly every country "Blocked here", and 213 of its 256 failures
         were refusals of an account that had since been replaced - while the
         line itself had filtered three.
+
+        And an answer in no time at all goes, being this computer's own (see
+        answered_here; before that was asked, such times were kept). An exit
+        that also took the account did answer: only its time is unknown.
         """
         now = time.time()
         since = {}
@@ -1343,6 +1363,10 @@ class Engine:
                             since[path] = 0
                     if at < since[path]:
                         continue
+            elif rec.get('ms') == 0:
+                if not rec.get('ok'):
+                    continue
+                rec = {**rec, 'ms': None}
             out[name] = rec
         return out
 
@@ -1538,7 +1562,24 @@ class Engine:
         return paths.exit_port(paths.PROTON_PROXY_SUFFIX, server.path)
 
     @staticmethod
-    def tcp_ping(ip, port=443, timeout=4, bind=None):
+    def answered_here(timeout=0.5):
+        """Whether something on this computer answers for every address.
+
+        Another VPN app's tunnel does, and so does this app's own: it takes
+        the connection itself and dials afterwards. Every exit then "answers"
+        in no time, the dead ones too, and the list said 0 ms beside Canada.
+        Asked with an address that belongs to nobody (RFC 5737).
+        """
+        if px.VIA:
+            return False
+        try:
+            socket.create_connection(('192.0.2.1', 443), timeout).close()
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def tcp_ping(ip, port=443, timeout=4, bind=None, hello=False, name=None):
         """How long the address takes to answer, and nothing else.
 
         This is the number that belongs beside a location, and it was not
@@ -1553,9 +1594,13 @@ class Engine:
         the verdict wants a full handshake and the ping wants none of it, and
         timing part of a longer conversation would keep giving the answer
         that conversation had rather than the one the address has.
+
+        With `hello`, through a TLS hello as well: for when the connection
+        alone proves nothing - see answered_here. `name` is said in it, to
+        the exits that hang up without.
         """
         began = time.monotonic()
-        if px.VIA:
+        if px.VIA or hello:
             # Through a proxy, its `200` comes back from the proxy itself
             # before the exit has been reached, so the time to that says
             # nothing. A TLS hello does go all the way, and its answer is
@@ -1565,7 +1610,7 @@ class Engine:
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
-                sock = ctx.wrap_socket(sock)
+                sock = ctx.wrap_socket(sock, server_hostname=name)
             except Exception:
                 sock.close()
                 raise
@@ -1831,6 +1876,7 @@ class Engine:
         done, total = 0, len(pool)
         progress({'phase': 'testing', 'done': 0, 'total': total, 'login': login})
         held = provider_gate(pool, per_provider)
+        local = self.answered_here()
 
         """Two passes, because the two questions cost different amounts.
 
@@ -1848,12 +1894,10 @@ class Engine:
         def ping_one(s):
             if self.cancelled.is_set():
                 raise Stopped('cancelled')
-            ip, _host = px.read_config(s.path)
             with held(s):
                 if self.cancelled.is_set():
                     raise Stopped('cancelled')
-                return self.tcp_ping(ip, self.ping_port(s),
-                                     timeout=timeout), ip
+                return self._ping(s, timeout, local)
 
         answered = []
         missed = []
@@ -1895,7 +1939,7 @@ class Engine:
 
         pinged = answered + missed
         back = self._second_look(missed, found, timeout, progress, total,
-                                 held)
+                                 held, local)
         answered += back
         # Missed once, and a stop came before the second look was through.
         doubt = ({s.file for s in missed} - {s.file for s in back}
@@ -2013,6 +2057,18 @@ class Engine:
                                      'check': rec.get('check') or 'ping'}
         self._save_reach(found)
 
+    def _ping(self, s, timeout, local):
+        """(seconds, address) for one exit."""
+        ip, host = px.read_config(s.path)
+        said = {}
+        if (local or px.VIA) and px.needs_name(host):
+            said['name'] = host
+        if local:
+            return self.tcp_ping(ip, paths.exit_port(host, s.path), timeout,
+                                 hello=True, **said), ip
+        return self.tcp_ping(ip, self.ping_port(s), timeout=timeout,
+                             **said), ip
+
     def _alive_first(self, answered, before, found, timeout, width, held,
                      progress):
         """The exits worth signing in to: those that answer a handshake.
@@ -2074,7 +2130,7 @@ class Engine:
         return alive
 
     def _second_look(self, missed, found, timeout, progress, total,
-                     held=None):
+                     held=None, local=False):
         """Ask the ones that did not answer again, quietly and narrowly.
 
         Measured, and the reason this exists. A run over 389 addresses left
@@ -2117,8 +2173,7 @@ class Engine:
             if time.time() > deadline or self.cancelled.is_set():
                 raise OSError('skipped')
             with held(s):
-                return self.tcp_ping(px.read_config(s.path)[0],
-                                     self.ping_port(s), timeout=wait)
+                return self._ping(s, wait, local)[0]
 
         ex = cf.ThreadPoolExecutor(max_workers=SECOND_LOOK_WIDTH)
         try:
@@ -2534,22 +2589,11 @@ class Engine:
                                  auth_file or self.auth_file,
                                  listen=self.listen_host(), via=self.via,
                                  tunnel=tunnel, exit_at=exit_at)
-        env = dict(os.environ)
-        env.pop(px.LAN_PASSWORD_ENV, None)
-        if self.lan_share:
-            if not lan_password_ok(self.lan_password):
-                # The window never gets here - sharing cannot be turned on
-                # without a password - but the worker would refuse anyway,
-                # and this says why in words rather than in its log.
-                raise RuntimeError('Share on Wi-Fi needs a password of 8 or '
-                                   'more characters')
-            env[px.LAN_PASSWORD_ENV] = self.lan_password
         flags = 0x08 | 0x200 if os.name == 'nt' else 0   # DETACHED, NEW_GROUP
         with open(out_path, 'w', encoding='utf-8') as out:
             return subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=flags,
-                env=env), out_path
+                stderr=subprocess.STDOUT, creationflags=flags), out_path
 
     def _wait_listening(self, child, out_path, seconds=20):
         for _ in range(seconds * 4):
@@ -2984,7 +3028,7 @@ class Engine:
             self.expected_up = True
             return {'moved': True, 'busy': False, **self.status()}
 
-    def set_lan_share(self, on, force=False):
+    def set_lan_share(self, on):
         """Offer the connection to the other devices on the Wi-Fi, or stop.
 
         Applied now for the same reason set_port is: a switch that says
@@ -2998,9 +3042,6 @@ class Engine:
         Returns what the window needs: 'now' when a running worker was
         restarted, 'next' when there was nothing up and it will simply bind
         the new address when it starts.
-
-        `force` restarts a worker that is already sharing: it holds the old
-        password in its environment, so a new password needs a new worker.
         """
         on = bool(on)
         with self.lock:
@@ -3016,7 +3057,7 @@ class Engine:
             # under the old setting, and the two can disagree.
             wide = rec.get('host') not in (paths.LOOPBACK_HOST, 'localhost')
             self.lan_share = on
-            if wide == on and not force:
+            if wide == on:
                 return {'applied': 'now', 'moved': False}
 
             info = self.exit_info or {'ip': rec['ip'], 'host': rec['name']}
@@ -3048,6 +3089,15 @@ class Engine:
         except Exception:
             return []
 
+    def lan_asking(self):
+        """The devices waiting for somebody to let them in."""
+        if not self.lan_listening():
+            return []
+        try:
+            return px.read_asking(self.port)
+        except Exception:
+            return []
+
     def lan_listening(self):
         """Whether the running worker is really bound beyond the loopback -
         what the record it wrote says, not what this object was told."""
@@ -3073,9 +3123,13 @@ class Engine:
         proxy = f'http://127.0.0.1:{self.port}'
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        # Marked as ours, so the worker asks the exit whatever the split
+        # tunnel says (px.OWN_CHECK). urllib puts this header on the CONNECT
+        # and leaves it off the request inside.
         req = urllib.request.Request(
             'https://www.cloudflare.com/cdn-cgi/trace',
-            headers={'User-Agent': px.UA_BROWSER})
+            headers={'User-Agent': px.UA_BROWSER,
+                     'Proxy-Authorization': px.OWN_CHECK})
         with opener.open(req, timeout=timeout) as r:
             body = r.read(4096).decode('utf-8', 'replace')
         seen = dict(line.split('=', 1) for line in body.splitlines()

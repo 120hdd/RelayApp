@@ -25,6 +25,7 @@ the pages.
 """
 
 import hashlib
+import json
 import math
 import os
 import random
@@ -176,9 +177,9 @@ def _install_engine(engine, px):
     def running(self):
         return getattr(self, '_demo_rec', None)
 
-    def disconnect(self, quiet=False, hold=False):
+    def disconnect(self, *args, **kw):
         self._demo_rec = None
-        return original_disconnect(self, quiet, hold)
+        return original_disconnect(self, *args, **kw)
 
     def traffic(self):
         rec = self.running()
@@ -249,9 +250,53 @@ def _install_engine(engine, px):
     E.hosts = hosts
     E.ask_exit = ask_exit
     E.tcp_ping = staticmethod(tcp_ping)
+    E.answered_here = staticmethod(lambda timeout=0: False)
     E.verify = verify
     E.current_ip = current_ip
     E.lan_clients = lan_clients
+
+
+DEMO_GUESTS = [{'id': 'mac:02:00:00:00:00:37|192.168.1.37', 'ip': '192.168.1.37',
+                'kind': 'Android', 'at': 0}]
+
+
+def _install_sharing(engine):
+    """A Wi-Fi of its own and a firewall that says yes: a demo that asked for
+    administrator rights would not be one."""
+    rules = set()
+
+    def change_firewall(action, port, timeout=180, drop=None):
+        time.sleep(0.4)
+        rules.discard(drop)
+        (rules.add if action == 'add' else rules.discard)(int(port))
+        return True, ''
+
+    def probe_network(port, fresh=False):
+        return {'rule': int(port) in rules, 'found': int(port) in rules,
+                'adapters': [
+                    {'ip': '192.168.1.23', 'alias': 'Wi-Fi', 'category': 'Private'},
+                    {'ip': '192.168.1.40', 'alias': 'Ethernet', 'category': 'Private'}]}
+
+    def lan_asking(self):
+        # A phone turns up a few seconds after sharing is on.
+        rec = self.running()
+        if not self.lan_listening():
+            self._demo_shared = None
+            return []
+        self._demo_shared = getattr(self, '_demo_shared', None) or time.time()
+        if time.time() - max(self._demo_shared, rec['since']) < 4:
+            return []
+        try:
+            with open(engine.guests_path(), encoding='utf-8') as f:
+                said = json.load(f)
+        except (OSError, ValueError):
+            said = {}
+        return [a for a in DEMO_GUESTS if a['id'] not in
+                (said.get('in') or []) + (said.get('out') or [])]
+
+    engine.Engine.lan_asking = lan_asking
+    engine.change_firewall = change_firewall
+    engine.probe_network = probe_network
 
 
 # ---------------------------------------------------------- the providers
@@ -511,6 +556,7 @@ def install():
     oneinstance.MUTEX = 'Local\\RelayDemo.SingleInstance'
     oneinstance.EVENT = 'Local\\RelayDemo.ShowWindow'
     _install_engine(engine, px)
+    _install_sharing(engine)
     _install_providers(surfshark, windscribe)
     _install_pin(pin, sweep)
     _install_multi()

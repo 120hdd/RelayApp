@@ -243,12 +243,12 @@ class RelayVpnService : VpnService() {
 
         /** Who is using the Wi-Fi share, asked of whichever tunnel is up. */
         fun lanShareJSON(): String =
-            live?.lanShareJSON() ?: """{"on":false,"port":0,"addrs":[],"clients":0}"""
+            live?.lanShareJSON() ?: """{"on":false,"port":0,"addrs":[],"clients":0,"guests":[],"asking":[]}"""
 
         /** Starts the share on the live tunnel. Throws when there is none, or the port is taken. */
-        fun startLanShare(port: Int, password: String): String {
+        fun startLanShare(ctx: android.content.Context, port: Int): String {
             val c = live ?: throw IllegalStateException("The tunnel is not up.")
-            return c.startLANShare(port.toLong(), password)
+            return c.startLANShare(port.toLong()).also { ShareGuests.follow(ctx) }
         }
 
         /**
@@ -1509,8 +1509,8 @@ class RelayVpnService : VpnService() {
         val p = getSharedPreferences("relay", MODE_PRIVATE)
         if (!p.getBoolean("lanShare", false)) return
         try {
-            val said = c.startLANShare(p.getInt("lanSharePort", 8877).toLong(),
-                p.getString("lanSharePassword", "").orEmpty())
+            val said = c.startLANShare(p.getInt("lanSharePort", 8877).toLong())
+            ShareGuests.follow(this)
             Log.i(TAG, "sharing on the local network: $said")
         } catch (e: Exception) {
             Log.w(TAG, "sharing on the local network: ${e.message}")

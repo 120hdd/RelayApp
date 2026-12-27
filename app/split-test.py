@@ -337,6 +337,36 @@ def test_worker_reads_the_file_and_rereads_it():
         assert not rules.straight('www.aparat.com'), 'unreadable is off'
 
 
+def test_worker_names_every_program_in_a_burst():
+    # Connections opened right after one another: each has to have its
+    # program, or a listed program's traffic goes the wrong way.
+    px = load_worker()
+    reads = []
+    real = px._read_tcp_table
+    px._read_tcp_table = lambda: reads.append(1) or real()
+    server = socket.create_server(('127.0.0.1', 0))
+    clients = []
+    try:
+        for _ in range(6):
+            clients.append(socket.create_connection(server.getsockname()))
+            name, pid = px.opened_by(clients[-1].getsockname()[1])
+            assert pid == os.getpid() and name, (len(clients), name, pid)
+        # All there before anybody asks: one reading answers for all of them.
+        px._OWNERS.update(at=0.0, ports={})
+        reads.clear()
+        said = []
+        crowd = [threading.Thread(target=lambda c=c: said.append(
+            px.opened_by(c.getsockname()[1])[1])) for c in clients]
+        for t in crowd:
+            t.start()
+        for t in crowd:
+            t.join()
+        assert said == [os.getpid()] * 6 and len(reads) == 1, (said, reads)
+    finally:
+        for s in (*clients, server):
+            s.close()
+
+
 def test_worker_carries_a_listed_connect_straight():
     """A CONNECT to a listed name never reaches the exit: the worker dials it
     itself. The exit here is a socket that fails the test if it is asked."""
@@ -384,6 +414,58 @@ def test_worker_carries_a_listed_connect_straight():
     site.close()
     assert got.startswith(b'HTTP/1.1 200'), got
     assert b'hello from the site' in got, got
+
+
+def test_our_own_check_always_asks_the_exit():
+    # Engine.verify, for real, with a split that sends everything straight.
+    import engine
+    px = load_worker()
+    asked = []
+
+    class Exit:
+        auth = ''
+
+        def take(self):
+            asked.append('exit')
+            raise OSError('far enough')
+
+    server = socket.create_server(('127.0.0.1', 0))
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            px.serve_http(conn, Exit(), True, b'', px.Carried())
+    threading.Thread(target=serve, daemon=True).start()
+    real = px.serve_straight
+
+    def straight(client, *a, **k):
+        asked.append('straight')
+        client.close()
+    px.serve_straight = straight
+    try:
+        px.SPLIT._set({'mode': 'only', 'names': ['example.com']})
+
+        class Eng:
+            port = server.getsockname()[1]
+        try:
+            engine.Engine.verify(Eng, timeout=5)
+        except OSError:
+            pass
+        assert asked and set(asked) == {'exit'}, asked
+        # Anybody else asking for the same site still goes straight.
+        asked.clear()
+        c = socket.create_connection(server.getsockname(), timeout=5)
+        c.sendall(b'CONNECT www.cloudflare.com:443 HTTP/1.1\r\n'
+                  b'Host: www.cloudflare.com:443\r\n\r\n')
+        c.recv(100)
+        c.close()
+        assert asked == ['straight'], asked
+    finally:
+        px.serve_straight = real
+        server.close()
 
 
 def test_meter_counts_the_exit_not_the_line():

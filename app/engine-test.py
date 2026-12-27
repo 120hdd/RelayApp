@@ -382,6 +382,8 @@ def test_old_failures_forgotten():
             'c.ovpn': {'ok': False, 'why': 'timed out', 'at': now - 8 * 86400},
             'd.ovpn': {'ok': False, 'why': 'timed out', 'at': now - 86400},
             'e.ovpn': {'ok': True, 'ms': 90, 'at': now - 30 * 86400},
+            'f.ovpn': {'ok': True, 'ms': 0, 'at': now - 60},
+            'g.ovpn': {'ok': None, 'ms': 0, 'at': now - 60},
         }
         path = os.path.join(tmp, 'reach.json')
         with open(path, 'w', encoding='utf-8') as f:
@@ -397,7 +399,11 @@ def test_old_failures_forgotten():
             check('a failure older than a week is dropped', 'c.ovpn' not in got)
             check('a recent failure stays', 'd.ovpn' in got)
             check('an old success stays', 'e.ovpn' in got)
-            check('and the file itself is untouched', len(e.reach()) == 5)
+            check('an answer in no time keeps its answer and not its time',
+                  got.get('f.ovpn', {}).get('ok') is True
+                  and got['f.ovpn']['ms'] is None)
+            check('and with nothing else to it is dropped', 'g.ovpn' not in got)
+            check('and the file itself is untouched', len(e.reach()) == 7)
         finally:
             engine.REACH_PATH = old
 
@@ -762,6 +768,7 @@ def test_timing_signs_in_to_nothing():
                 return FakeTls()
             was = px.Exit.connect
             px.Exit.connect = connect
+            e.answered_here = lambda: False
             e.tcp_ping = lambda ip, port=443, timeout=4, bind=None: 0.05
             try:
                 out = e.test_reach(lambda p: None, check='tls')
@@ -779,6 +786,55 @@ def test_timing_signs_in_to_nothing():
             check('the run says how many answered', out['ok'] == 2 and out['refused'] == 0, str(out))
         finally:
             engine.REACH_PATH = old
+
+
+def test_a_tunnel_that_answers_for_everyone():
+    section('another app\'s tunnel answering every address itself')
+    import socket
+    import threading
+    said = socket.socket()
+    said.bind(('127.0.0.1', 0))
+    said.listen(8)
+
+    def accept_and_hang_up():
+        while True:
+            try:
+                conn, _ = said.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                try:
+                    conn.recv(600)
+                except OSError:
+                    pass
+    threading.Thread(target=accept_and_hang_up, daemon=True).start()
+    real = socket.create_connection
+    asked = []
+
+    def tunnel(address, *a, **k):
+        asked.append(address)
+        return real(said.getsockname(), 5)
+    E = engine.Engine
+    try:
+        socket.create_connection = tunnel
+        check('it is noticed', E.answered_here() is True)
+        check('with an address that is nobody\'s', asked[0][0] == '192.0.2.1')
+        check('the connection alone would pass for an answer', E.tcp_ping('1.2.3.4') < 5)
+        try:
+            E.tcp_ping('1.2.3.4', hello=True)
+            passed = True
+        except OSError:
+            passed = False
+        check('a TLS hello does not', not passed)
+
+        def nobody(*a, **k):
+            raise OSError('timed out')
+        socket.create_connection = nobody
+        check('without one, nothing is noticed', E.answered_here() is False)
+    finally:
+        socket.create_connection = real
+        said.close()
 
 
 def test_the_bolt_only_signs_in_to_what_is_alive():
@@ -811,6 +867,7 @@ def test_the_bolt_only_signs_in_to_what_is_alive():
                 return 0.3, '1.2.3.1', 'h'
 
             e.tls_check, e.ask_exit = tls_check, ask_exit
+            e.answered_here = lambda: False
             e.tcp_ping = lambda ip, port=443, timeout=4, bind=None: (
                 (_ for _ in ()).throw(OSError('no answer')) if ip.endswith('.3') else 0.05)
             out = e.test_reach(lambda p: None)
@@ -859,6 +916,7 @@ def test_a_stopped_run_keeps_the_times_it_got():
                     raise OSError('timed out')
                 return times[i]
             e.tcp_ping = tcp_ping
+            e.answered_here = lambda: False
             handshaken = []
             e.tls_check = lambda s, timeout=6: handshaken.append(s.file)
 
@@ -920,6 +978,7 @@ def test_from_the_relay_an_exit_that_answers_must_also_carry():
         try:
             e = engine.Engine(_NoProxy(), folder=tmp)
             e.vantage = '46.29.34.53'
+            e.answered_here = lambda: False
             e.with_credentials = lambda pool: (pool, {})
             e.tls_check = lambda s, timeout=6: (0.2, '1.2.3.1', 'h')
             e.tcp_ping = lambda ip, port=443, timeout=4, bind=None: 0.18
@@ -980,6 +1039,7 @@ def main():
     test_the_bolt_only_signs_in_to_what_is_alive()
     test_a_stopped_run_keeps_the_times_it_got()
     test_from_the_relay_an_exit_that_answers_must_also_carry()
+    test_a_tunnel_that_answers_for_everyone()
     print(f'\n{len(PASS)} passed, {len(FAIL)} failed')
     for name in FAIL:
         print(f'  failed: {name}')

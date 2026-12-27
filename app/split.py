@@ -39,7 +39,7 @@ import paths
 
 MODES = ('off', 'bypass', 'only')
 
-LISTS_DIR = os.path.join(paths.RES_DIR if paths.FROZEN else paths.DATA_DIR,
+LISTS_DIR = os.path.join(paths.RES_DIR if paths.INSTALLED else paths.DATA_DIR,
                          'lists')
 WORKER_FILE = os.path.join(paths.STATE_DIR, 'split.json')
 

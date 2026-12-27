@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -238,7 +239,11 @@ fun Sheet(
                 }
                 val body = Modifier.fillMaxWidth().weight(1f)
                 if (scroll) {
-                    Column(body.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+                    // A page opened from a list starts at its own top, and the
+                    // list is where it was left on the way back.
+                    val list = rememberScrollState()
+                    val page = remember(title) { ScrollState(0) }
+                    Column(body.verticalScroll(if (onBack == null) list else page).padding(horizontal = 16.dp)
                         .padding(top = 4.dp, bottom = 24.dp), content = content)
                 } else {
                     Column(body, content = content)

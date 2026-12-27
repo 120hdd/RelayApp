@@ -54,6 +54,67 @@ Details and history: `note.md`, "Exit certificates".
   again when it does not match (`_other_list` in `app/main.py`, `fitsFleet` in
   `RelayCore.kt`).
 
+## Windscribe and its servers' names
+
+Whether a Windscribe server has to be named depends on the line. On one line in
+Iran uploads never finished without the name; on another every handshake with
+`.totallyacdn.com` in it got the filter's page back, and uploads were fine
+without it (both measured 2026-12-26, `NAMED_EXITS` in `core/ovpn-proxy.py`).
+
+- `Exit.connect` tries the name, then goes without, and remembers that for the
+  line. A cut name comes in three ways and all three must fall back: hung up,
+  answered in plain text (TLS says "wrong version number"), or silence.
+- Anything with no second try (the phone file, `app/phoneexport.py`) must not
+  send the name.
+
+## The desktop app on Linux
+
+One copy of the page and the engine serves both systems. `app/lin` puts Linux
+versions of the Windows modules in place, and `app/build_deb.py` makes the
+package.
+
+- Reword a sentence with "Windows" in it, or a line `FRAMES` names, and
+  `app/lin/wording.py` needs the same change: the build and `lin-test.py` stop
+  on text that is no longer there. A new sentence that says "Windows" needs an
+  entry of its own.
+- A new call into Windows (ctypes, winreg, PowerShell) needs a stand-in in
+  `app/lin/host.py` or `gtkwin.py`. A new function in `winwindow.py` needs one
+  of the same name in `gtkwin.py`.
+- Leave nothing of pywebview's `js/` out of the package. Without its
+  `lib/polyfill.js` the scripts load in the order the disk lists them, and on
+  some machines the window came up empty.
+- pywebview gives WebKit a script's length in letters where bytes are meant.
+  `gtkwin.whole()` makes up for it. A script sent any other way does not run
+  once it holds more than a few letters past ASCII, such as a Persian name.
+- GTK is touched from its own thread only: `gtkwin.on_main()`.
+- A page with a transparent root gets the body's background over all of it,
+  corners included (`lin/ui/card.css`).
+- WebKit drops a click when the words under the pointer change between press
+  and release, which a running test does several times a second (STOP? then
+  took several presses). `lin/ui/clicks.js` sends those clicks itself.
+- Proton's captcha is a second view in the same window there, not a process.
+  It must stay inside the window: the user turned down a window of its own.
+- Only `root_helper.py` runs as root. Give it no command, path or address it
+  does not check itself.
+- Try it in a container before saying it works: install the .deb on Ubuntu
+  24.04, then `relay --demo` under Xvfb. The adapter needs
+  `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
+  network to break rather than this PC's.
+
+## Sharing the connection
+
+- There is no password, and the user does not want one back: Android's Wi-Fi
+  settings have nowhere to put it. A new device's connections are held until
+  the person allows it (`Guests` in `core/ovpn-proxy.py`, `mobile/core/guests.go`:
+  change both together).
+- Nothing may listen beyond the loopback without that question. The worker
+  refuses without `--guests`, and `LANProxy.Start` without its `Guests`.
+- Desktop remembers a device by hardware address and IP together; behind a
+  repeater many devices show one hardware address. Android cannot read them,
+  so there an answer lasts until sharing is turned off.
+- What a device says it is (its User-Agent) is shown only as one of our own
+  words, never as the device wrote it.
+
 ## Pinning on a filtered line (Android)
 
 Surfshark, NordVPN, Proton and every DoH resolver are blocked in Iran, so

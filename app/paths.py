@@ -27,6 +27,11 @@ import tempfile
 
 FROZEN = bool(getattr(sys, 'frozen', False))
 WORKER_FLAG = '--proxy-worker'
+# Installed on Linux from the .deb (build_deb.py puts the flag file there):
+# run as a script, but read-only like a frozen copy, with its data elsewhere.
+PACKAGED = not FROZEN and os.path.isfile(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'packaged.flag'))
+INSTALLED = FROZEN or PACKAGED
 
 if FROZEN:
     APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
@@ -35,6 +40,13 @@ if FROZEN:
         os.environ.get('LOCALAPPDATA') or
         os.path.join(os.path.expanduser('~'), 'AppData', 'Local'), 'Relay')
     PROXY_PY = os.path.join(RES_DIR, 'ovpn-proxy.py')
+elif PACKAGED:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+    RES_DIR = APP_DIR
+    DATA_DIR = os.path.join(
+        os.environ.get('XDG_DATA_HOME') or
+        os.path.join(os.path.expanduser('~'), '.local', 'share'), 'Relay')
+    PROXY_PY = os.path.join(os.path.dirname(APP_DIR), 'core', 'ovpn-proxy.py')
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
     RES_DIR = APP_DIR
@@ -47,7 +59,7 @@ else:
 DEMO = ('--demo' in sys.argv
         or os.path.isfile(os.path.join(APP_DIR, 'demo.flag')))
 if DEMO:
-    DATA_DIR = (os.path.join(os.path.dirname(DATA_DIR), 'RelayDemo') if FROZEN
+    DATA_DIR = (os.path.join(os.path.dirname(DATA_DIR), 'RelayDemo') if INSTALLED
                 else os.path.join(DATA_DIR, '.demo'))
 
 UI_DIR = os.path.join(RES_DIR, 'ui')
@@ -57,7 +69,7 @@ ICON_PNG = os.path.join(RES_DIR, 'assets', 'app.png')
 VERSION_TXT = os.path.join(RES_DIR, 'version.txt')
 # What changed in each release, for the window shown once after an update:
 # bundled beside version.txt, and at the top of the repository from source.
-WHATSNEW_JSON = os.path.join(RES_DIR if FROZEN else DATA_DIR, 'whatsnew.json')
+WHATSNEW_JSON = os.path.join(RES_DIR if INSTALLED else DATA_DIR, 'whatsnew.json')
 STATE_DIR = os.path.join(DATA_DIR, '.state')
 AUTH_FILE = os.path.join(DATA_DIR, '.ovpn-auth')
 SAVED_PROXY = os.path.join(STATE_DIR, 'system-proxy-before.json')
@@ -66,7 +78,8 @@ SAVED_PROXY = os.path.join(STATE_DIR, 'system-proxy-before.json')
 # PATH last, so a developer who already has one does not need a second copy.
 # The relay client's mutable configuration and log live under TUNNEL_STATE,
 # in the user's data folder.
-TUNNEL_DIR = APP_DIR if FROZEN else os.path.join(DATA_DIR, 'tunnel')
+TUNNEL_DIR = (APP_DIR if FROZEN else os.path.dirname(APP_DIR) if PACKAGED
+              else os.path.join(DATA_DIR, 'tunnel'))
 TUNNEL_STATE = os.path.join(STATE_DIR, 'tunnel')
 
 
@@ -140,7 +153,9 @@ def singbox_exe():
 # Windows side. The build copies both scripts out of there and puts them
 # beside the exe rather than inside _internal. Both scripts are read-only;
 # the app passes their writable folders and state path explicitly.
-SCRIPTS_DIR = APP_DIR if FROZEN else os.path.join(DATA_DIR, 'windows')
+SCRIPTS_DIR = (APP_DIR if FROZEN
+               else os.path.join(os.path.dirname(APP_DIR), 'linux') if PACKAGED
+               else os.path.join(DATA_DIR, 'windows'))
 
 # servers/ first, because that is what a shipped copy is meant to carry. The
 # other two are what the repo calls them, so a developer running from source
@@ -171,7 +186,7 @@ def prepare_data():
     new starter names can be added by later releases. A user's existing files
     always win, including DPAPI-sealed accounts from this Windows account.
     """
-    if not FROZEN:
+    if not INSTALLED:
         return DATA_DIR
 
     # Every name ever offered from the app folder, so each is offered once.
@@ -417,11 +432,17 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
     `exit_at` is the port the exit answers on, where the caller has its
     config to read it from (exit_port).
     """
-    head = [sys.executable] + ([WORKER_FLAG] if FROZEN else [PROXY_PY])
+    head = [sys.executable] + (
+        [WORKER_FLAG] if FROZEN
+        else [os.path.join(APP_DIR, 'main.py'), WORKER_FLAG] if PACKAGED
+        else [PROXY_PY])
     # Split tunnelling's rules, which the window rewrites and the worker
     # reads again on its own - see app/split.py.
     rules = ['--split', os.path.join(STATE_DIR, 'split.json'),
              '--listen', listen or LOOPBACK_HOST]
+    if (listen or LOOPBACK_HOST) != LOOPBACK_HOST:
+        # Which devices the person has let in, asked again at every change.
+        rules += ['--guests', os.path.join(STATE_DIR, 'guests.json')]
     if tunnel:
         return head + ['--tunnel', tunnel, '--port', str(port), '--quiet'] + rules
     if via:
