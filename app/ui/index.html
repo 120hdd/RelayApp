@@ -199,7 +199,9 @@
        light sources, and the orb takes their colour where they pass. The
        orb is a button, as on Android: press to connect or disconnect. -->
   <section class="home-hero" id="hero" data-state="off" aria-label="Route overview">
-    <p class="home-eyebrow"><span id="routeLabel">SECURE RELAY</span></p>
+    <!-- Drawn letter by letter (mark.js), so it carries its word whole for a
+         screen reader. -->
+    <p class="home-eyebrow" id="routeLabel" role="img" aria-label="SECURE RELAY"><span class="sig" id="routeSlot"></span></p>
     <div class="home-stage">
       <span class="home-ring" aria-hidden="true">
         <svg viewBox="0 0 222 222">
@@ -2565,6 +2567,7 @@
 <!-- The orb: the twisted sphere. -->
 <script src="sphere.js"></script>
 <script src="netring.js"></script>
+<script src="mark.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

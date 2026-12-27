@@ -6400,6 +6400,36 @@ canvas.blob__body {
 .home-eyebrow::before, .home-eyebrow::after {
   content: ''; width: 34px; height: 1px; background: rgb(var(--wash) / 0.28);
 }
+/* The word, and the GitHub mark that takes its place (mark.js). At rest one
+   of the two is in the line; while one becomes the other both are laid over
+   each other and the script holds the width. */
+.sig { position: relative; display: block; height: 16px; flex: none; }
+.sig-clip { display: block; }
+.sig-l { display: flex; align-items: center; height: 16px; line-height: 16px; white-space: pre; }
+.sig-l > * { flex: none; }
+.sig-l i { display: inline-block; font-style: normal; }
+.sig[data-shown='word'] .sig-s, .sig[data-shown='mark'] .sig-w { display: none; }
+.sig[data-moving] .sig-clip { position: absolute; inset: -3px 0; }
+.sig[data-moving] .sig-l { display: flex; position: absolute; top: 3px; left: 50%; transform: translateX(-50%); }
+.sig[data-moving] .sig-l > * { will-change: transform; }
+.sig-s { color: var(--text); font-size: 12.5px; letter-spacing: 0.1em; }
+.sig-s svg { width: 14px; height: 14px; margin-right: 7px; overflow: visible; fill: currentColor; }
+.sig-s i:last-child { letter-spacing: 0; }
+.sig-noise { color: color-mix(in srgb, var(--accent) 72%, var(--text-muted)); }
+.sig-drop {
+  position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px;
+  border-radius: 50%; background: var(--text); transform: scale(0);
+}
+/* The light that runs in along the hairlines, over them. */
+.sig-run {
+  position: absolute; top: 7.5px; width: 34px; height: 1px; overflow: hidden;
+  opacity: 0; transition: opacity 300ms;
+}
+.sig[data-flow='true'] .sig-run { opacity: 1; }
+.sig-run--l { right: calc(100% + 14px); }
+.sig-run--r { left: calc(100% + 14px); }
+.sig-run b { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--accent) 60%, var(--text)); }
+.sig-run--r b { background: linear-gradient(270deg, transparent, var(--accent) 60%, var(--text)); }
 
 /* The stage keeps one size whatever the window does with it; the orb's
    renderer measures it rather than assuming it. */
@@ -6864,10 +6894,10 @@ canvas.blob__body {
   from { opacity: 0; }
 }
 #hero .home-pill__word.fresh { animation: home-rise 360ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-#routeLabel.fresh,
 .home-meta.fresh,
 .home-card__name.fresh,
 #wayChipLabel.fresh { display: inline-block; animation: home-rise 380ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sig.fresh .sig-w { animation: home-rise 380ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .home-meta.fresh { display: flex; }
 .home-card__name.fresh { display: block; }
 .home-addr__ip.fresh { animation: home-rise 420ms cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -6879,7 +6909,7 @@ canvas.blob__body {
 
 @media (prefers-reduced-motion: reduce) {
   #hero, .home-stage, .home-pill { transition: none; }
-  #hero .home-pill__word.fresh, #routeLabel.fresh, .home-meta.fresh, .home-card__name.fresh,
+  #hero .home-pill__word.fresh, .sig.fresh .sig-w, .home-meta.fresh, .home-card__name.fresh,
   #wayChipLabel.fresh, .home-addr__ip.fresh, .home-card__flag.fresh, .home-wash.fresh,
   .home-go__word { animation: none; }
 }

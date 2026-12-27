@@ -91,6 +91,16 @@ def _connected(p):
          "document.getElementById('exitPlace').textContent = 'Frankfurt, DE'")
 
 
+def _marked(p):
+    """The GitHub mark in the line over the orb, held there by a download.
+
+    It comes 0.9 s after connecting and takes 1.5 s to open (mark.js).
+    """
+    _connected(p)
+    p.do("state.mode = 'on'; render()", 1.1)
+    p.do("relayMark.feed(6e6); relayMark.feed(6e6)", 2.0)
+
+
 def _crowded(p):
     """The same window with the longest text it will ever hold.
 
@@ -969,6 +979,7 @@ SCENES = [
     ('main-dead', _dead_mark, _no_dead_mark),
     ('main-busy', _busy, _idle),
     ('main-on', _connected, _idle),
+    ('main-on-mark', _marked, _idle),
     ('main-on-details', lambda p: (_connected(p), _details(p)),
      lambda p: (_details(p), _idle(p))),
     # Left dirty on purpose: the next scene reloads the page, and the long

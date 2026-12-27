@@ -336,15 +336,14 @@ function render() {
   })[visualState]);
   $('swap').dataset.state = visualState;
   // Held by the kill switch is not "secure relay", which is the idle word.
-  $('routeLabel').textContent = held ? 'BLOCKED' : ({
+  window.relayMark.say(held ? 'BLOCKED' : ({
     // Said when there is something to press: the orb is the button.
     off: state.hasCredentials ? 'SECURE RELAY' : 'READY TO RELAY',
     busy: 'FINDING AN EXIT',
     on: 'RELAYING',
     ended: 'RELAY STOPPED',
     fail: 'COULD NOT CONNECT',
-  })[visualState];
-  freshen($('routeLabel'), $('routeLabel').textContent);
+  })[visualState], state.mode === 'on');
   $('pick').disabled = state.mode === 'busy';
   $('more').hidden = state.mode !== 'on';
   // Put away the moment the route goes, rather than left showing the last
@@ -1918,10 +1917,12 @@ window.onTraffic = (t) => {
   if (window.netRing) window.netRing.feed(t && t.live && state.mode === 'on' ? t : null);
   if (!t || !t.live || state.mode !== 'on') {
     flux.stop();
+    window.relayMark.feed(null);
     $('logOpen').dataset.live = 'false';
     return;
   }
   flux.take(t);
+  window.relayMark.feed(t.downRate || 0);
   // The dot on the header icon, so the log announces itself as somewhere
   // worth looking without anything being opened to find that out.
   $('logOpen').dataset.live =

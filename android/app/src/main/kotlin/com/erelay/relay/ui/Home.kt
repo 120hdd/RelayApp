@@ -316,15 +316,9 @@ private fun Stage(s: HomeState, orbPaused: Boolean, onAct: () -> Unit, onReconne
         val shown by androidx.compose.animation.core.animateDpAsState(target,
             tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "orbSize")
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // SECURE RELAY between two short rules: .home-eyebrow.
-            Row(Modifier.height(ORB_LABEL), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(36.dp).height(1.dp).background(Tone.wash.copy(alpha = 0.28f)))
-                Spacer(Modifier.width(16.dp))
-                Text("SECURE RELAY", style = Type.eyebrow.copy(fontSize = 12.sp, letterSpacing = 0.32.em,
-                    color = Tone.textMuted), maxLines = 1)
-                Spacer(Modifier.width(12.dp))
-                Box(Modifier.width(36.dp).height(1.dp).background(Tone.wash.copy(alpha = 0.28f)))
-            }
+            // What it is doing, between two short rules, and now and then the
+            // GitHub mark in its place: .home-eyebrow.
+            MarkLine(wordOf(s), mode == Mode.ON, s.traffic, orbPaused, Modifier.fillMaxWidth().height(ORB_LABEL))
             val tappable = s.feel.orbTap && (mode == Mode.BUSY || mode == Mode.ON || s.canStart)
             // The route globe: from where this phone is to where it goes out -
             // where the traffic actually comes out once it does, else where
@@ -362,6 +356,15 @@ private fun Stage(s: HomeState, orbPaused: Boolean, onAct: () -> Unit, onReconne
             }
         }
     }
+}
+
+/** The line over the orb: the desktop's words for the same states. */
+private fun wordOf(s: HomeState) = when (s.conn.mode) {
+    // Said when there is something to press: the orb is the button.
+    Mode.OFF -> if (s.canStart) "SECURE RELAY" else "READY TO RELAY"
+    Mode.BUSY -> "FINDING AN EXIT"
+    Mode.ON -> "RELAYING"
+    Mode.FAIL -> "COULD NOT CONNECT"
 }
 
 /** Up and down, under the orb while traffic moves. */
