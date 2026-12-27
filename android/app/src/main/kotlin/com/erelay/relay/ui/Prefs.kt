@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.offset
 import com.erelay.relay.data.LISTED_PINNED
+import com.erelay.relay.data.PROTON_PER_MAX
 import com.erelay.relay.data.PROVIDERS
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -615,6 +616,14 @@ private fun ProviderPage(
             RowLine()
             SRow("Every server in each city", "about 5,100 in all", Glyph.globe,
                 end = { Toggle(per == 0, { on -> core.setNordPerCity(if (on) 0 else 10) }) })
+        }
+        // The same for Proton's, whose list says nothing about load.
+        if (provider == Accounts.PROTON) {
+            val per by core.protonPerCity.collectAsStateWithLifecycle()
+            RowLine()
+            SRow("Servers per city", "more to fall back on, but a longer test - the next update applies it",
+                Glyph.layers,
+                end = { Stepper(per, max = PROTON_PER_MAX, onChange = { core.setProtonPerCity(it) }) })
         }
         // NordVPN's list carries each server's own address, so its configs are
         // written already pinned - there is no separate pin step for it.
@@ -1209,14 +1218,14 @@ private fun Line(label: String, value: String) {
 
 /** A number with a minus and a plus: how many, when the answer is a count. */
 @Composable
-private fun Stepper(value: Int, enabled: Boolean = true, onChange: (Int) -> Unit) {
+private fun Stepper(value: Int, enabled: Boolean = true, max: Int = 500, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(Glyph.minus, "One fewer", { onChange((value - 1).coerceAtLeast(1)) },
             size = 40.dp, enabled = enabled && value > 1)
         Text(value.toString(), style = Type.strong.copy(fontFamily = com.erelay.relay.ui.theme.Mono,
             color = if (enabled) Tone.text else Tone.textOff),
             modifier = Modifier.widthIn(min = 34.dp), textAlign = TextAlign.Center)
-        IconButton(Glyph.plus, "One more", { onChange((value + 1).coerceAtMost(500)) },
-            size = 40.dp, enabled = enabled && value < 500)
+        IconButton(Glyph.plus, "One more", { onChange((value + 1).coerceAtMost(max)) },
+            size = 40.dp, enabled = enabled && value < max)
     }
 }

@@ -102,8 +102,22 @@ TIMEOUT = 30
 PASS_SECONDS = 1200
 PASS_MARGIN = 240
 
-# Exits written for each city. Proton lists thousands.
-PER_CITY = 10
+# Exits written for each city, when nobody has chosen. Proton lists thousands,
+# and every one kept is one more a test has to ask: ten a city made it long, so
+# it is three, and whoever wants more sets it on Proton's page.
+PER_CITY = 3
+MAX_PER_CITY = 50
+
+
+def clean_per_city(value):
+    """How many a city keeps, whatever it was handed: 1 to MAX_PER_CITY, and
+    the default for anything that is not such a number."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return PER_CITY
+    return min(n, MAX_PER_CITY) if n > 0 else PER_CITY
+
 
 # What the extension cannot connect to either: Tor servers and the private
 # gateways of a business. Secure Core is left out too - its exits enter in
@@ -600,9 +614,9 @@ def pick(logicals, tier, per_city=PER_CITY, salt=''):
     tier: {country, city, name, host, port, ip, exit}. A free account's are
     the free servers, a paid one's all the others.
 
-    The list says nothing about load, so which ten of a city's hundred are
-    taken is decided by a hash salted with the account: the same ten every
-    time for one person, and not the same ten for everybody. Different
+    The list says nothing about load, so which few of a city's hundred are
+    taken is decided by a hash salted with the account: the same ones every
+    time for one person, and not the same ones for everybody. Different
     machines before a second exit of the same one.
     """
     from countries import NAMES

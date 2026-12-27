@@ -506,6 +506,11 @@ def main():
         check('the same ones each time, and others for another account',
               key == [(s['host'], s['port']) for s in pv.pick(many, 2, 10, 'me')]
               and key != [(s['host'], s['port']) for s in pv.pick(many, 2, 10, 'you')])
+        check('three a city unless told otherwise, and those are the first of the ten',
+              [(s['host'], s['port']) for s in pv.pick(many, 2, salt='me')] == key[:3])
+        check('the setting, whatever it holds',
+              [pv.clean_per_city(x) for x in (None, 'x', 0, -1, 1, '10', 999)]
+              == [3, 3, 3, 3, 1, 10, pv.MAX_PER_CITY])
         real = pv.resolve
         api.logicals = [logical('NL', 'Amsterdam', server('node-nl-01', ip=''),
                                 server('node-nl-02', ip=''))]

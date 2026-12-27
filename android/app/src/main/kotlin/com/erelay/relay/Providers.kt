@@ -469,15 +469,15 @@ object Providers {
     }
 
     /**
-     * Proton's servers for the account in use, ten to a city, written already
+     * Proton's servers for the account in use, [perCity] to a city, written already
      * pinned: its list carries each one's own address. A free account gets
      * the free servers, a paid one the others.
      */
     @Synchronized
-    fun proton(ctx: Context): JSONObject {
+    fun proton(ctx: Context, perCity: Int): JSONObject {
         val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
             ?: return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN first.")
-        return protonSigned(ctx, id) { JSONObject(Relay.protonServersJSON(it, PATIENCE)) }
+        return protonSigned(ctx, id) { JSONObject(Relay.protonServersJSON(it, PATIENCE, perCity.toLong())) }
             .also { keepPlan(ctx, id, it) }
     }
 

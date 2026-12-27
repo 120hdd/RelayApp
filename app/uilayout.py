@@ -767,6 +767,22 @@ def _accounts_nordvpn(p):
     })()""", 0.8)
 
 
+def _accounts_proton(p):
+    """Proton's own page with an account on it: Servers per city above Get.
+    A stubbed row, as Nord's."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      acct.rows = [
+        {id: 'p1', provider: 'proton', providerName: 'Proton VPN',
+         label: 'someone@example.com', username: 'someone@example.com',
+         active: true, hasPassword: false, signedIn: true, health: null},
+      ];
+      acctPaint();
+      showScreen('proton');
+    })()""", 0.8)
+
+
 def _accounts_surfshark(p):
     """Surfshark's own page with an account on it: Addresses per server, the
     stepper Get servers reads (app/quickpin.py), above Get and Pin. A stubbed
@@ -1023,6 +1039,7 @@ SCENES = [
     ('testing-tip', _testing_tip, _shut_testing),
     ('accounts-nordvpn', _accounts_nordvpn, _shut_accounts_plan),
     ('accounts-surfshark', _accounts_surfshark, _shut_accounts_plan),
+    ('accounts-proton', _accounts_proton, _shut_accounts_plan),
     ('add-picker', _add_picker, _shut_accounts_plan),
     ('add-surfshark', _add_surfshark, _shut_add_nordvpn),
     ('add-surfshark-typed', _add_surfshark_typed, _shut_add_nordvpn),

@@ -73,6 +73,9 @@ const val DEFAULT_PICK = "de"
 /** A name the core matches to no file: "offer nothing", where "" would mean everything. */
 private const val NOTHING = "\u0000none"
 
+/** The most of a Proton city's servers that are kept (core maxProtonPerCity). */
+const val PROTON_PER_MAX = 50
+
 /** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.", Proton's ".pv.". */
 fun providerOfFile(name: String): String = when {
     name.contains(".ws.") -> com.erelay.relay.Accounts.WINDSCRIBE
@@ -304,6 +307,19 @@ class RelayCore(private val app: Application) {
         val clean = if (n < 0) 10 else n.coerceAtMost(500)
         prefs.edit().putInt("nordPerCity", clean).apply()
         _nordPerCity.value = clean
+    }
+
+    /**
+     * How many of each Proton city's servers to keep. Three unless the person
+     * asks for more: each one kept is one more for a test to ask.
+     */
+    private val _protonPerCity = MutableStateFlow(prefs.getInt("protonPerCity", 3).coerceIn(1, PROTON_PER_MAX))
+    val protonPerCity: StateFlow<Int> = _protonPerCity.asStateFlow()
+
+    fun setProtonPerCity(n: Int) {
+        val clean = n.coerceIn(1, PROTON_PER_MAX)
+        prefs.edit().putInt("protonPerCity", clean).apply()
+        _protonPerCity.value = clean
     }
 
     private val _quickAt = MutableStateFlow(prefs.getLong("quickAt", 0L)) // quickKey() once the vantage is set
@@ -2284,7 +2300,7 @@ class RelayCore(private val app: Application) {
      * pinned. A server Proton no longer lists is taken away.
      */
     suspend fun protonServers(): Said = withContext(io) {
-        val o = Providers.proton(app)
+        val o = Providers.proton(app, _protonPerCity.value)
         if (o.optBoolean("over")) refreshAccounts()
         if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "Proton did not answer."))
         refreshList()
@@ -2294,7 +2310,7 @@ class RelayCore(private val app: Application) {
         val lost = o.optInt("unresolved")
         Said(true, "${o.optInt("total")} servers in ${o.optInt("countries")} countries ready" +
             (if (written > 0) ", $written new" else "") +
-            (if (removed > 0) "; $removed no longer listed were taken away" else "") +
+            (if (removed > 0) "; $removed that are not among them were taken away" else "") +
             (if (lost > 0) "; $lost could not be looked up from here" else "") + "." +
             (if (Accounts.isFree(o.optJSONObject("plan"))) " A free account opens only Proton's free servers." else ""))
     }

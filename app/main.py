@@ -1066,6 +1066,8 @@ class Api:
                 'quickAt': int(self._settings.get(self._quick_key()) or 0),
                 'nordPerCity': nordvpn.clean_per_city(
                     self._settings.get('nordPerCity', nordvpn.PER_CITY)),
+                'protonPerCity': proton.clean_per_city(
+                    self._settings.get('protonPerCity')),
                 'ssPerHost': quickpin.clean_per_host(
                     self._settings.get('ssPerHost', quickpin.PER_HOST)),
                 'connected': bool(self._engine.running()),
@@ -3451,7 +3453,10 @@ class Api:
         """Fetch the exits this account's plan opens and write them, already
         pinned, into the pinned folder."""
         try:
-            out = proton.write_configs(dest=pin.out_dir())
+            out = proton.write_configs(
+                dest=pin.out_dir(),
+                per_city=proton.clean_per_city(
+                    self._settings.get('protonPerCity')))
         except proton.ApiError as e:
             return {'ok': False, 'error': str(e)}
         except OSError as e:
@@ -5034,6 +5039,14 @@ class Api:
         self._settings['nordPerCity'] = n
         save_settings(self._settings)
         return {'ok': True, 'nordPerCity': n}
+
+    def setProtonPerCity(self, n=None):
+        """How many of each city's Proton servers Get servers keeps. Read by
+        the next fetch, as NordVPN's is."""
+        n = proton.clean_per_city(n)
+        self._settings['protonPerCity'] = n
+        save_settings(self._settings)
+        return {'ok': True, 'protonPerCity': n}
 
     def whatsNew(self, fresh=False):
         """What changed since the last version this copy showed the person,

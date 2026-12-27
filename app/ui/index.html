@@ -1107,6 +1107,24 @@
               </div>
               <p class="prov__cap">SERVERS</p>
               <div class="prov__group">
+                <!-- How many of each city's servers Get servers keeps. -->
+                <div class="srow nordper">
+                  <svg class="ico srow__ico" aria-hidden="true"><use href="#i-pin"/></svg>
+                  <span class="srow__copy"><b id="pvPerName">Servers per city</b><small id="pvPerSay">how many Get servers keeps</small></span>
+                  <span class="stepper">
+                    <input class="field__in mono" id="pvPerNum" type="number"
+                           min="1" max="50" step="1" inputmode="numeric"
+                           aria-labelledby="pvPerName">
+                    <span class="stepper__keys">
+                      <button class="stepper__key" id="pvPerUp" type="button" aria-label="One more">
+                        <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
+                      </button>
+                      <button class="stepper__key" id="pvPerDown" type="button" aria-label="One fewer">
+                        <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
+                      </button>
+                    </span>
+                  </span>
+                </div>
                 <button class="prov__act" type="button" data-step="fetch" id="useProtonGet">
                   <svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>
                   <span class="prov__actcopy"><b>Get servers</b><small id="useProtonGetSay"></small></span>

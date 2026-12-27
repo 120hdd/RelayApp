@@ -64,8 +64,10 @@ const (
 	ProtonPassMargin  = 240 * time.Second
 	protonPassSeconds = 1200
 
-	// ProtonPerCity is how many exits are written for each city.
-	ProtonPerCity = 10
+	// protonPerCity is how many exits are written for each city when nobody has
+	// chosen: each one kept is one more a test has to ask.
+	protonPerCity    = 3
+	maxProtonPerCity = 50
 
 	// Secure Core, Tor and the private gateways of a business.
 	protonLeftOut = 1 | 2 | 32
@@ -520,9 +522,9 @@ var twoLetters = regexp.MustCompile(`^[a-z]{2}$`)
 // free and paid lists share no server: a free account opens tier 0 and nothing
 // else, and a paid one is not given those, which are the crowded ones.
 //
-// The list says nothing about load, so which ten of a city's hundred are taken
-// is decided by a hash salted with the account: the same ten every time for
-// one person, and not the same ten for everybody. Different machines before a
+// The list says nothing about load, so which few of a city's hundred are taken
+// is decided by a hash salted with the account: the same ones every time for
+// one person, and not the same ones for everybody. Different machines before a
 // second exit of the same one.
 func protonPick(logicals []protonLogical, tier, perCity int, salt string) []ProtonServer {
 	if tier > protonMaxTier {
@@ -595,7 +597,19 @@ func protonPick(logicals []protonLogical, tier, perCity int, salt string) []Prot
 	return out
 }
 
-// ProtonServers is what Proton lists for this account.
+// CleanProtonPerCity is a per-city setting as it may be used: 1 to
+// maxProtonPerCity, and three for anything below that.
+func CleanProtonPerCity(n int) int {
+	switch {
+	case n < 1:
+		return protonPerCity
+	case n > maxProtonPerCity:
+		return maxProtonPerCity
+	}
+	return n
+}
+
+// ProtonServers is what Proton lists for this account, perCity to a city.
 func ProtonServers(ctx context.Context, s ProtonSession, perCity int, timeout time.Duration) ([]ProtonServer, error) {
 	var got struct{ LogicalServers []protonLogical }
 	if err := protonCall(ctx, "GET", "vpn/v2/logicals", nil, s.headers(), timeout, &got); err != nil {

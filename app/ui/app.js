@@ -3915,10 +3915,12 @@ function paintPrefs(info) {
   if (info.reachPerProvider) state.reachPer = info.reachPerProvider;
   paintReachPer();
   if (info.nordPerCity !== undefined) state.nordPer = info.nordPerCity;
+  if (info.protonPerCity) state.pvPer = info.protonPerCity;
   if (info.ssPerHost !== undefined) state.ssPer = info.ssPerHost;
   if (info.quickAt) state.quickAt = info.quickAt;
   paintQuick();
   paintNordPer();
+  paintPvPer();
   paintSsPer();
   paintAbout(info);
   paintSafety(info);
@@ -7551,6 +7553,62 @@ $('nordPerAll').addEventListener('click', () => {
   saveNordPer(all ? (Number(state.nordPerWas) || 10) : 0);
   if (!all && state.nordPer) state.nordPerWas = state.nordPer;
 });
+
+/* The same for Proton's, whose list says nothing about load. Three unless the
+   person asks for more: each one kept is one more for a test to ask. */
+const PV_PER = 3;
+const PV_PER_MAX = 50;
+
+function paintPvPer() {
+  const num = $('pvPerNum');
+  if (!num) return;
+  const now = state.pvPer || PV_PER;
+  if (document.activeElement !== num) num.value = String(now);
+  $('pvPerUp').disabled = now >= PV_PER_MAX;
+  $('pvPerDown').disabled = now <= 1;
+  $('pvPerSay').textContent = now > PV_PER
+    ? 'more to fall back on, and a longer test'
+    : 'fewer makes a test shorter';
+}
+
+async function savePvPer(want) {
+  if (want === state.pvPer) { paintPvPer(); return; }
+  let r = null;
+  try {
+    r = await window.pywebview.api.setProtonPerCity(want);
+  } catch (err) {
+    r = null;
+  }
+  if (!r || !r.ok) {
+    paintPvPer();
+    said($('provSaid'), 'That could not be saved.', 'bad');
+    return;
+  }
+  state.pvPer = r.protonPerCity;
+  paintPvPer();
+  const got = $('useProtonGet');
+  const have = got && got.dataset.step === 'update';
+  said($('provSaid'), `Saved: ${state.pvPer} per city.`
+    + (have ? ' Press Update servers to apply it.' : ''), 'good');
+}
+
+function stepPvPer(by) {
+  const now = parseInt($('pvPerNum').value, 10);
+  const from = Number.isFinite(now) ? now : (state.pvPer || PV_PER);
+  const next = Math.min(PV_PER_MAX, Math.max(1, from + by));
+  $('pvPerNum').value = String(next);
+  savePvPer(next);
+}
+
+$('pvPerNum').addEventListener('change', () => {
+  const n = parseInt($('pvPerNum').value, 10);
+  savePvPer(Number.isFinite(n) && n > 0 ? Math.min(PV_PER_MAX, n) : (state.pvPer || PV_PER));
+});
+$('pvPerNum').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('pvPerNum').blur(); }
+});
+$('pvPerUp').addEventListener('click', () => stepPvPer(1));
+$('pvPerDown').addEventListener('click', () => stepPvPer(-1));
 
 async function fetchNordvpn(btn) {
   busy(btn, true);

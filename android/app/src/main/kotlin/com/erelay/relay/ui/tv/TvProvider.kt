@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.Accounts
 import com.erelay.relay.data.LISTED_PINNED
+import com.erelay.relay.data.PROTON_PER_MAX
 import com.erelay.relay.data.ProviderCard
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
@@ -42,10 +43,13 @@ import kotlinx.coroutines.launch
 /** How many of a NordVPN city's servers the remote steps through; 0 is all of them. */
 private val PER_CITY = listOf(5, 10, 20, 50, 0)
 
-/** The step before or after [now] in [PER_CITY], for a number that may be none of them. */
-internal fun perCityStep(now: Int, by: Int): Int {
-    val at = PER_CITY.indexOf(now).takeIf { it >= 0 } ?: PER_CITY.indexOfFirst { it == 0 || it >= now }
-    return PER_CITY[(at + by).coerceIn(0, PER_CITY.lastIndex)]
+/** The same for a Proton city's. */
+internal val PROTON_PER_CITY = listOf(1, 3, 5, 10, 20, PROTON_PER_MAX)
+
+/** The step before or after [now] in [steps], for a number that may be none of them. */
+internal fun perCityStep(now: Int, by: Int, steps: List<Int> = PER_CITY): Int {
+    val at = steps.indexOf(now).takeIf { it >= 0 } ?: steps.indexOfFirst { it == 0 || it >= now }
+    return steps[(at + by).coerceIn(0, steps.lastIndex)]
 }
 
 /** One provider: whether it is used, its accounts here, and its servers. */
@@ -141,6 +145,11 @@ fun TvProvider(core: RelayCore, provider: String, onGone: () -> Unit) {
                     val per by core.nordPerCity.collectAsStateWithLifecycle()
                     TvStep("Servers per city", "the least loaded ones; the next update applies it",
                         if (per == 0) "all" else "$per") { by -> core.setNordPerCity(perCityStep(per, by)) }
+                }
+                Accounts.PROTON -> {
+                    val per by core.protonPerCity.collectAsStateWithLifecycle()
+                    TvStep("Servers per city", "more to fall back on, but a longer test; the next update applies it",
+                        "$per") { by -> core.setProtonPerCity(perCityStep(per, by, PROTON_PER_CITY)) }
                 }
                 Accounts.WINDSCRIBE -> TvRow("Refresh the proxy password", note = if (busy == "refresh") "asking Windscribe…"
                     else "when its servers start turning the login away") { act("refresh") { core.windscribeRefresh() } }

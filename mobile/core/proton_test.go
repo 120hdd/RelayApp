@@ -377,6 +377,14 @@ func TestProtonFleetIsWritten(t *testing.T) {
 	}
 }
 
+func TestProtonPerCityIsThreeUnlessChosen(t *testing.T) {
+	for n, want := range map[int]int{-1: 3, 0: 3, 1: 1, 3: 3, 10: 10, 999: maxProtonPerCity} {
+		if got := CleanProtonPerCity(n); got != want {
+			t.Errorf("%d a city became %d, not %d", n, got, want)
+		}
+	}
+}
+
 func TestProtonExitPort(t *testing.T) {
 	for _, c := range []struct {
 		provider, file string

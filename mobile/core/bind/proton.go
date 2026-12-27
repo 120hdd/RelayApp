@@ -187,8 +187,9 @@ func ProtonPassMarginSeconds() int { return int(core.ProtonPassMargin / time.Sec
 // ProtonServersJSON makes the pinned folder's Proton exits exactly what Proton
 // lists for this account. The plan is asked about first: one bought since the
 // sign-in opens more of the list, one that ended closes it. `session` in the
-// answer carries it, to be kept.
-func ProtonServersJSON(session string, timeoutMs int) (out string) {
+// answer carries it, to be kept. perCity is how many of each city's servers to
+// keep, 0 for the usual number.
+func ProtonServersJSON(session string, timeoutMs, perCity int) (out string) {
 	defer said(&out)
 	s, err := protonSession(session)
 	if err != nil {
@@ -200,7 +201,7 @@ func ProtonServersJSON(session string, timeoutMs int) (out string) {
 	if err != nil {
 		return protonRefusal(err)
 	}
-	fleet, err := core.ProtonServers(ctx, s, core.ProtonPerCity, ms(timeoutMs))
+	fleet, err := core.ProtonServers(ctx, s, core.CleanProtonPerCity(perCity), ms(timeoutMs))
 	if err != nil {
 		return protonRefusal(err)
 	}

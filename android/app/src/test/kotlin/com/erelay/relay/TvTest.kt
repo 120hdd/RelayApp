@@ -12,6 +12,7 @@ import com.erelay.relay.ui.refusalSaid
 import com.erelay.relay.ui.tv.byAnswer
 import com.erelay.relay.ui.tv.cityMeant
 import com.erelay.relay.ui.tv.townsOf
+import com.erelay.relay.ui.tv.PROTON_PER_CITY
 import com.erelay.relay.ui.tv.perCityStep
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -90,6 +91,9 @@ class TvTest {
         assertEquals(0, perCityStep(0, 1))
         assertEquals(50, perCityStep(0, -1))
         assertEquals(50, perCityStep(37, 0))
+        assertEquals(5, perCityStep(3, 1, PROTON_PER_CITY))
+        assertEquals(1, perCityStep(1, -1, PROTON_PER_CITY))
+        assertEquals(50, perCityStep(50, 1, PROTON_PER_CITY))
     }
 
     /** Only a line that is not up yet is tried again; an account is never knocked on early, or twice. */
