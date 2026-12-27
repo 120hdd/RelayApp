@@ -93,7 +93,7 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 - **Block internet if it drops**, the kill switch (under Routing, on by default): if the connection drops, your internet is blocked so your real address doesn't leak.
 - **Internet only through Relay** (off by default): a stricter version. With it on, you have no internet at all unless Relay is connected, even after a restart. If you are not sure you need it, you don't.
 - **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Turning it on also turns on Leak protection, so your internet provider is not asked about the sites you open.
-- **Proxy & sharing:** lets a phone or laptop on the same Wi-Fi use your computer's connection.
+- **Share this connection:** lets a phone or laptop on the same Wi-Fi use your computer's connection. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
 - **Connect when Relay opens** (off by default, in **Settings**, also on Android): Relay connects to the last place you picked as soon as you open it.
 - **Leak protection** stops your browser from quietly revealing your real address. **Geo spoof** sets Windows' time zone to match the country you are connected to.
@@ -106,7 +106,7 @@ Something not working? **Settings → About → Report a problem** writes a repo
 
 - Try another country.
 - With Surfshark, if you pasted the login, make sure it was the Service credentials and not your email.
-- If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), enter its port under **Settings → Proxy & sharing → Your own proxy**.
+- If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), enter its port under **Settings → Proxy → Your own proxy**.
 
 ### If your whole internet is stuck off
 
@@ -136,7 +136,7 @@ Tap **Change** to pick another country.
 
 - **Iranian apps direct:** under **Settings → Routing**, set Split tunnel to **Except these** and turn on **Iranian sites and apps**. Banking, ride-hailing and similar apps dislike VPNs, and this lets them use your normal connection. You can add any other app by hand.
 - **If the connection drops:** under **Routing**, the **If it drops** section takes you to Android's own VPN settings. Turn on **Always-on VPN** and **Block connections without VPN**, so the phone never goes online without Relay.
-- **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot.
+- **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Geo spoof:** moves your phone's location to the country you are connected to. You have to select Relay once as the mock location app in Developer options; the app walks you there.
 
 When a new version is out, an **Update** button appears on the home screen.
@@ -270,13 +270,23 @@ There is no app for these. But if you have a Windows or Linux PC or an Android p
 
 ### Borrow the connection over Wi-Fi
 
-The device running Relay connects, and your iPhone gets its internet through it. Both have to be on the same Wi-Fi (or the iPhone on the Android phone's hotspot).
+The device running Relay connects, and the other one gets its internet through it. Both have to be on the same Wi-Fi (or the other one on the Android phone's hotspot).
 
-1. On Windows or Linux open **Settings → Proxy & sharing → Share on Wi-Fi**; on Android, **Settings → Share this connection**. Set a password and turn it on. Relay shows you an address and a port.
-2. On the iPhone open **Settings → Wi-Fi**, tap `(i)` next to the network, then **Configure Proxy → Manual**.
-3. Enter the address and port, turn on **Authentication**, and enter the password. For the username, a PC accepts anything; Android needs `relay`.
+In Relay, on Windows, Linux or Android, open **Settings → Share this connection** and turn it on. The same screen shows the address, the port and the password. You can change the port and the password there. The username is always `relay`.
 
-Turn the proxy off again when you leave that network, or the iPhone will have no internet.
+Then, on the other device:
+
+| Device | Where | What to enter |
+|---|---|---|
+| iPhone | **Settings → Wi-Fi →** `(i)` next to the network **→ Configure Proxy → Manual** | **Server:** the address. **Port:** the port. Turn on **Authentication**, then **Username:** `relay` and **Password:** the password. |
+| Mac | **System Settings → Wi-Fi → Details → Proxies** | Turn on **Web proxy (HTTP)** and **Secure web proxy (HTTPS)**, and give both the same address, port, username and password. |
+| Windows | **Settings → Network & internet → Proxy → Manual proxy setup → Set up** | The address and the port. The browser asks for the username and password on the first page. |
+| Android | **Settings → Wi-Fi →** the network **→** the pencil **→ Advanced options → Proxy → Manual** | **Proxy hostname:** the address. **Proxy port:** the port. The browser asks for the username and password on the first page. |
+| Telegram | **Settings → Data and Storage → Proxy → Add Proxy → SOCKS5** | The address, port, username and password. |
+
+Android has nowhere to type a proxy password, so only browsers get through this way. For every app on an Android phone, install Relay on it.
+
+Turn the proxy off again when you stop sharing or leave that network, or the other device will have no internet.
 
 ### Give another app a file
 
