@@ -204,5 +204,6 @@ def page(html):
         ('<script src="sphere.js"></script>',
          '<script src="soft.js"></script>\n<script src="sphere.js"></script>'),
         ('<script src="app.js"></script>',
-         '<script src="app.js"></script>\n<script src="linux.js"></script>'),
+         '<script src="app.js"></script>\n<script src="linux.js"></script>\n'
+         '<script src="clicks.js"></script>'),
     ], 'index.html')

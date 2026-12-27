@@ -89,6 +89,9 @@ package.
 - GTK is touched from its own thread only: `gtkwin.on_main()`.
 - A page with a transparent root gets the body's background over all of it,
   corners included (`lin/ui/card.css`).
+- WebKit drops a click when the words under the pointer change between press
+  and release, which a running test does several times a second (STOP? then
+  took several presses). `lin/ui/clicks.js` sends those clicks itself.
 - Proton's captcha is a second view in the same window there, not a process.
   It must stay inside the window: the user turned down a window of its own.
 - Only `root_helper.py` runs as root. Give it no command, path or address it
