@@ -2820,6 +2820,22 @@ class RelayCore(private val app: Application) {
         }
     }
 
+    private var portStep: kotlinx.coroutines.Job? = null
+
+    /**
+     * One up or down, by a remote. Seen at once; listened on when the presses
+     * have stopped, because every change cuts whoever is connected.
+     */
+    fun stepLanSharePort(by: Int) {
+        val to = (_lanSharePort.value + by).coerceIn(1024, 65535)
+        _lanSharePort.value = to
+        portStep?.cancel()
+        portStep = scope.launch {
+            delay(700)
+            setLanSharePort(to).let { if (!it.ok) _events.tryEmit(it.text) }
+        }
+    }
+
     fun answerGuest(id: String, ok: Boolean) {
         scope.launch { com.erelay.relay.ShareGuests.answer(id, ok); readLanShare() }
     }
@@ -2842,7 +2858,6 @@ class RelayCore(private val app: Application) {
                 // Shown before there is a tunnel as well: what to type on the
                 // other device is the same then.
                 addrs = List(a?.length() ?: 0) { a!!.getString(it) }.ifEmpty { LinkAddress.everywhere() },
-                clients = j.optInt("clients"),
                 guests = com.erelay.relay.ShareGuest.list(j.optJSONArray("guests")),
             )
         } catch (e: Exception) {

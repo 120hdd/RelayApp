@@ -75,7 +75,7 @@ import kotlinx.coroutines.withContext
 
 /** The pages of the television's settings, in the order they are listed. */
 enum class TvPage(val title: String) {
-    ACCOUNTS("Accounts"), SERVERS("Servers"), SPLIT("Split tunnel"), TV("This TV"), ABOUT("About")
+    ACCOUNTS("Accounts"), SERVERS("Servers"), SPLIT("Split tunnel"), SHARE("Share"), TV("This TV"), ABOUT("About")
 }
 
 /**
@@ -136,6 +136,7 @@ fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onSurfshark: 
                 TvPage.ACCOUNTS -> AccountsPage(core, onLink, onSurfshark, last, opened) { last = it; deeper = it }
                 TvPage.SERVERS -> ServersPage(core)
                 TvPage.SPLIT -> SplitPage(core, opened) { deeper = "apps" }
+                TvPage.SHARE -> SharePage(core)
                 TvPage.TV -> TvPageItself(core)
                 TvPage.ABOUT -> AboutPage(core, opened) { deeper = "report" }
             }

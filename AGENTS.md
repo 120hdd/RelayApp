@@ -112,6 +112,10 @@ package.
 - Desktop remembers a device by hardware address and IP together; behind a
   repeater many devices show one hardware address. Android cannot read them,
   so there an answer lasts until sharing is turned off.
+- A television shows no notification over what is playing, so `ShareGuests`
+  says it in a toast there, and Relay asks once it is open (`TvGuest`). Its
+  question starts on Don't allow and takes no press for the first 0.7 s: it
+  comes up under a remote somebody is using.
 - What a device says it is (its User-Agent) is shown only as one of our own
   words, never as the device wrote it.
 

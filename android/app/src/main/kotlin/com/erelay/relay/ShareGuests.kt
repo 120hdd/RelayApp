@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import relay.Relay
@@ -73,7 +75,14 @@ object ShareGuests {
                     _asking.value = now
                     val want = if (inFront) emptyList() else now
                     for (id in shown - want.map { it.id }.toSet()) { manager(app).cancel(TAG, id.hashCode()); shown -= id }
-                    for (g in want) if (shown.add(g.id)) manager(app).notify(TAG, g.id.hashCode(), notification(app, g))
+                    for (g in want) if (shown.add(g.id)) {
+                        manager(app).notify(TAG, g.id.hashCode(), notification(app, g))
+                        // A television shows no notification over what is playing, and does show this.
+                        if (Device.tv) withContext(Dispatchers.Main) {
+                            Toast.makeText(app, "${g.called} at ${g.ip} wants to use Relay. Open Relay to answer.",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
                     delay(1000)
                 }
             } catch (e: org.json.JSONException) {

@@ -504,8 +504,8 @@ fun ShareScreen(core: RelayCore) {
         if (on && said == null) {
             Text(when {
                 !up -> "Other devices get through once Relay is connected."
-                lan.clients == 1 -> "1 device is using it."
-                lan.clients > 1 -> "${lan.clients} devices are using it."
+                lan.using == 1 -> "1 device is using it."
+                lan.using > 1 -> "${lan.using} devices are using it."
                 else -> "Ready. Set up the other device as shown below."
             }, style = Type.small, modifier = Modifier.padding(top = 8.dp))
         }

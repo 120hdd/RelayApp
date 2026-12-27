@@ -26,6 +26,12 @@ class ShareTest {
         assertTrue(ShareGuest.list(null).isEmpty())
     }
 
+    @Test fun onlyWhoIsLetInIsUsingIt() {
+        fun guest(ok: Boolean, now: Boolean) = ShareGuest("$ok$now", "192.168.1.7", "", ok, now)
+        assertEquals(1, com.erelay.relay.data.LanShareState(guests =
+            listOf(guest(true, true), guest(true, false), guest(false, true))).using)
+    }
+
     @Test fun onlyNetworksAnotherDeviceCanBeOn() {
         for (n in listOf("wlan0", "ap0", "swlan0", "eth0", "rndis0")) assertTrue(n, LinkAddress.reachable(n))
         for (n in listOf("tun0", "rmnet_data1", "ccmni0", "lo", "dummy0", "ppp0")) assertFalse(n, LinkAddress.reachable(n))

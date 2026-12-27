@@ -274,6 +274,8 @@ The device running Relay connects, and the other one gets its internet through i
 
 In Relay, on Windows, Linux or Android, open **Settings → Share this connection** and turn it on. The same screen shows the address and the port to type, and the port can be changed there. There is no password.
 
+On a TV it is **Settings → Share**. A TV can share for the whole home while it is on and Relay is connected.
+
 Then, on the other device:
 
 | Device | Where | What to enter |
@@ -286,7 +288,7 @@ Then, on the other device:
 
 Save, and open any page on it. Relay asks on the first device, **Let this device in?** Press **Allow** and the page opens. Only allow devices you know. The list on the same screen shows every device, and you can remove one at any time.
 
-Relay may ask about a device again when its address on the Wi-Fi changes. On Android it also asks again after you turn sharing off.
+Relay may ask about a device again when its address on the Wi-Fi changes. On Android, a TV included, it also asks again after you turn sharing off or the device restarts. A TV shows only a short message over a film: open Relay on it to answer.
 
 Some Android apps ignore the Wi-Fi proxy. For those, install Relay on that phone.
 

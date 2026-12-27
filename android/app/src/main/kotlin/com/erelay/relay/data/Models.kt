@@ -48,10 +48,12 @@ data class LanShareState(
     val port: Int = 0,
     /** This phone's addresses on the networks it is on; the other device types one. */
     val addrs: List<String> = emptyList(),
-    val clients: Int = 0,
     /** Let in or turned away already. */
     val guests: List<com.erelay.relay.ShareGuest> = emptyList(),
-)
+) {
+    /** How many are using it: one still waiting for an answer is connected too, and is not. */
+    val using get() = guests.count { it.ok && it.now }
+}
 
 /** How the app looks and answers a touch, as Settings → Look and feel has it. */
 data class Feel(

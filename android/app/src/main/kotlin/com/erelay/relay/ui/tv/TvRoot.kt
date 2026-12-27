@@ -94,8 +94,8 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val watch = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_START) core.meter(true)
-            if (e == Lifecycle.Event.ON_STOP) core.meter(false)
+            if (e == Lifecycle.Event.ON_START) { com.erelay.relay.ShareGuests.inFront = true; core.meter(true) }
+            if (e == Lifecycle.Event.ON_STOP) { com.erelay.relay.ShareGuests.inFront = false; core.meter(false) }
         }
         lifecycle.addObserver(watch)
         onDispose { lifecycle.removeObserver(watch); core.meter(false) }
@@ -165,6 +165,7 @@ fun TvRoot(core: RelayCore, homeAsks: Int = 0) {
                     onGo = { if (conn.mode == Mode.BUSY || conn.mode == Mode.ON) core.disconnect() else connector.connect(picked) },
                     onPick = { at = At.PICKER }, onSettings = { at = At.SETTINGS }, onUpdate = { core.installUpdate() })
             }
+            TvGuest(core)
         }
     }
 }
