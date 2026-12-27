@@ -432,20 +432,12 @@ VIRTUAL_ADAPTERS = re.compile(
     r'npcap|openvpn|tunnel|vpn|isatap|teredo', re.I)
 
 
-# And a password, which the firewall cannot give. "From the local subnet"
-# is everyone on a cafe's Wi-Fi, so sharing cannot be turned on without one:
-# devices give it as the proxy password (HTTP) or the SOCKS5 password, and
-# the worker refuses anything else (core/ovpn-proxy.py, "who may use it") -
-# it will not even start listening beyond the loopback without one.
-LAN_PASSWORD_MIN = 8
-LAN_PASSWORD_MAX = 128
-
-
-def lan_password_ok(text):
-    """8 to 128 characters of printable ASCII (0x20-0x7E), so a password
-    set here can be typed into any phone's proxy screen. The worker's own
-    rule, so the two cannot disagree about a password."""
-    return px.lan_password_valid(text)
+# And somebody saying yes, which the firewall cannot do. "From the local
+# subnet" is everyone on a cafe's Wi-Fi, so each device waits until the
+# person at this PC has let it in (core/ovpn-proxy.py, "who may use it").
+# The answers are this file: the window writes it, the worker reads it.
+def guests_path():
+    return os.path.join(paths.STATE_DIR, 'guests.json')
 
 
 def firewall_rule_name(port):
@@ -819,8 +811,7 @@ class Engine:
 
     def __init__(self, sysproxy, folder=None, auth_file=None,
                  set_system_proxy=True, port=None, route_with='proxy',
-                 split_settings=None, lan_share=False, kill_switch=True,
-                 lan_password=None):
+                 split_settings=None, lan_share=False, kill_switch=True):
         self.sysproxy = sysproxy
         self.folder = folder or paths.servers_dir()
         # Every folder worth looking in, the primary one first. A list rather
@@ -865,10 +856,6 @@ class Engine:
         # set this machine as its HTTP proxy. Off, the port is reachable
         # from this machine alone, which is what it always was.
         self.lan_share = bool(lan_share)
-        # What devices on the Wi-Fi give as the proxy password. Handed to
-        # the worker in its environment, never on its command line, which
-        # `stop` prints and the process table lists.
-        self.lan_password = lan_password or None
         # A proxy of the person's own to reach the exits through, as
         # (host, port), or None to dial them straight. Set by the window from
         # the upstream-proxy settings; see the via property.
@@ -2575,22 +2562,11 @@ class Engine:
                                  auth_file or self.auth_file,
                                  listen=self.listen_host(), via=self.via,
                                  tunnel=tunnel, exit_at=exit_at)
-        env = dict(os.environ)
-        env.pop(px.LAN_PASSWORD_ENV, None)
-        if self.lan_share:
-            if not lan_password_ok(self.lan_password):
-                # The window never gets here - sharing cannot be turned on
-                # without a password - but the worker would refuse anyway,
-                # and this says why in words rather than in its log.
-                raise RuntimeError('Sharing needs a password of 8 or '
-                                   'more characters')
-            env[px.LAN_PASSWORD_ENV] = self.lan_password
         flags = 0x08 | 0x200 if os.name == 'nt' else 0   # DETACHED, NEW_GROUP
         with open(out_path, 'w', encoding='utf-8') as out:
             return subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=flags,
-                env=env), out_path
+                stderr=subprocess.STDOUT, creationflags=flags), out_path
 
     def _wait_listening(self, child, out_path, seconds=20):
         for _ in range(seconds * 4):
@@ -3025,7 +3001,7 @@ class Engine:
             self.expected_up = True
             return {'moved': True, 'busy': False, **self.status()}
 
-    def set_lan_share(self, on, force=False):
+    def set_lan_share(self, on):
         """Offer the connection to the other devices on the Wi-Fi, or stop.
 
         Applied now for the same reason set_port is: a switch that says
@@ -3039,9 +3015,6 @@ class Engine:
         Returns what the window needs: 'now' when a running worker was
         restarted, 'next' when there was nothing up and it will simply bind
         the new address when it starts.
-
-        `force` restarts a worker that is already sharing: it holds the old
-        password in its environment, so a new password needs a new worker.
         """
         on = bool(on)
         with self.lock:
@@ -3057,7 +3030,7 @@ class Engine:
             # under the old setting, and the two can disagree.
             wide = rec.get('host') not in (paths.LOOPBACK_HOST, 'localhost')
             self.lan_share = on
-            if wide == on and not force:
+            if wide == on:
                 return {'applied': 'now', 'moved': False}
 
             info = self.exit_info or {'ip': rec['ip'], 'host': rec['name']}
@@ -3086,6 +3059,15 @@ class Engine:
             return []
         try:
             return px.read_clients(self.port)
+        except Exception:
+            return []
+
+    def lan_asking(self):
+        """The devices waiting for somebody to let them in."""
+        if not self.lan_listening():
+            return []
+        try:
+            return px.read_asking(self.port)
         except Exception:
             return []
 

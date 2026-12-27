@@ -1489,8 +1489,8 @@
       </div>
       <p class="help" data-help-at="lanTitle">Another device on the same network
         points its proxy setting at this computer and leaves by the same exit.
-        Without the password a device is refused, so a stranger on the same
-        Wi-Fi cannot use your connection.</p>
+        Relay asks you about each new device, and until you allow it, it gets
+        nothing: a stranger on the same Wi-Fi cannot use your connection.</p>
       <p class="help" id="lanUac" data-help-at="lanTitle">Turning this on shows a
         Windows permission prompt, once, to open the firewall for it. Turning it
         off may ask again.</p>
@@ -1501,7 +1501,7 @@
       </div>
     </section>
 
-    <p class="setcap">ADDRESS, PORT AND PASSWORD</p>
+    <p class="setcap">ADDRESS AND PORT</p>
     <form class="pane scard" id="lanForm" autocomplete="off">
       <div class="srow">
         <span class="srow__copy"><b>Address</b><small id="lanOthers"></small></span>
@@ -1514,18 +1514,13 @@
                inputmode="numeric" maxlength="5" autocomplete="off" spellcheck="false"
                aria-label="The port other devices use">
       </label>
-      <div class="srow">
-        <label class="lanpwcap" for="lanPwIn">Password</label>
-        <input class="field__in mono lanpwin" id="lanPwIn" type="password" maxlength="128"
-               autocomplete="off" spellcheck="false" placeholder="8 characters or more">
-        <button class="mini" id="lanPwShow" type="button">Show</button>
-      </div>
-      <p class="note snote" id="lanPwRule"></p>
       <div class="sacts" id="lanActs">
         <button class="btn btn--quiet btn--auto btn--teal" id="lanSave" type="submit">Save</button>
-        <button class="btn btn--quiet btn--auto" id="lanPwMake" type="button">Suggest a password</button>
       </div>
     </form>
+
+    <p class="setcap">DEVICES</p>
+    <section class="pane scard" id="lanGuests" aria-live="polite"></section>
 
     <p class="setcap">WHAT TO ENTER ON THE OTHER DEVICE</p>
     <section class="pane scard" id="lanHow">
@@ -2358,6 +2353,19 @@
   <div class="ask__row">
     <button class="btn btn--quiet btn--auto" id="askQuit" type="button">Quit Relay</button>
     <button class="btn first__go btn--auto" id="askTray" type="button">Put in the tray</button>
+  </div>
+</dialog>
+
+<!-- A device on the Wi-Fi asks to use the shared connection. The name is what
+     the device says of itself, so the address is what stands out. -->
+<dialog class="ask" id="guestDlg" aria-labelledby="guestTitle" tabindex="-1">
+  <h2 class="ask__title" id="guestTitle">Let this device in?</h2>
+  <p class="ask__who"><b class="lanip" id="guestIp"></b><span id="guestKind"></span></p>
+  <p class="ask__say">It is on your network and wants to use this connection.
+    Allow it only if it is yours or you know whose it is.</p>
+  <div class="ask__row">
+    <button class="btn btn--quiet btn--auto" id="guestNo" type="button">Don't allow</button>
+    <button class="btn first__go btn--auto" id="guestYes" type="button">Allow</button>
   </div>
 </dialog>
 

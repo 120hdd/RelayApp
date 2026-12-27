@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Sharing the connection: what the switch, the port and the password do.
+"""Sharing the connection: what the switch, the port and the list of devices do.
 
 The real Api and Engine with the demo's worker, proxy setting and firewall in
 place of the real ones, so nothing is opened, moved or asked for.
 """
 
 import atexit
+import json
 import os
 import shutil
 import tempfile
@@ -38,7 +39,7 @@ real_spawn = engine.Engine._spawn
 
 
 def spawn(self, *a, **k):
-    SPAWNED.append((self.port, self.listen_host(), self.lan_password))
+    SPAWNED.append((self.port, self.listen_host()))
     return real_spawn(self, *a, **k)
 
 
@@ -75,73 +76,88 @@ def a_copy(up=True, rules=(), refuse=False, **settings):
     return api, have
 
 
-PW, NEW = 'first-password', 'another-password'
-KEPT = {'lanSharePassword': 'plain:' + PW, 'port': 8877}
+def written():
+    with open(engine.guests_path(), encoding='utf-8') as f:
+        return json.load(f)
 
-api, _ = a_copy(port=8877)
-r = api.setLanShare(True)
-check('no password: asked for, and nothing else happens',
-      r.get('needPassword') and not r['ok'] and not ASKED and not SPAWNED
-      and not api._engine.lan_share, r)
-r = api.setLanShare(True, 'short')
-check('...nor with one that is too short', r.get('needPassword') and not ASKED, r)
-r = api.setLanShare(True, PW, '8877')
-check('a password turns it on, listening on the network',
-      r['ok'] and r['lanShare'] and SPAWNED == [(8877, paths.LAN_HOST, PW)], (r, SPAWNED))
+
+api, _ = a_copy(port=8877, lanSharePassword='plain:old-password')
+check('the password of an older copy is forgotten', 'lanSharePassword' not in api._settings)
+check('...and nobody is in', written() == {'in': [], 'out': []}, written())
+r = api.setLanShare(True, '8877')
+check('turned on, listening on the network',
+      r['ok'] and r['lanShare'] and SPAWNED == [(8877, paths.LAN_HOST)], (r, SPAWNED))
 check('...with one rule', ASKED == [('add', 8877, None)], ASKED)
-check('...and is not kept in the clear', os.name != 'nt'
-      or PW not in str(api._settings), api._settings)
-
-r = api.saveLanShare(NEW, '9050')
-check('port and password together: one restart, on the new ones',
-      r['ok'] and r['port'] == 9050 and SPAWNED[1:] == [(9050, paths.LAN_HOST, NEW)],
-      (r, SPAWNED))
+r = api.saveLanShare('9050')
+check('another port: one restart, on the new one',
+      r['ok'] and r['port'] == 9050 and SPAWNED[1:] == [(9050, paths.LAN_HOST)], (r, SPAWNED))
 check('...one prompt, which also takes the old rule away',
       ASKED[1:] == [('add', 9050, 8877)], ASKED)
 check('...and still sharing', api._engine.lan_share and api._engine.lan_listening()
       and api._settings['port'] == 9050)
-r = api.saveLanShare(PW, '9050')
-check('the password alone: one restart and no prompt',
-      r['ok'] and SPAWNED[2:] == [(9050, paths.LAN_HOST, PW)] and len(ASKED) == 2,
-      (SPAWNED, ASKED))
+
+A = {'id': 'mac:aa|192.168.1.37', 'ip': '192.168.1.37', 'kind': 'Android', 'at': 1}
+B = {'id': 'ip:192.168.1.38', 'ip': '192.168.1.38', 'kind': '', 'at': 2}
+engine.Engine.lan_asking = lambda self: [A, B]
+engine.Engine.lan_clients = lambda self: ['192.168.1.37']
+restarts = len(SPAWNED)
+check('two at the door', api.lanShareState()['asking'] == [A, B], api.lanShareState())
+r = api.answerLanGuest(A['id'], True)
+check('one let in: the worker is told', r['ok'] and written() == {'in': [A['id']], 'out': []}, written())
+check('...it is on the list, using it, and no longer asked about',
+      r['guests'] == [{'id': A['id'], 'ip': A['ip'], 'kind': 'Android', 'ok': True, 'now': True}]
+      and api.lanShareState()['asking'] == [B], r)
+api.answerLanGuest(B['id'], False)
+check('the other turned away', written() == {'in': [A['id']], 'out': [B['id']]}, written())
+api.answerLanGuest(B['id'], True)
+check('...and let in after all', written() == {'in': [A['id'], B['id']], 'out': []}, written())
+r = api.answerLanGuest('mac:zz|192.168.1.99', True)
+check('one that never asked cannot be let in', not r['ok'] and len(written()['in']) == 2, r)
+api.forgetLanGuest(A['id'])
+check('removed: out, and asked about again', written()['in'] == [B['id']]
+      and api.lanShareState()['asking'] == [A], written())
+check('nothing was restarted for any of it', len(SPAWNED) == restarts)
+api.answerLanGuest(A['id'], True)
 r = api.setLanShare(False)
 check('off: back to this PC alone, and the rule for the port in use goes',
       r['ok'] and not api._engine.lan_listening() and ASKED[2:] == [('remove', 9050, None)],
       (r, ASKED))
+check('...one known by its address alone is forgotten, the other is not',
+      written() == {'in': [A['id']], 'out': []}, written())
+check('...and nobody is asked about while it is off', api.lanShareState()['asking'] == [])
 
-api, _ = a_copy(**KEPT)
-r = api.setLanShare(True, PW, 9050)
+api, _ = a_copy(port=8877)
+r = api.setLanShare(True, 9050)
 check('turned on with a new port: one restart', r['ok'] and r['port'] == 9050
-      and SPAWNED == [(9050, paths.LAN_HOST, PW)] and ASKED == [('add', 9050, None)],
+      and SPAWNED == [(9050, paths.LAN_HOST)] and ASKED == [('add', 9050, None)],
       (r, SPAWNED, ASKED))
 
-api, have = a_copy(refuse=True, lanShare=True, rules={8877}, **KEPT)
-r = api.saveLanShare(NEW, 9050)
+api, have = a_copy(refuse=True, lanShare=True, rules={8877}, port=8877)
+r = api.saveLanShare(9050)
 check('the prompt refused: nothing changed', not r['ok'] and r['lanShare'] and not SPAWNED
-      and api._engine.port == 8877 and api._engine.lan_password == PW and have == {8877},
-      (r, SPAWNED, have))
+      and api._engine.port == 8877 and have == {8877}, (r, SPAWNED, have))
 
-api, _ = a_copy(lanShare=True, rules={8877}, **KEPT)
+api, _ = a_copy(lanShare=True, rules={8877}, port=8877)
 engine.port_holder = lambda port, host='127.0.0.1': {'pid': 1}
-r = api.saveLanShare(PW, 9050)
+r = api.saveLanShare(9050)
 check('a port in use: said before anybody is asked', r.get('badPort') and not ASKED
       and not SPAWNED and api._engine.lan_share, r)
 api._multi.slots = lambda: [{'port': 9100}]
-r = api.setLanShare(True, PW, 9100)
+r = api.setLanShare(True, 9100)
 check('...and so is one of Multi connection\'s', r.get('badPort') and not ASKED, r)
-r = api.setLanShare(True, PW, 'abc')
+r = api.setLanShare(True, 'abc')
 check('...and one that is no port', r.get('badPort') and not ASKED, r)
 
-api, _ = a_copy(up=False, **KEPT)
-r = api.saveLanShare(NEW, '9050')
+api, _ = a_copy(up=False, port=8877)
+r = api.saveLanShare('9050')
 check('off: kept for later, and nothing is opened', r['ok'] and not r['lanShare']
-      and api._engine.port == 9050 and api._engine.lan_password == NEW
-      and not ASKED and not SPAWNED, (r, ASKED))
-check('...the password can be read back', api.lanSharePassword() == {'ok': True, 'password': NEW})
+      and api._engine.port == 9050 and not ASKED and not SPAWNED, (r, ASKED))
 check('...and the address is there before it is on',
       api.lanShareState()['addrs'] == ['192.168.1.23'] and not api.lanShareState()['on'])
-r = api.saveLanShare('nope', 9050)
-check('...but not a password no phone would take', r.get('needPassword') and not r['ok'], r)
+
+wide = paths.worker_argv('1.2.3.4', 'x', 8877, 'a', listen=paths.LAN_HOST)
+check('the worker is told where the answers are', wide[wide.index('--guests') + 1] == engine.guests_path())
+check('...only when it is shared', '--guests' not in paths.worker_argv('1.2.3.4', 'x', 8877, 'a'))
 
 # Both systems' firewall take the port that is being left.
 if os.name == 'nt':

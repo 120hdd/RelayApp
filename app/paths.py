@@ -440,6 +440,9 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
     # reads again on its own - see app/split.py.
     rules = ['--split', os.path.join(STATE_DIR, 'split.json'),
              '--listen', listen or LOOPBACK_HOST]
+    if (listen or LOOPBACK_HOST) != LOOPBACK_HOST:
+        # Which devices the person has let in, asked again at every change.
+        rules += ['--guests', os.path.join(STATE_DIR, 'guests.json')]
     if tunnel:
         return head + ['--tunnel', tunnel, '--port', str(port), '--quiet'] + rules
     if via:

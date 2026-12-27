@@ -11,8 +11,8 @@ one is running is never stored - it is read off the record every worker
 writes for itself (see read_states in core/ovpn-proxy.py), so a worker
 that was killed outside the app reads as stopped rather than as running.
 
-Loopback only. Share on Wi-Fi is about the main connection and comes with
-its own password; these ports are for programs on this PC.
+Loopback only. Share on Wi-Fi is about the main connection and asks
+about each device; these ports are for programs on this PC.
 """
 import os
 import socket
@@ -219,14 +219,11 @@ class Multi:
                                  listen=paths.LOOPBACK_HOST,
                                  via=via or getattr(self.engine, 'via', None),
                                  exit_at=exit_at)
-        env = dict(os.environ)
-        # Never shared, so never handed the Wi-Fi password either.
-        env.pop(self.px.LAN_PASSWORD_ENV, None)
         flags = 0x08 | 0x200 if os.name == 'nt' else 0   # DETACHED, NEW_GROUP
         with open(out_path, 'w', encoding='utf-8') as out:
             child = subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, creationflags=flags, env=env)
+                stderr=subprocess.STDOUT, creationflags=flags)
         return child, out_path
 
     def _wait(self, child, out_path, port):

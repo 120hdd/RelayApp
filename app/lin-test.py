@@ -496,9 +496,11 @@ class Wording(unittest.TestCase):
         js = re.sub(r'/\*.*?\*/', '', js, flags=re.S)
         left = [line for line in js.splitlines()
                 if 'Windows' in re.sub(r'(^|\s)//.*', '', line)]
-        # The lock's and the timed sweep's, which linux.css hides.
+        # The lock's and the timed sweep's, which linux.css hides, and the kind
+        # of a device let in to share, which may well be a Windows PC.
         self.assertTrue(all('Asking Windows for approval' in line
                             or 'Waiting for Windows to allow' in line
+                            or "'Windows PC'" in line or 'g.kind' in line
                             for line in left), left)
 
 

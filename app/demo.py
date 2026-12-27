@@ -25,6 +25,7 @@ the pages.
 """
 
 import hashlib
+import json
 import math
 import os
 import random
@@ -255,6 +256,10 @@ def _install_engine(engine, px):
     E.lan_clients = lan_clients
 
 
+DEMO_GUESTS = [{'id': 'mac:02:00:00:00:00:37|192.168.1.37', 'ip': '192.168.1.37',
+                'kind': 'Android', 'at': 0}]
+
+
 def _install_sharing(engine):
     """A Wi-Fi of its own and a firewall that says yes: a demo that asked for
     administrator rights would not be one."""
@@ -272,6 +277,24 @@ def _install_sharing(engine):
                     {'ip': '192.168.1.23', 'alias': 'Wi-Fi', 'category': 'Private'},
                     {'ip': '192.168.1.40', 'alias': 'Ethernet', 'category': 'Private'}]}
 
+    def lan_asking(self):
+        # A phone turns up a few seconds after sharing is on.
+        rec = self.running()
+        if not self.lan_listening():
+            self._demo_shared = None
+            return []
+        self._demo_shared = getattr(self, '_demo_shared', None) or time.time()
+        if time.time() - max(self._demo_shared, rec['since']) < 4:
+            return []
+        try:
+            with open(engine.guests_path(), encoding='utf-8') as f:
+                said = json.load(f)
+        except (OSError, ValueError):
+            said = {}
+        return [a for a in DEMO_GUESTS if a['id'] not in
+                (said.get('in') or []) + (said.get('out') or [])]
+
+    engine.Engine.lan_asking = lan_asking
     engine.change_firewall = change_firewall
     engine.probe_network = probe_network
 

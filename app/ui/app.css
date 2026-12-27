@@ -8497,9 +8497,6 @@ canvas.blob__body {
 #prefs .lanip[data-none='1'] { font-size: 12px; font-weight: 500; color: var(--text-off); }
 #prefs #lanForm .srow { min-height: 56px; }
 #prefs #lanForm .srow__copy small:empty { display: none; }
-#prefs .lanpwcap { flex: none; font-size: 13.5px; line-height: 18px; font-weight: 600; color: var(--text); }
-#prefs .lanpwin { flex: 1; min-width: 0; width: auto; height: 32px; padding: 0 10px; font-size: 13px; }
-#prefs #lanForm .mini { min-width: 48px; }
 #prefs #lanActs[hidden], #prefs #prefLan .sacts:not(:has(button:not([hidden]))) { display: none; }
 #prefs #lanActs { justify-content: flex-end; flex-direction: row-reverse; justify-content: flex-start; }
 
@@ -8518,7 +8515,24 @@ canvas.blob__body {
   flex: 1; min-width: 0; margin: 0; text-align: right; font-size: 13px; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text;
 }
-#prefs .lanrows .lanrows__ask { min-height: 30px; padding-top: 6px; font-size: 11px; color: var(--text-off); }
+#prefs #lanActs:not(:has(button:not([hidden]))) { display: none; }
+/* Who is in, who was turned away, and who is waiting at the door. */
+#prefs .guest { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 12px; }
+#prefs .guest + .guest { border-top: 1px solid var(--set-line); }
+#prefs .guest__ico { flex: none; width: 18px; height: 18px; color: var(--text-off); }
+#prefs .guest[data-ok='1'] .guest__ico { color: var(--set-teal); }
+#prefs .guest__copy { flex: 1; min-width: 0; }
+#prefs .guest__copy b { display: block; font-size: 13.5px; line-height: 18px; font-weight: 600; }
+#prefs .guest__copy small { display: block; font-size: 11px; line-height: 15px; color: var(--text-off); }
+#prefs .guest .mini { flex: none; }
+#prefs .guest[data-asking='1'] .guest__copy small { color: var(--text); }
+#prefs #lanGuests:empty::before {
+  content: 'None yet. The first time a device connects, Relay asks you about it.';
+  display: block; padding: 12px; font-size: 12px; line-height: 17px; color: var(--text-off);
+}
+.ask__who { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; color: var(--text-muted); font-size: 13px; }
+.ask__who .lanip { font-family: 'IBM Plex Mono Relay', 'Cascadia Mono', Consolas, monospace; font-size: 20px; line-height: 26px; font-weight: 600; color: var(--text); }
+#guestDlg:focus { outline: none; }
 #prefs .lanrows + .snote { padding-top: 10px; border-top: 1px solid var(--set-line); }
 
 /* ==== The orb, smaller, with the network around it ====

@@ -31,7 +31,6 @@ class Server:
 
 
 class Px:
-    LAN_PASSWORD_ENV = 'X'
 
     def __init__(self):
         self.live = {}

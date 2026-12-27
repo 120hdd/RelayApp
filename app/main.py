@@ -350,44 +350,6 @@ def load_settings():
         return {}
 
 
-# The Share on Wi-Fi password, sealed with DPAPI (windscribe._dpapi) so the
-# settings file does not hold it in the clear: only this Windows user on this
-# machine can open it. Where there is no DPAPI (a test run off Windows) it is
-# kept as typed, marked so it is never mistaken for a sealed one.
-SEALED = 'sealed:'
-
-
-def seal_secret(text):
-    sealed = windscribe._dpapi(text.encode('utf-8'))
-    if sealed is None:
-        return 'plain:' + text
-    return SEALED + base64.b64encode(sealed).decode('ascii')
-
-
-def open_secret(stored):
-    if not isinstance(stored, str) or not stored:
-        return None
-    if stored.startswith('plain:'):
-        return stored[len('plain:'):]
-    if not stored.startswith(SEALED):
-        return stored          # from before it was sealed
-    try:
-        opened = windscribe._dpapi(base64.b64decode(stored[len(SEALED):]),
-                                   unprotect=True)
-    except (ValueError, OSError):
-        return None
-    return opened.decode('utf-8', 'replace') if opened else None
-
-
-def share_password(settings):
-    """The share password the settings keep, or None when there is none or
-    it does not meet the rule - a password no phone would accept is not one
-    to share with."""
-    import engine          # --selftest asks before the module-level import
-    pw = open_secret(settings.get('lanSharePassword'))
-    return pw if engine.lan_password_ok(pw) else None
-
-
 def save_settings(data):
     try:
         os.makedirs(paths.STATE_DIR, exist_ok=True)
@@ -470,8 +432,7 @@ def run_selftest():
                           set_system_proxy=saved.get('systemProxy', True),
                           route_with=saved.get('routeWith', 'proxy'),
                           split_settings=saved.get('split'),
-                          lan_share=bool(saved.get('lanShare')),
-                          lan_password=share_password(saved))
+                          lan_share=bool(saved.get('lanShare')))
         # Set up the way the window sets it up, or this reports a different
         # app from the one that is running: it would read one folder and no
         # provider filter, and answer "533 servers" for a copy that is
@@ -683,12 +644,6 @@ import proton                                                # noqa: E402
 import protonwindow                                          # noqa: E402
 from engine import Engine                                    # noqa: E402
 
-SHARE_PASSWORD_RULE = (
-    f'Choose a password of {engine.LAN_PASSWORD_MIN} to {engine.LAN_PASSWORD_MAX} '
-    'characters - English letters, digits, spaces and punctuation. Devices '
-    'give it to use this PC as their proxy.')
-
-
 # Why the proxy the exits are reached through cannot be used, by
 # pin.proxy_answer's word for it.
 UPSTREAM_SAYS = {
@@ -767,19 +722,9 @@ class Api:
         # the whole bridge and leaves a page that loads and can call nothing.
         self._sysproxy = winproxy.SystemProxy(paths.SAVED_PROXY)
         self._settings_early = load_settings()
-        # Sharing needs a password now. A copy that had it switched on from
-        # before there was one comes up with it off, and says so in the
-        # sharing panel until a password is chosen: a switch that is
-        # off for a reason nobody saw reads as the app forgetting.
-        share_pw = share_password(self._settings_early)
-        self._share_notice = ''
-        if self._settings_early.get('lanShare') and not share_pw:
-            self._settings_early['lanShare'] = False
+        # Sharing used to go by a password; now each device is let in by hand.
+        if self._settings_early.pop('lanSharePassword', None) is not None:
             save_settings(self._settings_early)
-            self._share_notice = (
-                'Sharing was turned off: it now needs a password, so '
-                'that only devices you give it to can use this connection. '
-                'Turn it on to choose one.')
         self._engine = Engine(
             self._sysproxy,
             folder=self._settings_early.get('folder') or None,
@@ -788,7 +733,6 @@ class Api:
             route_with=self._settings_early.get('routeWith', 'proxy'),
             split_settings=split.clean(self._settings_early.get('split'))[0],
             lan_share=bool(self._settings_early.get('lanShare')),
-            lan_password=share_pw,
             kill_switch=self._settings_early.get('killSwitch', True))
         self._engine.webrtc_guard = guard_wanted(self._settings_early)
         # Geo spoofing follows the connection on a thread of its own: every
@@ -830,6 +774,11 @@ class Api:
         self._exit_wait = 0.0
         self._switch_note = None
         self._settings = self._settings_early
+        self._guest_lock = threading.Lock()
+        try:
+            self._forget_guests()
+        except OSError:
+            pass                     # then nobody is in, which is the safe one
         # With nothing chosen, Germany. "auto" (whichever answers first) is no
         # longer offered in the list, so a copy still set to it moves to the
         # default rather than keeping a choice it cannot show. "file" alone is
@@ -1099,10 +1048,7 @@ class Api:
                 # Share on Wi-Fi: whether other devices on the network may
                 # use this proxy. Details are lanShareState().
                 'lanShare': self._engine.lan_share,
-                # Never the password itself: that is lanSharePassword(),
-                # asked for only when someone presses Show or Copy.
-                'lanSharePasswordSet': bool(self._engine.lan_password),
-                'lanShareNotice': self._share_notice,
+                'lanAsking': self._lan_asking(),
                 # Whether there is an adapter to offer at all, and whether
                 # bringing it up will put a UAC prompt in front of somebody.
                 'tunReady': tun.available(),
@@ -2025,7 +1971,7 @@ class Api:
             self._emit('Connected', self._engine.status())
         return {'ok': True, **result}
 
-    # -- Share on Wi-Fi ------------------------------------------------------
+    # -- sharing with other devices ------------------------------------------
 
     def _lan_rule_for(self, port, drop=None):
         """Make sure the firewall lets the local subnet reach `port`, and no
@@ -2056,38 +2002,126 @@ class Api:
                     f'Something else is already on port {port}. Pick another.')
         return port
 
-    def _keep_share_password(self, pw):
-        self._engine.lan_password = pw
-        self._settings['lanSharePassword'] = seal_secret(pw)
-        self._share_notice = ''
+    # Which devices were let in and which were turned away, kept in the
+    # settings and written out for the worker: {id: {ip, kind, ok, at}}. The
+    # id is the worker's (device_id in core/ovpn-proxy.py). One that starts
+    # with "ip:" had no hardware address to go with it, so it is not kept
+    # past this sharing: tomorrow that address may be somebody else's.
+    GUESTS_KEPT = 64
+
+    def _guests(self):
+        kept = self._settings.get('lanGuests')
+        return {i: g for i, g in kept.items() if isinstance(g, dict)} \
+            if isinstance(kept, dict) else {}
+
+    def _keep_guests(self, guests):
+        if len(guests) > self.GUESTS_KEPT:
+            newest = sorted(guests, key=lambda i: guests[i].get('at') or 0)
+            guests = {i: guests[i] for i in newest[-self.GUESTS_KEPT:]}
+        self._settings['lanGuests'] = guests
+        path = engine.guests_path()
+        tmp = f'{path}.{os.getpid()}'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'in': [i for i, g in guests.items() if g.get('ok')],
+                       'out': [i for i, g in guests.items() if not g.get('ok')]}, f)
+        for again in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:       # the worker is reading it
+                if again == 19:
+                    raise
+                time.sleep(0.02)
         save_settings(self._settings)
 
-    def saveLanShare(self, password, port):
-        """The port and the password from the sharing screen, kept. While
-        sharing is on they apply now, which is setLanShare's work; while it
-        is off nothing is opened to anyone."""
+    def _forget_guests(self):
+        """Sharing ended, or this is a new start: a no is not for ever, and
+        an address alone is nobody in particular."""
+        self._keep_guests({i: g for i, g in self._guests().items()
+                           if g.get('ok') and i.startswith('mac:')})
+
+    def _lan_asking(self):
+        """Who is waiting, without those answered a moment ago."""
+        guests = self._guests()
+        return [a for a in self._engine.lan_asking() if a['id'] not in guests] \
+            if self._engine.lan_share else []
+
+    def _guest_rows(self):
+        now = set(self._engine.lan_clients())
+        return sorted(({'id': i, 'ip': g.get('ip', ''), 'kind': g.get('kind', ''),
+                        'ok': bool(g.get('ok')), 'now': g.get('ip') in now}
+                       for i, g in self._guests().items()),
+                      key=lambda r: (not r['ok'], r['ip']))
+
+    def answerLanGuest(self, dev, ok):
+        """Let a device in, or turn it away. It counts at once: a page that
+        was waiting opens, a connection taken back is cut."""
+        dev = str(dev or '')
+        with self._guest_lock:
+            guests = self._guests()
+            who = next((a for a in self._engine.lan_asking() if a['id'] == dev),
+                       guests.get(dev))
+            if not who:
+                return {'ok': False, 'error': 'That device is no longer asking.',
+                        'guests': self._guest_rows()}
+            guests[dev] = {'ip': str(who.get('ip', '')), 'kind': str(who.get('kind', '')),
+                           'ok': bool(ok), 'at': int(time.time())}
+            try:
+                self._keep_guests(guests)
+            except OSError as e:
+                return {'ok': False, 'error': f'Could not keep the answer: {e}',
+                        'guests': self._guest_rows()}
+            return {'ok': True, 'guests': self._guest_rows()}
+
+    def forgetLanGuest(self, dev):
+        """Off the list: cut now, and asked about again if it comes back."""
+        with self._guest_lock:
+            guests = self._guests()
+            guests.pop(str(dev or ''), None)
+            try:
+                self._keep_guests(guests)
+            except OSError as e:
+                return {'ok': False, 'error': str(e), 'guests': self._guest_rows()}
+            return {'ok': True, 'guests': self._guest_rows()}
+
+    def _watch_guests(self):
+        """Tell the page as soon as a device asks to be let in, and when it
+        no longer does."""
+        told = []
+        said = False
+        while not self._stop.wait(0.7):
+            try:
+                asking = self._lan_asking()
+            except Exception:
+                # Once: a device nobody is asked about never gets in, and
+                # this is the only place that would say why.
+                if not said:
+                    said = True
+                    traceback.print_exc()
+                continue
+            if asking != told:
+                told = asking
+                self._emit('ShareAsk', {'asking': asking})
+
+    def saveLanShare(self, port):
+        """The port from the sharing screen. While sharing is on it applies
+        now, which is setLanShare's work; while it is off nothing is opened
+        to anyone."""
         if self._engine.lan_share:
-            return self.setLanShare(True, password, port)
-        if self._busy:
-            return {'ok': False, 'lanShare': False,
-                    'error': 'Not while it is connecting. Try once it settles.'}
-        if not engine.lan_password_ok(password):
-            return {'ok': False, 'lanShare': False, 'needPassword': True,
-                    'error': SHARE_PASSWORD_RULE}
+            return self.setLanShare(True, port)
         try:
             port = self._share_port(port)
         except RuntimeError as e:
             return {'ok': False, 'lanShare': False, 'badPort': True,
                     'error': str(e)}
-        self._keep_share_password(password)
-        if port != self._engine.port:
-            moved = self.setPort(port)
-            if not moved['ok']:
-                return {'ok': False, 'lanShare': False, 'badPort': True,
-                        'port': self._engine.port, 'error': moved['error']}
+        moved = self.setPort(port)
+        if not moved['ok']:
+            return {'ok': False, 'lanShare': False, 'badPort': True,
+                    'port': self._engine.port, 'error': moved['error']}
         return {'ok': True, 'lanShare': False, 'port': self._engine.port}
 
-    def setLanShare(self, on, password=None, port=None):
+    def setLanShare(self, on, port=None):
         """Offer the connection to other devices on the same Wi-Fi.
 
         A phone sets its Wi-Fi HTTP proxy to this PC's address and this
@@ -2108,12 +2142,9 @@ class Api:
         new setting and 'next' when nothing was up and the next connect will
         listen the way it was asked.
 
-        Sharing needs a password: with none kept and none given, nothing
-        changes and the answer has `needPassword`, which is the page's cue
-        to ask for one. A password sent with the switch replaces the kept
-        one, and a worker already sharing is restarted to take it. A port
-        sent with it is where the whole proxy moves, for this PC as well:
-        there is one listener, not one for each side.
+        On is not open: each device waits until answerLanGuest() lets it in.
+        A port sent with the switch is where the whole proxy moves, for this
+        PC as well: there is one listener, not one for each side.
         """
         on = bool(on)
         was = self._engine.lan_share
@@ -2127,14 +2158,6 @@ class Api:
             return {'ok': False, 'lanShare': was, 'badPort': True,
                     'error': str(e)}
         out = {}
-        changed = False
-        if on:
-            given = password if isinstance(password, str) else None
-            pw = given if given is not None else self._engine.lan_password
-            if not engine.lan_password_ok(pw):
-                return {'ok': False, 'lanShare': was, 'needPassword': True,
-                        'error': SHARE_PASSWORD_RULE}
-            changed = pw != self._engine.lan_password
         if on:
             ok, state, why = self._lan_rule_for(
                 port, drop=old if was and port != old else None)
@@ -2148,24 +2171,17 @@ class Api:
                                   'this PC. Set the Wi-Fi to Private in '
                                   'Windows settings, then try the phone '
                                   'again.')
-        if on and changed:
-            # Kept before the move, so a move that fails still leaves the
-            # password chosen rather than asking for it again.
-            self._keep_share_password(pw)
         if port != old:
             # One restart, not two: the worker this move starts already
-            # listens the way that was asked, with the password just kept.
+            # listens the way that was asked.
             self._engine.lan_share = on
             moved = self.setPort(port)
             if not moved['ok']:
                 self._engine.lan_share = was
                 return {'ok': False, 'lanShare': was, 'badPort': True,
                         'port': self._engine.port, 'error': moved['error']}
-            changed = False
         try:
-            # A new password for a worker already sharing means a new
-            # worker: the old one holds the old password in its environment.
-            result = self._engine.set_lan_share(on, force=on and changed)
+            result = self._engine.set_lan_share(on)
         except Exception as e:
             # A move that fell over mid-flight leaves nothing running, and
             # the page has to hear that rather than a switch that "worked".
@@ -2174,6 +2190,12 @@ class Api:
             return {'ok': False, 'lanShare': self._engine.lan_share,
                     'error': f'The connection did not come back up: {e}'}
         self._settings['lanShare'] = on
+        if not on:
+            with self._guest_lock:
+                try:
+                    self._forget_guests()
+                except OSError:
+                    pass
         save_settings(self._settings)
         if result.get('moved'):
             self._emit('Connected', self._engine.status())
@@ -2188,14 +2210,6 @@ class Api:
                                       f'could not be removed: {why}')
         return {'ok': True, 'lanShare': on, 'applied': result['applied'],
                 'port': self._engine.port, **out}
-
-    def lanSharePassword(self):
-        """The share password, for the moment someone asks to see it - to
-        type it into a phone. Never part of info() or lanShareState(), which
-        are painted on every visit to the screen."""
-        pw = self._engine.lan_password
-        ok = engine.lan_password_ok(pw)
-        return {'ok': ok, 'password': pw if ok else ''}
 
     def fixLanShareFirewall(self):
         """Add the firewall rule again while sharing is on - after a port
@@ -2244,6 +2258,8 @@ class Api:
                              for a, n, c in lan],
                 'firewall': engine.firewall_verdict(info),
                 'listening': self._engine.lan_listening(),
+                'asking': self._lan_asking(),
+                'guests': self._guest_rows(),
                 'clients': len(self._engine.lan_clients())}
 
     def setSplit(self, payload):
@@ -7863,6 +7879,8 @@ def main():
                      lambda: threading.Thread(target=api._watch_drop,
                                               daemon=True).start(),
                      lambda: threading.Thread(target=api._watch_exit,
+                                              daemon=True).start(),
+                     lambda: threading.Thread(target=api._watch_guests,
                                               daemon=True).start(),
                      # Not over a check's shoulder: it is a window more.
                      lambda: CHECKING or threading.Thread(
