@@ -467,8 +467,8 @@ fun ShareScreen(core: RelayCore) {
     val conn by core.conn.collectAsStateWithLifecycle()
     val on by core.lanShare.collectAsStateWithLifecycle()
     val port by core.lanSharePort.collectAsStateWithLifecycle()
-    val saved by core.lanSharePassword.collectAsStateWithLifecycle()
     val lan by core.lanState.collectAsStateWithLifecycle()
+    val asking by com.erelay.relay.ShareGuests.asking.collectAsStateWithLifecycle()
     val up = conn.mode == Mode.ON
     var said by remember { mutableStateOf<Said?>(null) }
 
@@ -480,16 +480,8 @@ fun ShareScreen(core: RelayCore) {
     }
 
     var portText by remember(port) { mutableStateOf(port.toString()) }
-    // With none kept there is one ready in the field, so that turning the
-    // switch is all there is to do. It is kept when the switch or Save is.
-    var made by remember(saved) { mutableStateOf(saved.isEmpty()) }
-    var pass by remember(saved) { mutableStateOf(saved.ifEmpty { suggestSharePassword() }) }
-    val passProblem = sharePasswordProblem(pass.trim())
-    val changed = portText != port.toString() || pass.trim() != saved
-    suspend fun keep(): Said {
-        val a = if (portText != port.toString()) core.setLanSharePort(portText.toIntOrNull() ?: 0) else Said.OK
-        return if (!a.ok || pass.trim() == saved) a else core.setLanSharePassword(pass)
-    }
+    suspend fun keep(): Said =
+        if (portText != port.toString()) core.setLanSharePort(portText.toIntOrNull() ?: 0) else Said.OK
 
     Pane(icon = Glyph.wifi, title = "Wi-Fi and hotspot",
         pill = when {
@@ -499,17 +491,13 @@ fun ShareScreen(core: RelayCore) {
             else -> "starting"
         }, pillGood = on && lan.on,
         help = "Phones and laptops on the same Wi-Fi, or on this phone's hotspot, use Relay's " +
-            "connection through this phone - a proxy, with a password. Only devices on the " +
-            "same network can reach it, and only while Relay is connected.") {
+            "connection through this phone. Relay asks you about each new device, and until " +
+            "you allow it, it gets nothing.") {
         ToggleRow("Let other devices use it", null, on) { v ->
             said = null
-            if (v && passProblem != null) {
-                said = Said(false, "Set a password first: without one, anyone on the same Wi-Fi could use your connection.")
-            } else {
-                scope.launch {
-                    val kept = if (v) keep() else Said.OK
-                    said = (if (kept.ok) core.setLanShare(v) else kept).takeIf { !it.ok }
-                }
+            scope.launch {
+                val kept = if (v) keep() else Said.OK
+                said = (if (kept.ok) core.setLanShare(v) else kept).takeIf { !it.ok }
             }
         }
         said?.let { SaidLine(it.text, bad = !it.ok) }
@@ -518,13 +506,13 @@ fun ShareScreen(core: RelayCore) {
                 !up -> "Other devices get through once Relay is connected."
                 lan.clients == 1 -> "1 device is using it."
                 lan.clients > 1 -> "${lan.clients} devices are using it."
-                else -> "Ready. No other device is using it yet."
+                else -> "Ready. Set up the other device as shown below."
             }, style = Type.small, modifier = Modifier.padding(top = 8.dp))
         }
     }
 
     val address = lan.addrs.firstOrNull().orEmpty()
-    Pane(icon = Glyph.key, title = "Address, port and password") {
+    Pane(icon = Glyph.key, title = "Address and port") {
         Text("ADDRESS", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp))
         if (address.isEmpty()) {
             Text("No Wi-Fi or hotspot address. Join a Wi-Fi network, or turn on the hotspot.",
@@ -541,19 +529,31 @@ fun ShareScreen(core: RelayCore) {
         Text("PORT", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
         Field(portText, { portText = it.filter(Char::isDigit).take(5); said = null }, "8877",
             mono = true, keyboard = KeyboardType.Number)
-        Text("PASSWORD", style = Type.eyebrow,
-            modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
-        Field(pass, { pass = it; made = false; said = null }, "6 characters or more", secret = !made, mono = true)
-        if (made) {
-            Text("Relay made this one up. Keep it or type your own.", style = Type.small,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-        }
-        if (pass.isNotEmpty() && passProblem != null) SaidLine(passProblem, bad = true)
-        ButtonRow {
+        if (portText != port.toString()) ButtonRow {
             Btn("Save", {
                 scope.launch { said = keep().let { if (it.ok) Said(true, "Saved.") else it } }
-            }, strong = true, enabled = changed && passProblem == null)
-            Btn("Suggest a password", { pass = suggestSharePassword(); made = true; said = null })
+            }, strong = true)
+        }
+    }
+
+    Pane(icon = Glyph.phone, title = "Devices") {
+        if (asking.isEmpty() && lan.guests.isEmpty()) {
+            Text("None yet. The first time a device connects, Relay asks you about it.", style = Type.small)
+        }
+        // Waiting first, then who is in, then who was turned away.
+        for ((i, g) in asking.withIndex()) {
+            if (i > 0) Divider()
+            GuestLine(g, "wants in") {
+                Btn("Don't allow", { core.answerGuest(g.id, false) })
+                Btn("Allow", { core.answerGuest(g.id, true) }, strong = true)
+            }
+        }
+        for ((i, g) in lan.guests.withIndex()) {
+            if (i > 0 || asking.isNotEmpty()) Divider()
+            GuestLine(g, if (!g.ok) "turned away" else if (g.now) "using it" else "allowed") {
+                if (g.ok) Btn("Remove", { core.forgetGuest(g.id) })
+                else Btn("Allow", { core.answerGuest(g.id, true) })
+            }
         }
     }
 
@@ -575,21 +575,16 @@ fun ShareScreen(core: RelayCore) {
             val value = when (row.holds) {
                 ShareRow.Holds.ADDRESS -> address
                 ShareRow.Holds.PORT -> portText
-                ShareRow.Holds.USER -> SHARE_USER
-                ShareRow.Holds.PASSWORD -> pass.trim()
-                ShareRow.Holds.ON -> "On"
-                ShareRow.Holds.ASK -> ""
+                ShareRow.Holds.SAID -> row.text
             }
-            if (row.holds == ShareRow.Holds.ASK) {
-                Text(row.label, style = Type.small, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
-            } else if (row.holds == ShareRow.Holds.ON) {
+            if (row.holds == ShareRow.Holds.SAID) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.label, style = Type.small.copy(fontSize = 13.sp), modifier = Modifier.weight(1f))
                     Text(value, style = Type.strong.copy(fontSize = 13.sp))
                 }
             } else {
                 CopyLine(value.ifEmpty { "—" }, label = row.label) {
-                    if (value.isNotEmpty()) core.copy(value, sensitive = row.holds == ShareRow.Holds.PASSWORD)
+                    if (value.isNotEmpty()) core.copy(value)
                 }
             }
         }
@@ -597,6 +592,46 @@ fun ShareScreen(core: RelayCore) {
         Text(how.then, style = Type.small, modifier = Modifier.padding(top = 10.dp))
         Text("On this phone's hotspot the address changes when the hotspot is turned off and on again.",
             style = Type.small, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/** One device: what it says it is, its address, and what can be done about it. */
+@Composable
+private fun GuestLine(g: com.erelay.relay.ShareGuest, how: String, buttons: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(g.called, style = Type.strong.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${g.ip} · $how", style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        buttons()
+    }
+}
+
+/**
+ * A device wants in, asked wherever the app happens to be. The kind is what
+ * the device says of itself, so the address is what stands out.
+ */
+@Composable
+fun GuestDialog(core: RelayCore) {
+    val asking by com.erelay.relay.ShareGuests.asking.collectAsStateWithLifecycle()
+    // Put away, not answered: it stays on the sharing screen.
+    var later by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(asking) { later = later intersect asking.map { it.id }.toSet() }
+    val g = asking.firstOrNull { it.id !in later } ?: return
+    val shape = RoundedCornerShape(18.dp)
+    androidx.compose.ui.window.Dialog(onDismissRequest = { later = later + g.id }) {
+        Column(Modifier.fillMaxWidth().clip(shape).background(Tone.bg).border(1.dp, Tone.border, shape).padding(20.dp)) {
+            Text("Let this device in?", style = Type.strong.copy(fontSize = 17.sp))
+            Text(g.ip, style = Type.mono.copy(fontSize = 24.sp, color = Tone.text), modifier = Modifier.padding(top = 12.dp))
+            if (g.kind.isNotEmpty()) Text(g.called, style = Type.small, modifier = Modifier.padding(top = 2.dp))
+            Text("It is on your network and wants to use this connection. Allow it only if it is yours or you " +
+                "know whose it is.", style = Type.small, modifier = Modifier.padding(top = 12.dp, bottom = 16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                Btn("Don't allow", { core.answerGuest(g.id, false) })
+                Btn("Allow", { core.answerGuest(g.id, true) }, strong = true)
+            }
+        }
     }
 }
 

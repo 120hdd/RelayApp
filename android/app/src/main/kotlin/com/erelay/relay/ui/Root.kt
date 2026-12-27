@@ -105,8 +105,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     DisposableEffect(lifecycle) {
         val watch = LifecycleEventObserver { _, e ->
             when (e) {
-                Lifecycle.Event.ON_START -> { foreground = true; core.meter(true) }
-                Lifecycle.Event.ON_STOP -> { foreground = false; core.meter(false) }
+                Lifecycle.Event.ON_START -> { foreground = true; com.erelay.relay.ShareGuests.inFront = true; core.meter(true) }
+                Lifecycle.Event.ON_STOP -> { foreground = false; com.erelay.relay.ShareGuests.inFront = false; core.meter(false) }
                 else -> Unit
             }
         }
@@ -247,6 +247,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             Gate.READY -> Unit
         }
         WhatsNewDialog(news) { news = emptyList() }
+        GuestDialog(core)
         if (gate == Gate.READY) Home(
             HomeState(
                 conn = conn, realIp = realIp, realIpAsked = realIpAsked, seen = seen,

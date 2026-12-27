@@ -22,7 +22,7 @@ func OpenLinePage() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	p := core.NewLANProxy(core.NewLinePage(), "")
+	p := core.NewLANProxy(core.NewLinePage(), nil)
 	p.LoopbackOnly()
 	if err := p.Serve(ln); err != nil {
 		return 0, err

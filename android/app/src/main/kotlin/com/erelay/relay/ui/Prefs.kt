@@ -66,7 +66,7 @@ private enum class Screen(val title: String, val note: String) {
     SITES("Sites", ""),
     IRAN("Iranian sites", ""),
     SERVERS("Servers", "finding them, pinning them, timing them"),
-    SHARE("Share this connection", "Wi-Fi and hotspot, with a password"),
+    SHARE("Share this connection", "phones and laptops on the same Wi-Fi"),
     EXPORT("Export for phones", "up to 12 servers as one sing-box file"),
     MULTI("Multi connection", "several servers at once, each on its own port"),
     LOOK("App", "haptics, tapping the orb, the tile, motion"),
@@ -199,7 +199,7 @@ private fun Menu(
             }
             RowLine()
         }
-        SRow("Share this connection", "Wi-Fi and hotspot, with a password", Glyph.wifi) { go(Screen.SHARE) }
+        SRow("Share this connection", "phones and laptops on the same Wi-Fi", Glyph.wifi) { go(Screen.SHARE) }
         RowLine()
         SRow("Link a TV", "send your accounts to Relay on a television", Glyph.tv, onClick = onLinkTv)
         RowLine()

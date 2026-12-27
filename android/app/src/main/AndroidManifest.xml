@@ -172,6 +172,10 @@
 
         <!-- An alarm's, while a TV is connected: it connects again if Android
              has killed the process meanwhile. -->
+        <!-- Allow or Don't allow, from the notification about a device that
+             wants to use the shared connection. -->
+        <receiver android:name=".GuestReceiver" android:exported="false" />
+
         <receiver
             android:name=".ComebackReceiver"
             android:exported="false" />

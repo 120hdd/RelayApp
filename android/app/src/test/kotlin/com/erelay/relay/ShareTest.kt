@@ -3,32 +3,27 @@ package com.erelay.relay
 import com.erelay.relay.link.LinkAddress
 import com.erelay.relay.ui.ShareHow
 import com.erelay.relay.ui.ShareRow.Holds
-import com.erelay.relay.ui.sharePasswordProblem
-import com.erelay.relay.ui.suggestSharePassword
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShareTest {
-    @Test fun everyDeviceIsToldAllFour() {
+    @Test fun everyDeviceIsToldBoth() {
         for (how in ShareHow.entries) {
-            for (what in listOf(Holds.ADDRESS, Holds.PORT, Holds.USER, Holds.PASSWORD))
+            for (what in listOf(Holds.ADDRESS, Holds.PORT))
                 assertEquals("${how.label}: $what", 1, how.rows.count { it.holds == what })
             assertTrue(how.label, how.path.size >= 4 && how.then.isNotEmpty())
         }
     }
 
-    @Test fun aSuggestedPasswordIsOneRelayTakes() {
-        val some = List(200) { suggestSharePassword() }
-        for (p in some) {
-            assertNull(p, sharePasswordProblem(p))
-            assertFalse(p, p.any { it in "0o1li" })
-            // The desktop asks for eight, and the same one may be used there.
-            assertTrue(p, p.length >= 8)
-        }
-        assertEquals(200, some.toSet().size)
+    @Test fun aDeviceIsReadAsTheCoreWritesIt() {
+        val got = ShareGuest.list(org.json.JSONArray(
+            """[{"id":"192.168.1.2|192.168.1.7","ip":"192.168.1.7","kind":"Windows","ok":true,"now":false},
+                {"id":"192.168.1.2|192.168.1.8","ip":"192.168.1.8","kind":"","ok":false,"now":false}]"""))
+        assertEquals(listOf("Windows PC", "A device"), got.map { it.called })
+        assertEquals(listOf(true, false), got.map { it.ok })
+        assertTrue(ShareGuest.list(null).isEmpty())
     }
 
     @Test fun onlyNetworksAnotherDeviceCanBeOn() {

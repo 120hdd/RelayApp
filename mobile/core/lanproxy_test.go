@@ -3,7 +3,6 @@ package core
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
@@ -44,9 +43,9 @@ func (f *fakeLAN) Hosts() *Hosts { return f.hosts }
 // An echo far end.
 func echo(_ string, c net.Conn) { io.Copy(c, c); c.Close() }
 
-func startLAN(t *testing.T, f *fakeLAN, password string, allow func(net.IP) bool) string {
+func startLAN(t *testing.T, f *fakeLAN, guests *Guests, allow func(net.IP) bool) string {
 	t.Helper()
-	p := NewLANProxy(f, password)
+	p := NewLANProxy(f, guests)
 	if allow != nil {
 		p.allow = allow
 	}
@@ -76,7 +75,7 @@ func dialLAN(t *testing.T, addr string) net.Conn {
 
 func TestLANHTTPConnect(t *testing.T) {
 	f := newFakeLAN(echo)
-	addr := startLAN(t, f, "", anyone)
+	addr := startLAN(t, f, nil, anyone)
 	c := dialLAN(t, addr)
 	br := bufio.NewReader(c)
 
@@ -118,7 +117,7 @@ func TestLANHTTPPlainRewrittenToOriginForm(t *testing.T) {
 			" x=" + req.Header.Get("X-Keep")
 		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
 	})
-	addr := startLAN(t, f, "", anyone)
+	addr := startLAN(t, f, nil, anyone)
 	c := dialLAN(t, addr)
 
 	io.WriteString(c, "GET http://example.com/a/b?q=1 HTTP/1.1\r\nHost: example.com\r\n"+
@@ -137,7 +136,7 @@ func TestLANHTTPPlainRewrittenToOriginForm(t *testing.T) {
 
 func TestLANSOCKS5Connect(t *testing.T) {
 	f := newFakeLAN(echo)
-	addr := startLAN(t, f, "", anyone)
+	addr := startLAN(t, f, nil, anyone)
 	c := dialLAN(t, addr)
 
 	c.Write([]byte{5, 1, 0})
@@ -166,7 +165,7 @@ func TestLANSOCKS5Connect(t *testing.T) {
 func TestLANRefusesNonPrivateSource(t *testing.T) {
 	f := newFakeLAN(echo)
 	// The real filter, with the loopback test client it will not accept.
-	addr := startLAN(t, f, "", PrivateSource)
+	addr := startLAN(t, f, nil, PrivateSource)
 	c := dialLAN(t, addr)
 	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
 	if n, _ := io.ReadAll(c); len(n) != 0 {
@@ -189,67 +188,133 @@ func TestLANRefusesNonPrivateSource(t *testing.T) {
 	}
 }
 
-func TestLANPasswordRequired(t *testing.T) {
+// A device nobody has decided about waits, and goes on where it was.
+func TestLANGuestIsHeldThenLetIn(t *testing.T) {
 	f := newFakeLAN(echo)
-	addr := startLAN(t, f, "s3cret", anyone)
+	g := NewGuests()
+	addr := startLAN(t, f, g, anyone)
+	const connect = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n" +
+		"User-Agent: Mozilla/5.0 (Linux; Android 10; K)\r\n\r\n"
+	waiting := func(n int) Guest {
+		t.Helper()
+		for i := 0; i < 100; i++ {
+			if _, asking := g.List(); len(asking) == n {
+				if n == 0 {
+					return Guest{}
+				}
+				return asking[0]
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("never %d waiting", n)
+		return Guest{}
+	}
 
-	// HTTP without it.
 	c := dialLAN(t, addr)
-	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
-	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil || resp.StatusCode != 407 {
-		t.Fatalf("no password: %v %v", resp, err)
+	io.WriteString(c, connect)
+	s := dialLAN(t, addr)
+	s.Write([]byte{5, 1, 0})
+	who := waiting(1)
+	if who.Kind != "Android" || who.IP != "127.0.0.1" {
+		t.Fatalf("asked about %+v", who)
 	}
-	// Wrong one.
-	c = dialLAN(t, addr)
-	bad := base64.StdEncoding.EncodeToString([]byte("relay:nope"))
-	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic "+bad+"\r\n\r\n")
-	if resp, err = http.ReadResponse(bufio.NewReader(c), nil); err != nil || resp.StatusCode != 407 {
-		t.Fatalf("wrong password: %v %v", resp, err)
+	if len(f.targets) != 0 {
+		t.Fatal("it went out before anybody answered")
 	}
-	// Right one.
-	c = dialLAN(t, addr)
-	good := base64.StdEncoding.EncodeToString([]byte("relay:s3cret"))
-	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic "+good+"\r\n\r\n")
-	if resp, err = http.ReadResponse(bufio.NewReader(c), nil); err != nil || resp.StatusCode != 200 {
-		t.Fatalf("right password: %v %v", resp, err)
+	if g.Answer("somebody|else", true) {
+		t.Fatal("let in a device that never asked")
+	}
+	if !g.Answer(who.ID, true) {
+		t.Fatal("the answer was not taken")
+	}
+	br := bufio.NewReader(c)
+	if resp, err := http.ReadResponse(br, nil); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("let in: %v %v", resp, err)
+	}
+	r := make([]byte, 2)
+	if _, err := io.ReadFull(s, r); err != nil || r[1] != 0 {
+		t.Fatalf("SOCKS5 let in: %v %v", r, err)
+	}
+	waiting(0)
+	if list, _ := g.List(); len(list) != 1 || !list[0].OK || !list[0].Now {
+		t.Fatalf("the list: %+v", list)
 	}
 
-	// SOCKS5: "no auth" is not offered an answer.
+	// Turned away: what is open is cut, and nothing more is asked.
+	g.Answer(who.ID, false)
+	if _, err := br.ReadByte(); err == nil {
+		t.Fatal("still open after it was turned away")
+	}
 	c = dialLAN(t, addr)
-	c.Write([]byte{5, 1, 0})
-	r := make([]byte, 2)
-	io.ReadFull(c, r)
-	if r[1] != 0xff {
-		t.Fatalf("socks without auth method: %v", r)
+	io.WriteString(c, connect)
+	if resp, err := http.ReadResponse(bufio.NewReader(c), nil); err != nil || resp.StatusCode != 403 {
+		t.Fatalf("turned away: %v %v", resp, err)
 	}
-	// Wrong password, then right.
-	for _, tc := range []struct {
-		pw   string
-		want byte
-	}{{"nope", 1}, {"s3cret", 0}} {
-		c = dialLAN(t, addr)
-		c.Write([]byte{5, 1, 2})
-		io.ReadFull(c, r)
-		if r[1] != 2 {
-			t.Fatalf("method: %v", r)
-		}
-		msg := append([]byte{1, 1, 'u', byte(len(tc.pw))}, tc.pw...)
-		c.Write(msg)
-		io.ReadFull(c, r)
-		if r[1] != tc.want {
-			t.Fatalf("socks password %q: status %d, want %d", tc.pw, r[1], tc.want)
-		}
+	waiting(0)
+
+	// Off the list: asked about again.
+	g.Forget(who.ID)
+	c = dialLAN(t, addr)
+	io.WriteString(c, connect)
+	waiting(1)
+}
+
+func TestLANGuestsHeldInNumbers(t *testing.T) {
+	f := newFakeLAN(echo)
+	g := NewGuests()
+	p := NewLANProxy(f, g)
+	p.allow = anyone
+	ln, _ := net.Listen("tcp4", "127.0.0.1:0")
+	p.Serve(ln)
+	for i := 0; i < guestHeldEach+4; i++ {
+		c := dialLAN(t, ln.Addr().String())
+		c.Write([]byte{5, 1, 0})
 	}
-	for len(f.targets) > 1 {
-		<-f.targets
+	held := 0
+	for i := 0; i < 100 && (held != guestHeldEach || p.Clients() != guestHeldEach); i++ {
+		time.Sleep(20 * time.Millisecond)
+		g.mu.Lock()
+		held = len(g.held)
+		g.mu.Unlock()
+	}
+	if held != guestHeldEach || p.Clients() != guestHeldEach {
+		t.Fatalf("held %d, open %d, want %d", held, p.Clients(), guestHeldEach)
+	}
+	done := make(chan struct{})
+	go func() { p.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close waited for an answer")
+	}
+
+	// One that stopped trying is not asked about for ever.
+	g.now = func() time.Time { return time.Now().Add(guestLinger + time.Second) }
+	if _, asking := g.List(); len(asking) != 0 {
+		t.Fatalf("still asking about %+v", asking)
+	}
+}
+
+// Nothing opens to the network without somebody to ask.
+func TestLANStartNeedsGuests(t *testing.T) {
+	if err := NewLANProxy(newFakeLAN(echo), nil).Start(0); err == nil {
+		t.Fatal("it started")
+	}
+	for ua, want := range map[string]string{
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)": "iPhone",
+		"com.apple.WebKit.Networking/1 CFNetwork/1 Darwin/24":    "Apple",
+		"your own router, press allow":                           "",
+	} {
+		if got := deviceKind(ua); got != want {
+			t.Errorf("deviceKind(%q) = %q, want %q", ua, got, want)
+		}
 	}
 }
 
 func TestLANStraightAndClose(t *testing.T) {
 	f := newFakeLAN(echo)
 	f.straight = true
-	p := NewLANProxy(f, "")
+	p := NewLANProxy(f, nil)
 	p.allow = anyone
 	ln, _ := net.Listen("tcp4", "127.0.0.1:0")
 	p.Serve(ln)

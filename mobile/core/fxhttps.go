@@ -54,7 +54,7 @@ func fxFetch(ctx context.Context, host, url, method string, headers map[string]s
 		if err != nil {
 			return 0, nil, err
 		}
-		p := NewLANProxy(wayBackend{w}, "")
+		p := NewLANProxy(wayBackend{w}, nil)
 		p.LoopbackOnly()
 		if err := p.Serve(ln); err != nil {
 			return 0, nil, err
