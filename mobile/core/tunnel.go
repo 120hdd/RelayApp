@@ -30,7 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -69,6 +68,9 @@ type Tunnel struct {
 	// What the way out has been doing, counted from the traffic itself.
 	health health
 
+	// What is open now, for the log. See flow.go.
+	live flows
+
 	// Which connections go around the exit; nil for none. See split.go.
 	split atomic.Pointer[Split]
 
@@ -100,6 +102,7 @@ func (t *Tunnel) SetWay(w Way) error {
 	}
 	t.exit.Store(&wayBox{w})
 	t.health.reset()
+	Note(LogInfo, "tunnel", false, "carrying through %s from now on", t.Exit())
 	// Idle DoH connections belong to the old way. Left in the pool, the next
 	// query would be asked of the exit that was just given up on.
 	if tr, ok := t.dns.Transport.(*http.Transport); ok {
@@ -223,8 +226,12 @@ func StartTunnel(fd int, mtu int, exit Way) (started *Tunnel, err error) {
 		return nil, err
 	}
 	t.stack = stack
+	Note(LogInfo, "tunnel", false, "up, through %s, MTU %d", t.Exit(), mtu)
 	return t, nil
 }
+
+// OpenText is the connections open now, for the end of a log.
+func (t *Tunnel) OpenText() string { return t.live.Text() }
 
 // HostsJSON is what went where, in the shape the log sheet reads.
 func (t *Tunnel) HostsJSON() string { return t.hosts.JSON() }
@@ -289,13 +296,25 @@ func (h *handler) JudgeFlow(network uint8, source netip.AddrPort, destination ne
 			// WebRTC leak protection: a browser's UDP straight out is how a
 			// page's STUN server learns this line's own address.
 			if s.GuardsAll() || (s.Guards() && s.Guarded(ownerOf(ipProtoUDP, source.String(), destination.String()))) {
+				h.droppedUDP(destination, "leak protection")
 				return tun.FlowVerdict{Action: tun.ActionDrop}
 			}
 			return tun.FlowVerdict{Action: tun.ActionAccept}
 		}
+		h.droppedUDP(destination, "an exit carries no UDP")
 		return tun.FlowVerdict{Action: tun.ActionDrop}
 	}
 	return tun.FlowVerdict{Action: tun.ActionAccept}
+}
+
+// droppedUDP says in the log what an app wanted UDP for. The port and the name
+// are all it says, so an app that keeps trying is one line with a count.
+func (h *handler) droppedUDP(to netip.AddrPort, why string) {
+	name := h.names.Name(to.Addr().Unmap())
+	if name == "" {
+		name = to.Addr().String()
+	}
+	Note(LogDetail, "udp", true, "%s:%d dropped, %s", name, to.Port(), why)
 }
 
 // What the stack means by "network" here is the IP protocol number - 6 and
@@ -362,8 +381,9 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 	// DNS before either gets this far - so the protocol to look the owner up
 	// under is a constant, and it is named rather than written as 6.
 	label := h.label(destination)
-	row := h.hosts.opened(destination.String(), label,
-		whoOpened(ipProtoTCP, source.String(), destination.String()))
+	app := whoOpened(ipProtoTCP, source.String(), destination.String())
+	row := h.hosts.opened(destination.String(), label, app)
+	seen := newFlow(destination.String(), label, app)
 
 	// Around the exit or through it, decided before either is dialled. The
 	// decision may have read the client's first message to find a name;
@@ -385,9 +405,13 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 		straight, held, sni = h.goesStraight(conn, s, source, destination, name)
 		peeked = held != nil
 		if sni != "" {
-			h.hosts.rename(destination.String(),
-				net.JoinHostPort(sni, strconv.Itoa(int(destination.Port))))
+			sni = net.JoinHostPort(sni, strconv.Itoa(int(destination.Port)))
+			h.hosts.rename(destination.String(), sni)
+			seen.called(sni)
 		}
+	}
+	if straight {
+		seen.way = "line"
 	}
 
 	var (
@@ -407,9 +431,13 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 	}
 	if err != nil {
 		h.hosts.closed(row)
+		seen.failed(err)
 		return err
 	}
 	defer upstream.Close()
+	seen.opened = time.Since(seen.began)
+	h.live.add(seen)
+	defer h.live.drop(seen)
 
 	// Anything the exit sent behind its 200 belongs to this connection. It
 	// has never been seen from these exits, but dropping it silently would be
@@ -420,13 +448,18 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 			return err
 		}
 		h.hosts.moved(row, 0, int64(len(spare)))
+		seen.got(len(spare))
 	}
 
 	// Counted as the bytes pass, through a writer that adds each chunk to
 	// the row - so the meter moves during a download, not after it.
-	toExit := counted{w: upstream, h: h.hosts, row: row}
-	toApp := counted{w: conn, h: h.hosts, row: row, down: true}
-	done := make(chan error, 2)
+	toExit := counted{w: upstream, h: h.hosts, row: row, flow: seen}
+	toApp := counted{w: conn, h: h.hosts, row: row, down: true, flow: seen}
+	type ending struct {
+		by  string
+		err error
+	}
+	done := make(chan ending, 2)
 	go func() {
 		// The first thing a client sends is where its name is, if it has
 		// one. Read once, before the copying starts, and then handed on
@@ -439,40 +472,42 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 		// sent on as it is, and not looked for twice.
 		if peeked {
 			if _, werr := toExit.Write(held); werr != nil {
-				done <- werr
+				done <- ending{"the exit", werr}
 				return
 			}
 		} else if first, err := firstBytes(conn); err == nil && len(first) > 0 {
 			if name := sniFrom(first); name != "" {
-				h.hosts.rename(destination.String(),
-					net.JoinHostPort(name, strconv.Itoa(int(destination.Port))))
+				name = net.JoinHostPort(name, strconv.Itoa(int(destination.Port)))
+				h.hosts.rename(destination.String(), name)
+				seen.called(name)
 			}
 			if _, werr := toExit.Write(first); werr != nil {
-				done <- werr
+				done <- ending{"the exit", werr}
 				return
 			}
 		}
 		_, err := io.Copy(toExit, conn)
-		done <- err
+		done <- ending{"the app", err}
 	}()
-	go func() { _, err := io.Copy(toApp, upstream); done <- err }()
+	go func() { _, err := io.Copy(toApp, upstream); done <- ending{"the far end", err} }()
 
 	// Both halves finish before the row is marked closed, so it is never
 	// shown as idle while one copier is still adding to it. Closing upstream
 	// is what ends the other copy, so waiting for it is bounded: one read
 	// that is already failing.
-	var first error
+	var first ending
 	select {
 	case first = <-done:
 	case <-ctx.Done():
-		first = ctx.Err()
+		first = ending{"the tunnel", ctx.Err()}
 	}
+	seen.ended(first.by, first.err)
 	upstream.Close()
 	conn.Close()
 	<-done
 
 	h.hosts.closed(row)
-	return first
+	return first.err
 }
 
 // NewPacketConnectionEx is UDP that got past JudgeFlow: only ever a flow
@@ -506,6 +541,8 @@ func (h *handler) NewDNSPacket(payload []byte, _ M.Socksaddr, destination M.Sock
 	copy(query, payload)
 
 	go func() {
+		began := time.Now()
+		asked := fmt.Sprintf("%s (type %d)", questionName(query), questionType(query))
 		answer, err := h.askDNSFor(query)
 		if err != nil || len(answer) == 0 {
 			// Nothing written. The phone's resolver retries and then gives
@@ -518,12 +555,11 @@ func (h *handler) NewDNSPacket(payload []byte, _ M.Socksaddr, destination M.Sock
 			// address does" becomes an afternoon. From outside, a resolver
 			// that answered nothing and a packet that never arrived look
 			// identical, and this is the only place that knows which of the
-			// two it was. gomobile puts Go's stderr on logcat, so it lands
-			// beside the service's own lines.
+			// two it was.
 			if err != nil {
-				log.Printf("relay: dns through the exit: %v", err)
+				Note(LogWarn, "dns", true, "%s not answered in %s: %v", asked, lasted(time.Since(began)), err)
 			} else {
-				log.Printf("relay: dns through the exit: empty answer")
+				Note(LogWarn, "dns", true, "%s: an empty answer", asked)
 			}
 			return
 		}
@@ -531,8 +567,9 @@ func (h *handler) NewDNSPacket(payload []byte, _ M.Socksaddr, destination M.Sock
 		// name to an address, and this is the only place on the phone that
 		// sees both halves.
 		h.names.learn(answer)
+		Note(LogDetail, "dns", true, "%s: code %d, %v", asked, answerCode(answer), answerAddrs(answer))
 		if err := writePacket(writer, answer, destination); err != nil {
-			log.Printf("relay: dns answer not written back: %v", err)
+			Note(LogWarn, "dns", true, "%s: the answer did not reach the app: %v", asked, err)
 		}
 	}()
 }

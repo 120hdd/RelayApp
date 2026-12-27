@@ -1,6 +1,6 @@
 package com.erelay.relay.data
 
-import android.util.Log
+import com.erelay.relay.Log
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature

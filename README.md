@@ -111,6 +111,8 @@ When a new version is out, an **Update** button appears at the top of the window
 
 Something not working? **Settings → About → Report a problem** writes a report without your passwords or the sites you visited, lets you read it, and opens an issue on GitHub with it.
 
+On an Android phone there is a log as well: the pulse icon at the top, then **Log**. Pick **Errors**, **Warnings**, **Main** or **Full**, and **Share** sends it as a text file. **Test sites** opens Instagram, X and Google through the server and writes which step failed. **Full** names the sites and apps you used, so send it only to someone you trust. Passwords are left out.
+
 ### If it does not connect
 
 - Try another country.

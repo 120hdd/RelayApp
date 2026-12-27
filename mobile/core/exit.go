@@ -40,6 +40,11 @@ type Exit struct {
 	bearer bool
 	token  string
 
+	// Named says the exit's name in the handshake where that is a choice:
+	// Windscribe's answer with and without, and it depends on the line which
+	// of the two carries. Only Diagnose sets it, to find out.
+	Named bool
+
 	// Via, when set, is how the exit is reached: the user's own server in
 	// single mode, asked for a tunnel to Addr:Port, with the TLS to the exit
 	// run inside it. The server then dials the exit and the line sees only
@@ -152,7 +157,7 @@ func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
 		cfg.ServerName = e.Name
 		cfg.NextProtos = []string{"http/1.1"}
 	}
-	if e.isProton() {
+	if e.isProton() || e.Named {
 		cfg.ServerName = e.Name
 	}
 	conn := tls.Client(raw, cfg)

@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.media.tv.TvContract
 import android.os.Build
-import android.util.Log
 import androidx.core.content.ContextCompat
 import com.erelay.relay.ui.countryName
 

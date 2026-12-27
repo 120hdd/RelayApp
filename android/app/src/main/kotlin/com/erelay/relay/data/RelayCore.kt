@@ -18,7 +18,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.PersistableBundle
 import android.util.Base64
-import android.util.Log
+import com.erelay.relay.Log
 import androidx.core.content.ContextCompat
 import com.erelay.relay.Accounts
 import com.erelay.relay.PhoneExport
@@ -3621,6 +3621,55 @@ class RelayCore(private val app: Application) {
         }
         if (seen != current) prefs.edit().putString("seenVersion", current).apply()
         return found
+    }
+
+    // -- the log -----------------------------------------------------------------
+
+    /** The newest lines first, as many as somebody scrolls through. */
+    suspend fun logLines(kind: com.erelay.relay.LogKind): List<com.erelay.relay.LogLine> = withContext(io) {
+        com.erelay.relay.Journal.parse(try { Relay.journalText(kind.least, 500) } catch (e: Throwable) { "" }).asReversed()
+    }
+
+    /** The log as a file to send, with what decides most questions at its top. */
+    suspend fun logFile(kind: com.erelay.relay.LogKind): java.io.File = withContext(io) {
+        val c = _conn.value
+        val s = _split.value
+        fun onOff(on: Boolean) = if (on) "on" else "off"
+        val facts = listOf(
+            "Written" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date()),
+            "Shows" to kind.label,
+            "Relay" to "$appVersion, core $version, ${app.packageName}",
+            "Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), " +
+                "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+            "Connection" to "${c.mode.name.lowercase()}, ${RelayVpnService.status}",
+            "Exit" to if (c.exitAddress.isEmpty()) "" else "${c.exitProvider} ${c.exitName} ${c.exitAddress}".trim() +
+                RelayVpnService.exitFile.let { if (it.isEmpty()) "" else ", $it" } +
+                RelayVpnService.seenCountry.let { if (it.isEmpty()) "" else ", comes out in $it" },
+            "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
+                "apps ${s.apps.joinToString(" ").ifEmpty { "none" }}, sites ${s.domains.joinToString(" ").ifEmpty { "none" }}",
+            "Leak protection" to onOff(_webrtcGuard.value),
+            "Reach the local network" to onOff(_allowLan.value),
+        ) + com.erelay.relay.Journal.networks(app)
+        val lines = try { Relay.journalText(kind.least, 0) } catch (e: Throwable) { "" }
+        val hide = com.erelay.relay.Journal.secretsIn(prefs.all) +
+            _accounts.value.map { it.username }.filter { it.length >= 4 }
+        val dir = java.io.File(app.cacheDir, "exports").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        java.io.File(dir, "relay-log-$stamp.txt").apply {
+            writeText(com.erelay.relay.Journal.file(facts, lines, RelayVpnService.openText(), hide))
+        }
+    }
+
+    suspend fun clearLog() = withContext(io) { try { Relay.clearJournal() } catch (e: Throwable) { } }
+
+    /** Tries the sites people say do not open through the live tunnel. What it finds is in the log. */
+    suspend fun testSites() = withContext(io) {
+        try {
+            RelayVpnService.diagnose()
+        } catch (e: Throwable) {
+            Log.w(RelayVpnService.TAG, "testing sites: ${e.message}")
+        }
     }
 
     /** What "Report a problem" would put in the issue, to be read and changed first. */

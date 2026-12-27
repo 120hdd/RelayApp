@@ -12,7 +12,6 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import android.os.PowerManager
 import android.os.SystemClock
@@ -240,6 +239,12 @@ class RelayVpnService : VpnService() {
 
         fun hostsJSON(): String =
             live?.hostsJSON() ?: """{"live":false,"rows":[]}"""
+
+        /** The connections open now, for the end of a log. */
+        fun openText(): String = live?.openText().orEmpty()
+
+        /** Tries the sites people say do not open, and writes into the log what it found. */
+        fun diagnose() { live?.diagnose() }
 
         /** Who is using the Wi-Fi share, asked of whichever tunnel is up. */
         fun lanShareJSON(): String =
@@ -1441,7 +1446,12 @@ class RelayVpnService : VpnService() {
             if (now - lastProgressAt < 200) return
             lastProgressAt = now
         }
-        Log.i(TAG, text)
+        when {
+            text.startsWith("asked") -> Log.d(TAG, text)
+            text.startsWith("failed") -> Log.e(TAG, text)
+            text.startsWith("reconnecting") -> Log.w(TAG, text)
+            else -> Log.i(TAG, text)
+        }
         if (text.startsWith("connected")) startSpeed()
         notificationManager().notify(NOTIFICATION, notification(text))
         sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName))
@@ -1519,8 +1529,11 @@ class RelayVpnService : VpnService() {
 
     private fun fail(text: String) {
         // A line still coming up as the TV starts is not a failure to report.
-        if (boot?.isActive != true || !BootReceiver.noInternet(text))
-            FailureLog.add(this, text, try { Relay.lastFailures() } catch (e: Throwable) { "" })
+        if (boot?.isActive != true || !BootReceiver.noInternet(text)) {
+            val said = try { Relay.lastFailures() } catch (e: Throwable) { "" }
+            FailureLog.add(this, text, said)
+            said.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20).forEach { Log.w(TAG, it) }
+        }
         say("failed: $text")
     }
 

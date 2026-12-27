@@ -16,6 +16,7 @@ class RelayApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Device.read(this)
+        Journal.open(this)
         AppFiles.announce(this)
         core = RelayCore(this)
         Providers.lendAccounts(this, core::providerOn)

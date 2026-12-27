@@ -132,7 +132,7 @@ class QuickActivity : ComponentActivity() {
                 if (ctx.packageManager.getComponentEnabledSetting(icon) != want)
                     ctx.packageManager.setComponentEnabledSetting(icon, want, PackageManager.DONT_KILL_APP)
             } catch (e: Exception) {
-                android.util.Log.w(RelayVpnService.TAG, "the quick connect icon: ${e.message}")
+                Log.w(RelayVpnService.TAG, "the quick connect icon: ${e.message}")
             }
         }
     }

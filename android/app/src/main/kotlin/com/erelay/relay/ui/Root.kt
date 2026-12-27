@@ -341,7 +341,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             },
             onSetup = { relaySheet = false; prefsStart = "relay"; over = Over.PREFS })
 
-        LogSheet(over == Over.LOG, live = conn.mode == Mode.ON, hosts = { core.hosts() },
+        LogSheet(over == Over.LOG, core, live = conn.mode == Mode.ON,
             onClose = { over = Over.NONE })
 
         DropSheet(over == Over.DROP, dead,

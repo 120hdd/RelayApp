@@ -1,7 +1,6 @@
 package com.erelay.relay
 
 import android.content.Context
-import android.util.Log
 import relay.Relay
 import java.io.File
 

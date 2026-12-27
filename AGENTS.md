@@ -144,6 +144,21 @@ of an account that already works (`helper.go`).
   on Android 9 and 15). `ComebackReceiver.kt` brings a TV's connection back by
   an alarm. A phone's is not brought back.
 
+## The log (Android)
+
+`mobile/core/journal.go` keeps it, `flow.go` writes a line for each connection,
+`diagnose.go` is Test sites, and the screen is `LogText` in `ui/Log.kt`.
+
+- A line that names a site or an app is written with `sites` true. It stays in
+  memory and never reaches the disk.
+- Kotlin's lines go through `com.erelay.relay.Log`, not `android.util.Log`, and
+  are written to disk, so they must not name a site.
+- The case it is for has no error: a connection that opened, sent and got
+  nothing back (NO ANSWER AT ALL in `flow.go`). Keep that a warning.
+- Test sites opens one connection at a time: more, and the exit answers 407.
+- The file somebody shares names sites on purpose. The GitHub report
+  (`Report.kt`) is public and must not: do not put the log in it.
+
 ## Android TV
 
 - Google's home screen shows one icon for an app, whatever the manifest says.

@@ -11,7 +11,6 @@ import android.content.res.Configuration
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.util.TypedValue
 import android.widget.RemoteViews
 import com.erelay.relay.data.Conn

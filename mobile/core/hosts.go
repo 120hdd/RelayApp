@@ -183,10 +183,19 @@ type counted struct {
 	h    *Hosts
 	row  *hostRow
 	down bool
+	flow *flow
 }
 
 func (c counted) Write(p []byte) (int, error) {
+	if c.flow != nil && !c.down {
+		c.flow.sending(len(p))
+	}
 	n, err := c.w.Write(p)
+	if c.flow != nil && !c.down {
+		c.flow.sent(n)
+	} else if c.flow != nil && n > 0 {
+		c.flow.got(n)
+	}
 	if n > 0 {
 		if c.down {
 			c.h.moved(c.row, 0, int64(n))

@@ -48,7 +48,7 @@ object FailureLog {
             f.appendText(more)
             if (f.length() > MAX * 2) f.writeText(tail(f.readText()))
         } catch (e: Exception) {
-            android.util.Log.w(RelayVpnService.TAG, "failure log: ${e.message}")
+            Log.w(RelayVpnService.TAG, "failure log: ${e.message}")
         }
     }
 

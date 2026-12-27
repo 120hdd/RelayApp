@@ -37,7 +37,7 @@ object Providers {
                 val (user, password) = Accounts.credentials(ctx, p) ?: continue
                 out.put(p, JSONObject().put("user", user).put("password", password))
             } catch (e: Exception) {
-                android.util.Log.w(RelayVpnService.TAG, "$p cannot be borrowed from: ${e.message}")
+                Log.w(RelayVpnService.TAG, "$p cannot be borrowed from: ${e.message}")
             }
             return out.toString()
         }

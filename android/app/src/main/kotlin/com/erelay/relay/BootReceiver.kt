@@ -59,7 +59,7 @@ class BootReceiver : BroadcastReceiver() {
                 ContextCompat.startForegroundService(ctx,
                     Intent(ctx, RelayVpnService::class.java).setAction(RelayVpnService.ACTION_BOOT))
             } catch (e: Exception) {
-                android.util.Log.w(RelayVpnService.TAG, "connecting by itself: ${e.message}")
+                Log.w(RelayVpnService.TAG, "connecting by itself: ${e.message}")
             }
         }
 
