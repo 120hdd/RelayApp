@@ -16,13 +16,15 @@ import re
 import urllib.parse
 import urllib.request
 
+import socksbridge
+
 ROUTES = ('system', 'proxy', 'direct')
 
 # Around whatever proxy this machine is set to. An opener with an empty
 # ProxyHandler is how urllib is told "not through that".
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-_choice = {'route': 'system', 'port': None}
+_choice = {'route': 'system', 'port': None, 'kind': 'http'}
 
 # This app's own proxy, while it is connected: a callable that answers the
 # local port the worker listens on, or None. Set by main.py.
@@ -49,10 +51,20 @@ def _relay_port():
         return None
 
 
-def choose(route, port=None):
+def choose(route, port=None, kind='http'):
     """What Settings says, kept for the next request."""
     _choice['route'] = route if route in ROUTES else 'system'
     _choice['port'] = int(port) if port else None
+    _choice['kind'] = kind
+
+
+def _http_port(port):
+    """Where to ask for that proxy over HTTP: itself, or for a SOCKS5 one
+    the bridge in front of it."""
+    if _choice['kind'] == 'socks5' and port == _choice['port'] \
+            and port != _relay_port():
+        return socksbridge.port_for(port)
+    return port
 
 
 def _through(port):
@@ -89,7 +101,7 @@ def openers():
     if _choice['route'] == 'proxy' and _choice['port'] \
             and _choice['port'] != port:
         chosen = [(f"via 127.0.0.1:{_choice['port']}",
-                   _through(_choice['port']))]
+                   _through(_http_port(_choice['port'])))]
         if same_as(_choice['port']):
             system = []
     elif _choice['route'] == 'direct':
@@ -111,7 +123,7 @@ def ways():
         if label == 'direct':
             at = None
         elif port:
-            at = ('127.0.0.1', int(port.group(1)))
+            at = ('127.0.0.1', _http_port(int(port.group(1))))
         else:
             at = False
             try:

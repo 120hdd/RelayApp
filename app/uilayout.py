@@ -974,6 +974,22 @@ def _relay_screen(slug, ss=True):
     return enter, leave
 
 
+def _own_proxy(p):
+    """Settings -> Proxy with a SOCKS5 proxy of the person's own named. Only
+    drawn: the choice itself is kept between runs, and is theirs."""
+    _prefs(p)
+    p.click('.menu__row[data-goto="proxy"]', 0.6)
+    p.do("paintPinPlan({...state.pinPlan, route: 'proxy', kind: 'socks5', "
+         "port: 10808, use: 'all', checked: true, blockers: []});"
+         "document.getElementById('prefUpstream').scrollIntoView()", 0.5)
+
+
+def _no_own_proxy(p):
+    p.do('refreshPin(false)', 0.5)
+    p.click('#prefsBack')
+    _shut_prefs(p)
+
+
 SCENES = [
     ('main', None, None),
     ('main-dead', _dead_mark, _no_dead_mark),
@@ -1001,6 +1017,7 @@ SCENES = [
     ('picker-landed', lambda p: (_picker(p), _landed(p)), _unlanded),
     ('prefs', _prefs, _shut_prefs),
     ('prefs-working', _prefs_working, _shut_prefs_working),
+    ('prefs-own-proxy', _own_proxy, _no_own_proxy),
     ('log', _log, _shut_log),
     ('ask-close', lambda p: p.do("askClose()", 0.6),
      lambda p: p.do("document.getElementById('askClose').close()")),

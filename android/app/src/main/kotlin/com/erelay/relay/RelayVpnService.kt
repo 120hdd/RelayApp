@@ -84,6 +84,10 @@ class RelayVpnService : VpnService() {
     private var keeper: Job? = null
     private var protonAccount = false
 
+    // Whether the interface last built lets every app in but the ones named.
+    // The other kind lets in the listed ones alone: see splitInto.
+    private var everyApp = true
+
     // The sentence the tunnel came up with, said again when a stall clears
     // without the exit having changed.
     private var connectedText = ""
@@ -216,6 +220,9 @@ class RelayVpnService : VpnService() {
         // while somebody is looking at the phone, and at once when the counts
         // say apps are failing.
         private const val WATCH_EVERY_MS = 10_000L
+
+        /** For the person's own proxy to take a connection: most are on this phone. */
+        private const val PROXY_TIMEOUT_MS = 5_000L
         private const val BOOT_WAIT_MS = 10 * 60_000L
         private const val CHECK_EVERY_MS = 60_000L
         // A working exit answers the check in one to two seconds from Iran;
@@ -513,6 +520,7 @@ class RelayVpnService : VpnService() {
      * name. It need not: an app that is not let in is out already.
      */
     private fun splitInto(b: Builder): CoreSplit {
+        everyApp = true
         val prefs = getSharedPreferences("relay", MODE_PRIVATE)
         val mode = SplitMode.of(prefs.getString("splitMode", "off"))
         val iran = prefs.getBoolean("splitIran", true)
@@ -520,11 +528,23 @@ class RelayVpnService : VpnService() {
         val iranOwn = prefs.getString("splitIranOwn", "").orEmpty().trim()
         val entries = prefs.getString("splitDomains", "").orEmpty().trim()
         val hasDest = iran || entries.isNotEmpty()
+        // The app that runs the person's own proxy is left out in every mode.
+        val carriers = if (OwnProxy.applied.value != null && Relay.upstreamHere()) OwnProxy.carriers.value
+            else emptySet()
 
         // This app must not route its own traffic. Without it, the socket to
         // the exit is protected but every other thing the process does - a
         // crash report, an update check - re-enters its own tunnel.
-        fun leaveSelfOut() = b.addDisallowedApplication(packageName)
+        fun leaveSelfOut() {
+            b.addDisallowedApplication(packageName)
+            for (pkg in carriers) {
+                try {
+                    b.addDisallowedApplication(pkg)
+                } catch (e: PackageManager.NameNotFoundException) {
+                    // Uninstalled since it was found.
+                }
+            }
+        }
         // WebRTC leak protection: browsers' UDP never goes around the exit,
         // wherever the split sends the rest of what they do.
         val guard = com.erelay.relay.data.guardWanted(prefs)
@@ -536,7 +556,7 @@ class RelayVpnService : VpnService() {
             leaveSelfOut()
             return told(SplitMode.OFF)
         }
-        val apps = splitApps(prefs.getString("splitApps", "").orEmpty(), iran)
+        val apps = splitApps(prefs.getString("splitApps", "").orEmpty(), iran) - carriers
         // Leak protection. In "except these" every app's UDP stays off the
         // line: an app whose web traffic leaves from the exit could still
         // reach a STUN server on an Iranian address straight, and be told
@@ -597,7 +617,7 @@ class RelayVpnService : VpnService() {
                 // An interface with no app let in carries every app, this one
                 // included. If every listed app went away meanwhile, that is
                 // what this is, and this app leaves itself out as usual.
-                if (admitted == 0) leaveSelfOut()
+                if (admitted == 0) leaveSelfOut() else everyApp = false
                 told(SplitMode.OFF)
             }
         }
@@ -954,6 +974,19 @@ class RelayVpnService : VpnService() {
             Relay.setNamer(namer)
             Relay.setOwner(namer)
 
+            // The person's own proxy, before anything goes by it. Closed, it is
+            // said as itself: every server would fail, and none of them is why.
+            OwnProxy.apply(applicationContext)
+            if (OwnProxy.applied.value != null) {
+                say("asking your proxy")
+                Relay.checkUpstream(PROXY_TIMEOUT_MS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled && Relay.upstreamHere()) {
+                    fail("proxy-lockdown")
+                    return
+                }
+                OwnProxy.findListening(applicationContext)
+            }
+
             val c = Relay.newClient(user, password)
             // Both, when both are signed in. A pool holding one provider the
             // phone has no credential for still races the other half rather
@@ -1023,10 +1056,18 @@ class RelayVpnService : VpnService() {
 
             say("opening the tunnel via ${winner.name}")
 
-            val (builder, split) = buildInterface()
+            var (builder, split) = buildInterface()
             if (!applySplit(c, split)) return
 
-            val pfd = builder.establish()
+            var pfd = builder.establish()
+            // The app behind the person's own proxy, found inside: out with
+            // it, and the interface again, before anything is carried.
+            if (pfd != null && proxyInside()) {
+                pfd.close()
+                buildInterface().let { builder = it.first; split = it.second }
+                if (!applySplit(c, split)) return
+                pfd = builder.establish()
+            }
             if (pfd == null) {
                 fail("Android refused to open the interface")
                 return
@@ -1067,6 +1108,61 @@ class RelayVpnService : VpnService() {
             // One that was stopped has not failed.
             if (ask == asks.get()) fail(e.message ?: e.toString())
         }
+    }
+
+    /**
+     * Whether the app behind the person's own proxy is inside the interface
+     * just built, and is now to be left out of the next. The first time it is
+     * waited for; one that is known already is only checked again.
+     */
+    private fun proxyInside(): Boolean {
+        if (OwnProxy.applied.value == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        // With only the listed apps let in, one that is not found is not in.
+        val sure = !everyApp || OwnProxy.carriers.value.isNotEmpty()
+        return OwnProxy.findInside(applicationContext, if (sure) 300L else 1200L) ||
+            (!sure && OwnProxy.leaveOutVpnApps(applicationContext))
+    }
+
+    /**
+     * The person's own proxy closed under a running tunnel. No server is to
+     * blame and no other would do better, so nothing is switched or set
+     * aside: this waits until it is back. False when there was no such
+     * trouble, and the exit is what has to be looked at.
+     */
+    private suspend fun awaitProxy(c: Client): Boolean {
+        var waited = 0
+        while (client === c) {
+            try {
+                Relay.checkUpstream(PROXY_TIMEOUT_MS)
+                break
+            } catch (e: Exception) {
+                if (waited == 0) Log.w(TAG, "${e.message}")
+                say("reconnecting: waiting for your proxy")
+            }
+            delay(if (waited++ < 24) 5_000L else 15_000L)
+        }
+        if (client !== c) return false
+        // Another app may be the one running it now.
+        val moved = OwnProxy.findListening(applicationContext) || OwnProxy.findInside(applicationContext, 300L)
+        if (moved) {
+            val core = (application as RelayApp).core
+            core.connect(core.picked.value)
+            return true
+        }
+        if (waited == 0) return false
+        // It listens before it has a way out itself, so more than one look.
+        repeat(3) {
+            try {
+                c.check(CHECK_TIMEOUT_MS)
+                stalled = false
+                say(connectedText)
+                return true
+            } catch (e: Exception) {
+                delay(3_000L)
+            }
+            if (client !== c) return false
+        }
+        return false
     }
 
     /**
@@ -1250,7 +1346,11 @@ class RelayVpnService : VpnService() {
      * A provider exit that stopped carrying, replaced by another from the same
      * pick. True when traffic is moving again.
      */
-    private fun switchExit(c: Client, country: String): Boolean {
+    private suspend fun switchExit(c: Client, country: String): Boolean {
+        if (OwnProxy.applied.value != null) {
+            if (awaitProxy(c)) return true
+            if (client !== c) return false
+        }
         val dead = exitAddress
         say("reconnecting: ${exitName.ifEmpty { dead }} stopped answering")
         // Out of this race and every one after it on this Client: it still
@@ -1556,6 +1656,8 @@ class RelayVpnService : VpnService() {
                 text.removePrefix("reconnecting: ").replaceFirstChar { it.uppercase() }
             text.startsWith("failed: turned-away") -> "Could not connect" to
                 com.erelay.relay.ui.turnedAwaySaid(text.removePrefix("failed: "))
+            text.startsWith("failed: ${OwnProxy.FAULT}") || text.startsWith("failed: proxy-lockdown") ->
+                "Could not connect" to com.erelay.relay.ui.ownProxySaid(text.removePrefix("failed: "))
             text.startsWith("failed: all-refused") -> "Could not connect" to
                 com.erelay.relay.ui.refusalSaid(text.removePrefix("failed: "))
                     .ifEmpty { "No server accepted just now. Try again, or pick another place." }
@@ -1564,7 +1666,7 @@ class RelayVpnService : VpnService() {
             text.startsWith("asked") -> "Connecting…" to "Asked ${asked} of $total exits"
             text.startsWith("racing") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
             text.startsWith("opening") || text.startsWith("finding") ||
-                text.startsWith("checking") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
+                text.startsWith("checking") || text.startsWith("asking") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
             else -> "Relay" to text.replaceFirstChar { it.uppercase() }
         }
     }

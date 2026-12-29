@@ -48,7 +48,8 @@ type Exit struct {
 	// Via, when set, is how the exit is reached: the user's own server in
 	// single mode, asked for a tunnel to Addr:Port, with the TLS to the exit
 	// run inside it. The server then dials the exit and the line sees only
-	// the server. Nil is a straight dial, as before.
+	// the server. Nil is a straight dial - or one through the person's own
+	// proxy, when they have set one (upstream.go).
 	Via Way
 }
 
@@ -166,7 +167,12 @@ func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
 		conn.Close()
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
-			return nil, ErrFiltered
+			err = ErrFiltered
+		}
+		// A proxy often says yes before it has tried, so an exit it cannot
+		// reach shows only here. A bad certificate is the exit's own answer.
+		if e.Via == nil && UpstreamWay() != nil && !said(err, "certificate") {
+			err = fmt.Errorf("%w: %w", ErrUpstreamNoWay, err)
 		}
 		return nil, err
 	}
@@ -180,11 +186,21 @@ func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
 // already the exit talking.
 func (e *Exit) reach(timeout time.Duration) (net.Conn, error) {
 	target := net.JoinHostPort(e.Addr, strconv.Itoa(e.Port))
-	if e.Via == nil {
+	via := e.Via
+	if via == nil {
+		via = UpstreamWay()
+	}
+	if via == nil {
 		dialer := net.Dialer{Timeout: timeout, Control: dialControl}
 		return dialer.Dial("tcp", target)
 	}
-	conn, early, err := e.Via.Open(target, timeout)
+	conn, early, err := via.Open(target, timeout)
+	if err != nil && e.Via == nil {
+		if errors.Is(err, ErrUpstream) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamNoWay, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("your relay server did not open the way to %s: %w", e.Addr, err)
 	}

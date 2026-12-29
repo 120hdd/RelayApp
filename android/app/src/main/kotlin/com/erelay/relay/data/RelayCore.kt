@@ -219,6 +219,9 @@ class RelayCore(private val app: Application) {
     private val _iranApps = MutableStateFlow<Set<String>>(emptySet())
     /** The core's list of Iranian apps, by package. Empty until read, once, off the main thread. */
     val iranApps: StateFlow<Set<String>> = _iranApps.asStateFlow()
+    private val _ownProxy = MutableStateFlow(com.erelay.relay.OwnProxy.read(app))
+    /** Settings → Your own proxy, as saved. What the core goes by is OwnProxy.applied. */
+    val ownProxy: StateFlow<ProxyPlan> = _ownProxy.asStateFlow()
     private val _splitPending = MutableStateFlow(false)
     /**
      * The split tunnel was changed while a tunnel was up, which was built with
@@ -539,12 +542,18 @@ class RelayCore(private val app: Application) {
         scope.launch { watchUpdates() }
         // Server + exit and the key, watched together: whenever either
         // changes, where the exits are judged from follows.
-        scope.launch { combine(_way, _tunnel) { _, _ -> }.collect { syncVantage() } }
+        scope.launch {
+            combine(_way, _tunnel, com.erelay.relay.OwnProxy.applied) { _, _, _ -> }.collect { syncVantage() }
+        }
+        // The person's own proxy, for the tests and the sign-ins too. Never
+        // under a tunnel: it was built without knowing whose app that is, so
+        // there a change waits for the next connect (RelayVpnService).
+        scope.launch { combine(_ownProxy, _conn) { _, c -> c.mode }.collect { useOwnProxy() } }
         whoami()
     }
 
     /** What the vantage was last set to: the server's host and how it is reached, or "". */
-    private var vantageSet = ""
+    @Volatile private var vantageSet = ""
 
     /**
      * Where the exits are judged from: the user's server while connecting
@@ -558,12 +567,16 @@ class RelayCore(private val app: Application) {
      */
     private suspend fun syncVantage() = withContext(io) {
         val cfg = if (_way.value == Way.SERVER_EXIT) relayConfig() else null
-        val want = cfg?.let { "${it.domain}|${it.transport}|${it.pin}|${it.port}" }.orEmpty()
+        // Through the person's own proxy the exits are judged by it, with a
+        // store of their own.
+        val proxied = _way.value == Way.PROVIDER && com.erelay.relay.OwnProxy.applied.value != null
+        val want = cfg?.let { "${it.domain}|${it.transport}|${it.pin}|${it.port}" } ?: if (proxied) "own proxy" else ""
         if (want == vantageSet) return@withContext
         vantageSet = want
         try { Relay.setRelayVantage(cfg) } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "vantage: ${e.message}")
         }
+        if (proxied) Relay.setProxyVantage(true)
         _quickAt.value = prefs.getLong(quickKey(), 0L)
         refreshList()
         refreshDead()
@@ -576,7 +589,56 @@ class RelayCore(private val app: Application) {
      * When Testing servers last ran from where the exits are judged now: a
      * run from this line says nothing about how stale the relay's times are.
      */
-    private fun quickKey() = if (relayed()) "quickAtRelay" else "quickAt"
+    private fun quickKey() = when {
+        relayed() -> "quickAtRelay"
+        vantageSet == "own proxy" -> "quickAtProxy"
+        else -> "quickAt"
+    }
+
+    // -- the person's own proxy ---------------------------------------------------
+
+    /** Why the core would not have it, or "". */
+    private fun useOwnProxy(changed: Boolean = false): String {
+        val mode = _conn.value.mode
+        if (mode == Mode.ON || mode == Mode.BUSY) return ""
+        if (!changed && com.erelay.relay.OwnProxy.applied.value == _ownProxy.value.takeIf { it.on }) return ""
+        return try {
+            com.erelay.relay.OwnProxy.apply(app)
+            ""
+        } catch (e: Exception) {
+            Log.w(RelayVpnService.TAG, "${e.message}")
+            ownProxyWhy(e)
+        }
+    }
+
+    private fun ownProxyWhy(e: Exception) = e.message.orEmpty().removePrefix(com.erelay.relay.OwnProxy.FAULT)
+        .trimStart(':', ' ').replaceFirstChar { it.uppercase() } + "."
+
+    fun ownProxyPassword() = com.erelay.relay.OwnProxy.password(app)
+
+    suspend fun setOwnProxy(plan: ProxyPlan, password: String): Said = withContext(io) {
+        val kept = com.erelay.relay.OwnProxy.save(app, plan, password)
+        _ownProxy.value = plan
+        val why = useOwnProxy(changed = true)
+        when {
+            why.isNotEmpty() -> Said.no(why)
+            !kept -> Said.no("This phone would not store the password.")
+            else -> Said.OK
+        }
+    }
+
+    /** As the screen closes, when its own scope is gone. */
+    fun keepOwnProxy(plan: ProxyPlan, password: String) { scope.launch { setOwnProxy(plan, password) } }
+
+    /** Whether it is there, and whether anything abroad answers through it. */
+    suspend fun testOwnProxy(plan: ProxyPlan, password: String): Said = withContext(io) {
+        try {
+            val ms = Relay.testUpstream(plan.kind, plan.host, plan.port.toLong(), plan.user, password, 12_000L)
+            Said(true, "It works. An answer came back through it in $ms ms.")
+        } catch (e: Exception) {
+            Said.no(ownProxyWhy(e))
+        }
+    }
 
     /**
      * The service's companion, read into [conn].
@@ -1688,7 +1750,7 @@ class RelayCore(private val app: Application) {
         val check = if (code == QUICK) "tls" else "login"
         // From the server, each exit has the Shadowsocks leg in front of it,
         // so the waits are a little longer - as on the desktop.
-        val relayed = relayed()
+        val relayed = relayed() || vantageSet == "own proxy"
         val wait = if (relayed) maxOf(timeoutMs, if (code == QUICK) 6000L else 8000L) else timeoutMs
         if (_reach.value.running) return Said.no("A test is already running.")
         if (otherVpn()) {
@@ -1762,7 +1824,7 @@ class RelayCore(private val app: Application) {
             }
             if (code == QUICK && answer.optBoolean("ok") && !answer.optBoolean("cancelled")) {
                 val now = System.currentTimeMillis()
-                prefs.edit().putLong(if (answer.optBoolean("relay")) "quickAtRelay" else "quickAt", now).apply()
+                prefs.edit().putLong(quickKey(), now).apply()
                 _quickAt.value = now
             }
             val finished = code == QUICK && answer.optBoolean("ok") && !answer.optBoolean("cancelled") &&
@@ -3663,6 +3725,8 @@ class RelayCore(private val app: Application) {
                 RelayVpnService.seenCountry.let { if (it.isEmpty()) "" else ", comes out in $it" },
             "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
                 "apps ${s.apps.joinToString(" ").ifEmpty { "none" }}, sites ${s.domains.joinToString(" ").ifEmpty { "none" }}",
+            "Own proxy" to _ownProxy.value.let { p -> if (!p.on) "off" else
+                "${p.label}, port ${p.port}, left out: ${com.erelay.relay.OwnProxy.carriers.value.joinToString(" ").ifEmpty { "nothing" }}" },
             "Leak protection" to onOff(_webrtcGuard.value),
             "Reach the local network" to onOff(_allowLan.value),
         ) + com.erelay.relay.Journal.networks(app)

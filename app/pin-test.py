@@ -244,6 +244,107 @@ finally:
     upstream.choose('system')
 
 
+#------------------------------------------ a SOCKS5 proxy of the person's own
+
+print()
+print('a proxy that speaks SOCKS5')
+
+import socket  # noqa: E402
+import threading  # noqa: E402
+
+
+def proxy(*speaks, no=False):
+    """A proxy that answers in the kinds given, and echoes."""
+    srv = socket.create_server(('127.0.0.1', 0))
+    asked = []
+
+    def one(conn):
+        with conn:
+            first = conn.recv(1)
+            if first == b'\x05' and 'socks5' in speaks:
+                conn.recv(2)
+                conn.sendall(b'\x05\0')
+                want = conn.recv(300)
+                if not want:
+                    return
+                asked.append(want[5:-2].decode())
+                conn.sendall((b'\x05\x04' if no else b'\x05\0')
+                             + b'\0\x01' + bytes(6))
+            elif first == b'C' and 'http' in speaks:
+                asked.append(conn.recv(4096).split(b' ')[1].decode())
+                conn.sendall(b'HTTP/1.1 502 no\r\n\r\n' if no
+                             else b'HTTP/1.1 200 OK\r\n\r\n')
+            elif first == b'\x05' and 'http' in speaks:
+                conn.recv(4096)       # an HTTP one waits for the rest
+                conn.settimeout(1)
+                try:
+                    conn.recv(1)
+                except OSError:
+                    pass
+                return
+            else:
+                return
+            if not no:
+                conn.sendall(b'echo:' + conn.recv(100))
+
+    def run():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=one, args=(conn,), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return srv.getsockname()[1], asked
+
+
+socks, socks_asked = proxy('socks5')
+http, _ = proxy('http')
+mixed, _ = proxy('http', 'socks5')
+shut, _ = proxy('http', 'socks5', no=True)
+for name, port, kind, want in [
+        ('SOCKS5 asked as itself', socks, 'socks5', 'ok'),
+        ('HTTP asked as itself', http, 'http', 'ok'),
+        ('SOCKS5 taken for HTTP', socks, 'http', 'is-socks5'),
+        ('HTTP taken for SOCKS5', http, 'socks5', 'is-http'),
+        ('both on one port, as HTTP', mixed, 'http', 'ok'),
+        ('both on one port, as SOCKS5', mixed, 'socks5', 'ok'),
+        ('one that reaches nothing, as HTTP', shut, 'http', 'refused'),
+        ('one that reaches nothing, as SOCKS5', shut, 'socks5', 'refused')]:
+    check(name, pin.proxy_answer(port, kind=kind, timeout=2), want)
+
+check('the plan says which kind it is, and what to change',
+      [(b['answer'], b['say'].endswith('Change the proxy type to SOCKS5.'))
+       for b in pin.Pin().blockers(box, box + 'x', 'proxy', socks)
+       if b['kind'] == 'no-proxy'], [('is-socks5', True)])
+
+import socksbridge  # noqa: E402
+
+bridge = socksbridge.port_for(socks)
+check('one bridge a proxy', socksbridge.port_for(socks), bridge)
+with socket.create_connection(('127.0.0.1', bridge)) as sock:
+    sock.sendall(b'CONNECT api.example.com:443 HTTP/1.1\r\n\r\nhello')
+    got = b''
+    while b'echo:hello' not in got:
+        more = sock.recv(100)
+        if not more:
+            break
+        got += more
+check('CONNECT through the bridge, and what came with it', got,
+      b'HTTP/1.1 200 OK\r\n\r\necho:hello')
+check('the proxy was asked for the name', socks_asked[-1], 'api.example.com')
+check('a proxy that will not is said over HTTP',
+      pin.proxy_answer(socksbridge.port_for(shut), timeout=3), 'refused')
+
+try:
+    upstream.choose('proxy', socks, 'socks5')
+    check('the fetchers are told the real port, and given the bridge',
+          upstream.ways()[0][0::2],
+          (f'via 127.0.0.1:{socks}', ('127.0.0.1', bridge)))
+finally:
+    upstream.choose('system')
+
+
 print()
 print(', '.join(failed) + ' failed' if failed else 'all pass')
 raise SystemExit(1 if failed else 0)

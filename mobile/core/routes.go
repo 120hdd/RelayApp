@@ -8,17 +8,19 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
-// Four ways to reach a provider's API from a line that is filtering it.
+// Five ways to reach a provider's API from a line that is filtering it.
 //
 // The order is the point: through whatever is already carrying traffic, then
-// straight at it, then through an exit of an account that already works
+// through the person's own proxy if they set one (upstream.go), then straight
+// at it, then through an exit of an account that already works
 // (helper.go), then at an address found over DNS-over-HTTPS with the name
-// still on the handshake. The desktop has the first, second and fourth.
+// still on the handshake. The desktop has all but the helper.
 //
 // That last one is the opposite of what exit.go does, and deliberately.
 // exit.go goes to great trouble to prove a name without ever sending it,
@@ -187,6 +189,14 @@ func Routes(ctx context.Context, host string, timeout time.Duration) func() (Rou
 	default:
 		queue = append(queue, line)
 	}
+	up := UpstreamWay()
+	if up != nil {
+		at := 0
+		if w != nil {
+			at = 1
+		}
+		queue = slices.Insert(queue, at, Route{How: "proxy", Client: through(up, timeout)})
+	}
 	looked := false
 
 	return func() (Route, bool) {
@@ -195,6 +205,8 @@ func Routes(ctx context.Context, host string, timeout time.Duration) func() (Rou
 			asker := directWithin(lineSetup, timeout)
 			if w != nil {
 				asker = through(w, timeout)
+			} else if up != nil {
+				asker = through(up, timeout)
 			}
 			// Two of its three addresses can be dead sockets as well.
 			ctx, cancel := context.WithTimeout(ctx, 2*lineSetup)

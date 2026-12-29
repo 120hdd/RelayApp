@@ -114,6 +114,9 @@ var (
 			at, name = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort())), s.Name
 		}
 		if via := reachVia(); via != nil {
+			return atServer(helloThrough(via, at, name, timeout))
+		}
+		if via := UpstreamWay(); via != nil {
 			return helloThrough(via, at, name, timeout)
 		}
 		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(

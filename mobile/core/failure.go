@@ -37,6 +37,8 @@ func FailureKind(err error) string {
 	switch {
 	case strings.Contains(said, REFUSED):
 		return "refused"
+	case errors.Is(err, ErrUpstreamNoWay):
+		return "not reached through your proxy"
 	case errors.Is(err, ErrFiltered):
 		return "filtered"
 	case is(syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN):

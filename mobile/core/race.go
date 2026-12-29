@@ -175,6 +175,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 	// will read again.
 	found := make(chan Winner, width)
 	feed := make(chan Server)
+	broken := make(chan error, 1)
 
 	// Who said 407, per provider: the difference between "the line" and "the
 	// account", which an all-refused alone cannot tell apart.
@@ -206,6 +207,15 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 				}
 				if err != nil {
 					if ctx.Err() != nil {
+						return
+					}
+					// The person's own proxy is what failed: no other exit
+					// would be reached either, and none is to blame.
+					if errors.Is(err, ErrUpstream) {
+						select {
+						case broken <- err:
+						default:
+						}
 						return
 					}
 					keepFailure(s, err)
@@ -250,6 +260,8 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 	case w := <-found:
 		resting.accepted(w.Server, logins)
 		return w, nil
+	case err := <-broken:
+		return Winner{}, err
 	case <-exhausted:
 		// One last look: a winner posted in the same moment the last worker
 		// finished would otherwise be dropped on the floor.
@@ -258,6 +270,11 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 			resting.accepted(w.Server, logins)
 			return w, nil
 		default:
+			select {
+			case err := <-broken:
+				return Winner{}, err
+			default:
+			}
 			// Every worker has stopped: nothing else writes to these.
 			asked := int(atomic.LoadInt64(&done))
 			resting.refused(refusers, logins)

@@ -135,6 +135,26 @@ of an account that already works (`helper.go`).
   do not rename the branch or the file.
 - A new class Go calls into for this needs its `-keep` line too, as below.
 
+## The person's own proxy (SOCKS5 or HTTP, in front of the exits)
+
+- Android: it is applied in one place, `Exit.reach` in `mobile/core/exit.go`,
+  and only when the exit has no `Via`, so the user's relay server is dialled
+  without it. Dial an exit any other way and that dial goes around the proxy.
+- Its own faults are `ErrUpstream` (`upstream.go`): the race stops at the
+  first, and a running tunnel waits for the proxy (`awaitProxy`) instead of
+  setting its server aside.
+- The app that runs the proxy has to be out of the tunnel, or its connections
+  come back to it for ever. `OwnProxy.kt` finds it: from Android 10 by
+  `getConnectionOwnerUid` between `establish()` and `startTunnel`, asked as
+  (proxy's address, ours), never the other way round; below that from
+  `/proc/net/tcp`. -1 means not inside. `splitInto` leaves it out in every mode.
+- A change under a running tunnel waits for the next connect: that tunnel was
+  built without knowing whose app the proxy is.
+- Phones only, not a TV: the user's choice.
+- Desktop: `VIA` in `core/ovpn-proxy.py` speaks both kinds. urllib and the pin
+  scripts speak only HTTP, so for a SOCKS5 one they get `app/socksbridge.py`.
+  The connection itself must not go by the bridge: it ends with the window.
+
 ## The tunnel on Android
 
 - sing-tun never tells its reader to stop, so the VPN stayed up after

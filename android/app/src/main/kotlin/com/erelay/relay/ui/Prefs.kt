@@ -63,6 +63,7 @@ private enum class Screen(val title: String, val note: String) {
     CONNECTION("Your own server", "your own tunnel, and what it leaves alone"),
     ROUTING("Routing", "split tunnel, always-on, the local network"),
     RELAY("Upstream relay server", "your server between you and the exit"),
+    PROXY("Your own proxy", "another app's proxy, on the way to the servers"),
     APPS("Apps", ""),
     SITES("Sites", ""),
     IRAN("Iranian sites", ""),
@@ -147,6 +148,7 @@ fun Prefs(
             }
             Screen.CONNECTION -> Connection(core, tunnel, allowLan)
             Screen.RELAY -> RelayScreen(core, tunnel)
+            Screen.PROXY -> OwnProxyScreen(core)
             Screen.ROUTING -> RoutingScreen(core, allowLan, onApps = { screen = Screen.APPS },
                 onSites = { screen = Screen.SITES }, onIran = { screen = Screen.IRAN })
             Screen.APPS -> SplitAppsScreen(core)
@@ -193,6 +195,10 @@ private fun Menu(
         RowLine()
         SRow(Screen.RELAY.title, if (tunnel.ready) tunnel.domain else Screen.RELAY.note, Glyph.tower,
             tag = if (tunnel.ready) "key" else null, tagTeal = true) { go(Screen.RELAY) }
+        RowLine()
+        val proxy by core.ownProxy.collectAsStateWithLifecycle()
+        SRow(Screen.PROXY.title, if (proxy.on) "${proxy.label} at ${proxy.host}:${proxy.port}" else Screen.PROXY.note,
+            Glyph.port, tag = if (proxy.on) "on" else null, tagTeal = true) { go(Screen.PROXY) }
         RowLine()
         if (com.erelay.relay.data.OWN_SERVER) {
             SRow(Screen.CONNECTION.title, "a server of yours, and the way into it", Glyph.tower) {

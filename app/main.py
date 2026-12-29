@@ -650,6 +650,8 @@ UPSTREAM_SAYS = {
     'none': 'nothing is listening on the proxy set in Settings → Proxy',
     'auth': 'the proxy set in Settings → Proxy wants a password',
     'refused': 'the proxy set in Settings → Proxy will not open a connection',
+    'is-socks5': 'the proxy set in Settings → Proxy speaks SOCKS5, not HTTP',
+    'is-http': 'the proxy set in Settings → Proxy speaks HTTP, not SOCKS5',
 }
 
 
@@ -4020,7 +4022,8 @@ class Api:
         engine whether the exits are reached that way too - the bolt's test
         has to ask them the way connecting will."""
         upstream.choose(self._settings.get('pinRoute', 'system'),
-                        pin.clean_port(self._settings.get('pinPort')))
+                        pin.clean_port(self._settings.get('pinPort')),
+                        pin.clean_kind(self._settings.get('pinKind')))
         # And through Relay itself first, whenever it is connected.
         upstream.relay_through(self._relay_port)
         info = self._engine.exit_info or {}
@@ -4033,6 +4036,7 @@ class Api:
 
     def _upstream_via(self):
         """The proxy the exits are reached through, as (host, port), or None.
+        With 'socks5' after them when the proxy named is one.
 
         None unless Settings says the proxy is for the connection too, and
         None for Direct. For System, whatever Windows is set to - except
@@ -4045,6 +4049,8 @@ class Api:
         route = self._settings.get('pinRoute', 'system')
         if route == 'proxy':
             found = ('127.0.0.1', pin.clean_port(self._settings.get('pinPort')))
+            if pin.clean_kind(self._settings.get('pinKind')) == 'socks5':
+                found += ('socks5',)
         elif route != 'system':
             return None
         else:
@@ -4089,6 +4095,7 @@ class Api:
         """
         return {'route': self._settings.get('pinRoute', 'system'),
                 'port': pin.clean_port(self._settings.get('pinPort')),
+                'kind': pin.clean_kind(self._settings.get('pinKind')),
                 'max_ips': pin.clean_max_ips(self._settings.get('pinMaxIps')),
                 'test': bool(self._settings.get('pinTest', True))}
 
@@ -4125,7 +4132,7 @@ class Api:
         return plan
 
     def setPinRoute(self, route=None, port=None, maxIps=None, test=None,
-                    use=None):
+                    use=None, kind=None):
         """Kept between runs. Each argument left out is left alone, for the
         same reason the sweep's choices are: the page sends one change at a
         time, and resending the others from an answer still in flight is how
@@ -4136,6 +4143,8 @@ class Api:
             self._settings.pop('pinRouteAuto', None)
         if port is not None:
             self._settings['pinPort'] = pin.clean_port(port)
+        if kind in ('http', 'socks5'):
+            self._settings['pinKind'] = kind
         if maxIps is not None:
             self._settings['pinMaxIps'] = pin.clean_max_ips(maxIps)
         if test is not None:
@@ -4203,6 +4212,7 @@ class Api:
                 found = pin.find_port()
                 if found:
                     self._settings['pinPort'] = found
+                    self._settings['pinKind'] = 'http'
             return True
         route, port = pin.auto_route(self._settings.get('pinPort')
                                      or pin.DEFAULT_PORT)
@@ -4210,6 +4220,7 @@ class Api:
         self._settings['pinRouteAuto'] = True
         if port:
             self._settings['pinPort'] = port
+            self._settings['pinKind'] = 'http'
         _log_line('setup.log', 'lookups go '
                   + (route or 'by the Windows proxy setting')
                   + (f' (127.0.0.1:{port})' if port else ''))
@@ -5906,8 +5917,9 @@ class Api:
             self._engine.via = (None if route == 'direct'
                                 else self._upstream_via())
             if self._engine.via:
-                host, port = self._engine.via
-                answer = pin.proxy_answer(port, host)
+                host, port, *kind = self._engine.via
+                answer = pin.proxy_answer(port, host,
+                                          kind=kind[0] if kind else 'http')
                 if answer not in ('ok', 'slow'):
                     raise RuntimeError(
                         f'upstream-proxy: {UPSTREAM_SAYS[answer]} '

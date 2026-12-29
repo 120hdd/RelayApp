@@ -240,7 +240,7 @@ func (r serverExitRun) best(cands []core.Server, tries int) (*Result, error) {
 // that answered the server and carried nothing is throttled there, and its
 // row says so rather than staying green.
 func noteCarried(carried map[string]float64) {
-	if core.VantageName() == "" || len(carried) == 0 {
+	if !core.FromServer() || len(carried) == 0 {
 		return
 	}
 	reach := core.LoadReach()
@@ -387,7 +387,7 @@ func reachedFromServer(pool []core.Server, way core.Way, want int, timeout time.
 			reach[s.File] = rec
 		}
 	}
-	if core.VantageName() != "" {
+	if core.FromServer() {
 		_ = core.SaveReach(reach)
 	}
 	return alive, why

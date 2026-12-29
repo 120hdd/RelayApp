@@ -1465,9 +1465,20 @@
                   aria-pressed="false">Direct</button>
         </div>
       </div>
+      <div class="srow" id="pinKindStep">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-swap"/></svg>
+        <span class="srow__copy"><b>Proxy type</b><small>one without a password</small></span>
+        <div class="seg seg--mini" id="pinKind" data-kind="http">
+          <i class="seg__slide" aria-hidden="true"></i>
+          <button class="seg__opt" type="button" data-kind="http"
+                  aria-pressed="true">HTTP</button>
+          <button class="seg__opt" type="button" data-kind="socks5"
+                  aria-pressed="false">SOCKS5</button>
+        </div>
+      </div>
       <label class="srow" id="pinPortWrap">
         <svg class="ico srow__ico" aria-hidden="true"><use href="#i-socket"/></svg>
-        <span class="srow__copy"><b>Proxy port</b><small>127.0.0.1 &middot; HTTP, no password</small></span>
+        <span class="srow__copy"><b>Proxy port</b><small>on this PC, 127.0.0.1</small></span>
         <input class="field__in mono portin" id="pinPort" type="text"
                inputmode="numeric" maxlength="5" placeholder="10808"
                autocomplete="off" spellcheck="false" aria-label="Proxy port">

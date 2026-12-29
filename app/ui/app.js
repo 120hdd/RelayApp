@@ -4154,6 +4154,7 @@ function lockPin(locked) {
     $(id).disabled = locked;
   }
   for (const b of $('pinRoute').querySelectorAll('.seg__opt')) b.disabled = locked;
+  for (const b of $('pinKind').querySelectorAll('.seg__opt')) b.disabled = locked;
 }
 
 /* The reason a config produced nothing, in the width there is for it. The
@@ -4363,6 +4364,11 @@ function paintPinPlan(plan) {
     b.setAttribute('aria-pressed', String(b.dataset.route === plan.route));
   }
   $('pinPortWrap').hidden = plan.route !== 'proxy';
+  $('pinKindStep').hidden = plan.route !== 'proxy';
+  $('pinKind').dataset.kind = plan.kind;
+  for (const b of $('pinKind').querySelectorAll('.seg__opt')) {
+    b.setAttribute('aria-pressed', String(b.dataset.kind === plan.kind));
+  }
   $('pinRoute').dataset.route = plan.route;
   paintProxyUse(plan);
   // Never while it is being typed in: the answer to a keystroke arrives after
@@ -5692,6 +5698,15 @@ $('pinRoute').addEventListener('click', async (e) => {
   $('pinRoute').dataset.route = opt.dataset.route;
   paintPinPlan(await window.pywebview.api.setPinRoute(opt.dataset.route));
   if (opt.dataset.route !== 'direct') checkPinProxy();
+});
+
+$('pinKind').addEventListener('click', async (e) => {
+  const opt = e.target.closest('.seg__opt');
+  if (!opt || state.pinning) return;
+  $('pinKind').dataset.kind = opt.dataset.kind;
+  paintPinPlan(await window.pywebview.api.setPinRoute(
+    null, null, null, null, null, opt.dataset.kind));
+  checkPinProxy();
 });
 
 $('proxyUse').addEventListener('click', async (e) => {

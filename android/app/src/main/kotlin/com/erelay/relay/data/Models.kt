@@ -284,6 +284,22 @@ enum class SplitMode(val key: String, val label: String) {
     }
 }
 
+/** Settings → Your own proxy, as it is kept (OwnProxy.kt). Its password is in Secrets. */
+data class ProxyPlan(
+    val on: Boolean = false,
+    val kind: String = SOCKS,
+    val host: String = "127.0.0.1",
+    val port: Int = 10808,
+    val user: String = "",
+) {
+    val label get() = if (kind == HTTP) "HTTP" else "SOCKS5"
+
+    companion object {
+        const val SOCKS = "socks5"
+        const val HTTP = "http"
+    }
+}
+
 /** Settings → Split tunnel, as the prefs hold it. */
 data class SplitPlan(
     val mode: SplitMode = SplitMode.OFF,

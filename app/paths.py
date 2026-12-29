@@ -427,7 +427,8 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
     the loopback, so the command line says what the process is doing.
 
     `via` is (host, port) of the person's own proxy when the exit is to be
-    reached through it rather than straight from this line.
+    reached through it rather than straight from this line, with 'socks5'
+    after them when it is not an HTTP one.
 
     `exit_at` is the port the exit answers on, where the caller has its
     config to read it from (exit_port).
@@ -446,7 +447,8 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
     if tunnel:
         return head + ['--tunnel', tunnel, '--port', str(port), '--quiet'] + rules
     if via:
-        rules += ['--via', f'{via[0]}:{via[1]}']
+        kind = f'{via[2]}://' if len(via) > 2 else ''
+        rules += ['--via', f'{kind}{via[0]}:{via[1]}']
     exit_at = exit_at or exit_port(host)
     if exit_at != 443:
         rules += ['--exit-port', str(exit_at)]

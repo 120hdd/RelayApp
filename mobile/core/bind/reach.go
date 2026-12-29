@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/ERelay/ovpn-pin/mobile/core"
@@ -92,6 +93,10 @@ func (c *Client) TestReach(code string, timeoutMs, width int, check string, p Re
 			return refused("Your relay did not answer, so nothing could be tested through it: " +
 				err.Error())
 		}
+	} else if err := CheckUpstream(5000); err != nil {
+		// The person's own proxy, the same: closed, it is not the servers.
+		return refused("Your proxy could not be used, so nothing was tested: " +
+			strings.TrimPrefix(err.Error(), "upstream-proxy: ") + ".")
 	}
 
 	tested, total, ok, refusedBy, cancelled, err := core.TestReach(
@@ -108,7 +113,7 @@ func (c *Client) TestReach(code string, timeoutMs, width int, check string, p Re
 		Refused   int  `json:"refused"`
 		Cancelled bool `json:"cancelled"`
 		Relay     bool `json:"relay"`
-	}{true, tested, total, ok, refusedBy, cancelled, core.VantageName() != ""})
+	}{true, tested, total, ok, refusedBy, cancelled, core.FromServer()})
 	if mErr != nil {
 		return refused(mErr.Error())
 	}

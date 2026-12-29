@@ -363,7 +363,8 @@ def read_auth(path):
 #------------------------------------------------------------------- upstream
 
 # A proxy of the person's own that every exit is reached through, as
-# (host, port), or None to dial exits straight from this line.
+# (host, port) for an HTTP one, (host, port, 'socks5') for the other kind, or
+# None to dial exits straight from this line.
 #
 # For a line that blocks the exits' addresses outright but leaves a tool
 # like v2rayN working: this one then asks that one to open the road, and
@@ -372,9 +373,51 @@ def read_auth(path):
 # without it. The proxy in between sees a TCP stream to an address and
 # nothing more.
 #
-# HTTP CONNECT only, because that is the port every one of those tools
-# serves without a password and the one the window's port check asks.
+# HTTP CONNECT or SOCKS5, without a password: the two ports those tools serve.
 VIA = None
+
+
+def _exactly(sock, n):
+    got = b''
+    while len(got) < n:
+        chunk = sock.recv(n - len(got))
+        if not chunk:
+            raise OSError('hung up')
+        got += chunk
+    return got
+
+
+def socks5_open(sock, host, port, where):
+    """Asks the SOCKS5 proxy on the other end of `sock` for host:port. Past
+    this the socket is a byte pipe to it. A name is sent as a name, for the
+    proxy to look up. Also what app/socksbridge.py goes by."""
+    try:
+        sock.sendall(b'\x05\x01\x00')
+        version, method = _exactly(sock, 2)
+        if version != 5:
+            raise OSError(f'the proxy {where} does not speak SOCKS5')
+        if method != 0:
+            raise OSError(f'the proxy {where} wants a password')
+        try:
+            to = b'\x01' + socket.inet_aton(host) if host.count('.') == 3 \
+                else b'\x04' + socket.inet_pton(socket.AF_INET6, host)
+        except OSError:
+            name = host.encode('idna')
+            to = b'\x03' + bytes([len(name)]) + name
+        sock.sendall(b'\x05\x01\x00' + to + port.to_bytes(2, 'big'))
+        _, reply, _, kind = _exactly(sock, 4)
+        if reply != 0:
+            raise OSError(f'the proxy {where} would not open the way '
+                          f'(SOCKS5 answer {reply})')
+        # The address it left from, which is nothing to us, but is in the way.
+        size = {1: 4, 4: 16}.get(kind)
+        _exactly(sock, (size if size else _exactly(sock, 1)[0]) + 2)
+    except OSError as e:
+        said = str(e)
+        if said.startswith('the proxy '):
+            raise
+        raise OSError(f'the proxy {where} did not finish SOCKS5 '
+                      f'({said})') from None
 
 
 def dial(ip, port, timeout=20, bind=None):
@@ -390,11 +433,14 @@ def dial(ip, port, timeout=20, bind=None):
             source_address=(bind, 0) if bind else None)
     where = f'{VIA[0]}:{VIA[1]}'
     try:
-        sock = socket.create_connection(VIA, timeout=timeout)
+        sock = socket.create_connection(VIA[:2], timeout=timeout)
     except OSError as e:
         raise OSError(f'the proxy {where} is not answering ({e})') from None
     try:
         sock.settimeout(timeout)
+        if VIA[2:] == ('socks5',):
+            socks5_open(sock, ip, port, where)
+            return sock
         sock.sendall(f'CONNECT {ip}:{port} HTTP/1.1\r\n'
                      f'Host: {ip}:{port}\r\n\r\n'.encode())
         head = b''
@@ -5976,10 +6022,11 @@ def main():
                         'machine - the local end of a tunnel to your own server -\n'
                         'instead of dialling an exit. No certificate check and no\n'
                         'credentials: that hop does not leave the machine.')
-    p.add_argument('--via', metavar='HOST:PORT',
-                   help='reach the exit through an HTTP proxy of your own - '
+    p.add_argument('--via', metavar='[socks5://]HOST:PORT',
+                   help='reach the exit through a proxy of your own - '
                         'v2rayN, Clash, Nekoray - for a line that blocks the '
-                        "exits' addresses. TLS to the exit stays end to end")
+                        "exits' addresses. HTTP unless it says socks5://. "
+                        'TLS to the exit stays end to end')
     p.add_argument('--auth', default=os.path.join(ROOT, '.ovpn-auth'),
                    help='file holding username and password, one per line')
     # OVPN_OUT_DIR is how the rest of the repo is told which folder to act on
@@ -6088,12 +6135,14 @@ def main():
 
     if args.via:
         global VIA
-        vhost, _, vport = args.via.rpartition(':')
-        if not vport.isdigit():
+        kind, _, vaddr = args.via.rpartition('://')
+        vhost, _, vport = vaddr.rpartition(':')
+        if not vport.isdigit() or kind not in ('', 'http', 'socks5'):
             die(f'{args.via!r} is not a host and port',
                 'It looks like  --via 127.0.0.1:10809  - the HTTP port of '
-                'your own proxy.')
-        VIA = (vhost or '127.0.0.1', int(vport))
+                'your own proxy - or  --via socks5://127.0.0.1:10808')
+        VIA = (vhost or '127.0.0.1', int(vport)) + (
+            ('socks5',) if kind == 'socks5' else ())
 
     # A tunnel is already up and already abroad; there is no exit to choose,
     # no certificate to pin and no account to authenticate. Everything the
