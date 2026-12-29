@@ -70,6 +70,13 @@ type Split struct {
 	// guardAll: every app's straight-out UDP is held back, not only guard's.
 	guardAll bool
 
+	// Action routing (routing.go): presets and custom rules that can
+	// proxy, direct or block regardless of the split mode.
+	blockAds      bool
+	torrentDirect bool
+	blockUDP443   bool
+	routeRules    []routeRule
+
 	// The resolver of the line underneath, for names that go straight out.
 	// Asked directly rather than through the exit, because a name that is
 	// going to be reached from here should be answered as seen from here:
@@ -178,7 +185,13 @@ func NewSplitIran(mode string, iran bool, off, own, entries []string, uids []int
 // nothing" through the exit would be a VPN that carries nothing, and the
 // window says so before it gets here.
 func (s *Split) Active() bool {
-	if s == nil || s.mode == SplitOff {
+	if s == nil {
+		return false
+	}
+	if s.HasRouteRules() {
+		return true
+	}
+	if s.mode == SplitOff {
 		return false
 	}
 	return len(s.names) > 0 || len(s.nets) > 0 || len(s.uids) > 0
@@ -195,11 +208,15 @@ func (s *Split) Mode() string {
 // NeedsName is whether a connection's name can change the answer - that is,
 // whether any names are listed. Without any, peeking at a ClientHello would
 // cost every connection a read for nothing.
-func (s *Split) NeedsName() bool { return s.Active() && len(s.names) > 0 }
+func (s *Split) NeedsName() bool {
+	return s.Active() && ((s.mode != SplitOff && len(s.names) > 0) || s.NeedsRouteName())
+}
 
 // NeedsOwner is whether the app behind a connection can change the answer.
 // Asking costs a binder call per connection, so only when it can.
-func (s *Split) NeedsOwner() bool { return s.Active() && len(s.uids) > 0 }
+func (s *Split) NeedsOwner() bool {
+	return s.Active() && ((s.mode != SplitOff && len(s.uids) > 0) || s.NeedsRouteOwner())
+}
 
 // NameListed is whether a name, or any domain above it, is on the list.
 func (s *Split) NameListed(name string) bool {
@@ -291,7 +308,7 @@ func (s *Split) UidListed(uid int) bool {
 // Direct turns "is it listed" into "does it go around the exit", which is
 // the same question asked the right way round for each mode.
 func (s *Split) Direct(listed bool) bool {
-	if !s.Active() {
+	if !s.Active() || s.mode == SplitOff {
 		return false
 	}
 	if s.mode == SplitBypass {
@@ -307,7 +324,13 @@ func (s *Split) Direct(listed bool) bool {
 // forged one for anything filtered here. Through the exit, every answer is
 // the true one, and the direct connections that follow work just as well.
 func (s *Split) DirectDNS(name string) bool {
-	return s.Active() && s.mode == SplitBypass && s.NameListed(name)
+	if !s.Active() {
+		return false
+	}
+	if a, ok := s.DNSAction(name); ok {
+		return a == RouteDirect
+	}
+	return s.mode == SplitBypass && s.NameListed(name)
 }
 
 // Resolver is the line's own resolver, when the platform said what it was.

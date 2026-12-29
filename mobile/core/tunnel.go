@@ -287,19 +287,28 @@ type handler Tunnel
 // Split tunnelling is the one way a UDP flow is let through: one that goes
 // around the exit has nothing stopping it, and NewPacketConnectionEx carries
 // it on the phone's own line.
-func (h *handler) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, _ []byte) tun.FlowVerdict {
+func (h *handler) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, first []byte) tun.FlowVerdict {
 	if destination.Port() == 53 {
 		return tun.FlowVerdict{Action: tun.ActionHijackDNS}
 	}
 	if network == ipProtoUDP {
-		if s := (*Tunnel)(h).Split(); s != nil && h.udpGoesStraight(s, source, destination) {
-			// WebRTC leak protection: a browser's UDP straight out is how a
-			// page's STUN server learns this line's own address.
-			if s.GuardsAll() || (s.Guards() && s.Guarded(ownerOf(ipProtoUDP, source.String(), destination.String()))) {
-				h.droppedUDP(destination, "leak protection")
+		if s := (*Tunnel)(h).Split(); s != nil {
+			action, exempt := h.decideUDP(s, source, destination, first)
+			if action == RouteBlock {
+				h.droppedUDP(destination, "blocked by a routing rule")
 				return tun.FlowVerdict{Action: tun.ActionDrop}
 			}
-			return tun.FlowVerdict{Action: tun.ActionAccept}
+			if action == RouteDirect {
+				// WebRTC leak protection: a browser's UDP straight out is how a
+				// page's STUN server learns this line's own address. A custom
+				// direct rule or torrent-direct asked for the bare line, so
+				// those flows are exempt.
+				if !exempt && (s.GuardsAll() || (s.Guards() && s.Guarded(ownerOf(ipProtoUDP, source.String(), destination.String())))) {
+					h.droppedUDP(destination, "leak protection")
+					return tun.FlowVerdict{Action: tun.ActionDrop}
+				}
+				return tun.FlowVerdict{Action: tun.ActionAccept}
+			}
 		}
 		h.droppedUDP(destination, "an exit carries no UDP")
 		return tun.FlowVerdict{Action: tun.ActionDrop}
@@ -391,6 +400,7 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 	// read again.
 	var (
 		straight bool
+		blocked  bool
 		held     []byte
 		peeked   bool
 	)
@@ -402,7 +412,9 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 		} else {
 			name = destination.AddrString()
 		}
-		straight, held, sni = h.goesStraight(conn, s, source, destination, name)
+		var action RouteAction
+		action, held, sni = h.decideTCP(conn, s, source, destination, name)
+		straight, blocked = action == RouteDirect, action == RouteBlock
 		peeked = held != nil
 		if sni != "" {
 			sni = net.JoinHostPort(sni, strconv.Itoa(int(destination.Port)))
@@ -412,6 +424,12 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 	}
 	if straight {
 		seen.way = "line"
+	}
+	if blocked {
+		h.hosts.closed(row)
+		err := errors.New("blocked by a routing rule")
+		seen.failed(err)
+		return err
 	}
 
 	var (

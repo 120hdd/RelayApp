@@ -46,6 +46,11 @@ func SplitIranCheckJSON(text, off, own string) (out string) {
 // it cannot be one - for the settings screen to say before it is saved.
 func SplitNormalize(entry string) (string, error) { return core.NormalizeSplitEntry(entry) }
 
+// RoutingNormalize is one custom routing rule in the form it is kept in:
+// "direct example.com", "block ads.example", "proxy 5.6.0.0/16" or
+// "direct app:org.example.app".
+func RoutingNormalize(rule string) (string, error) { return core.NormalizeRouteRule(rule) }
+
 // Owner is the uid behind a connection, from the platform - the phone's
 // ConnectivityManager.getConnectionOwnerUid. -1 when it will not say.
 type Owner interface {
@@ -91,7 +96,11 @@ func SetOwner(o Owner) {
 //	           the browsers, while leak protection is on - or "*" for
 //	           every app
 //	directDns  the line's own resolver, "" when the phone could not find it
-func (c *Client) SetSplit(mode string, iran bool, iranOff string, iranOwn string, entries string, uids string, guarded string, directDns string) error {
+//	blockAds, torrentDirect, blockUdp443
+//	           the routing presets (core/routing.go)
+//	rules      custom routing rules, one a line, app rules already turned
+//	           into uid rules by the platform
+func (c *Client) SetSplit(mode string, iran bool, iranOff string, iranOwn string, entries string, uids string, guarded string, directDns string, blockAds bool, torrentDirect bool, blockUdp443 bool, rules string) error {
 	ids, err := uidList(uids)
 	if err != nil {
 		return err
@@ -107,6 +116,12 @@ func (c *Client) SetSplit(mode string, iran bool, iranOff string, iranOwn string
 	s, err := core.NewSplitIran(mode, iran, strings.Split(iranOff, "\n"), strings.Split(iranOwn, "\n"),
 		strings.Split(entries, "\n"), ids, directDns)
 	if err != nil {
+		return err
+	}
+	if err := s.SetRouting(core.RoutingOptions{
+		BlockAds: blockAds, TorrentDirect: torrentDirect, BlockUDP443: blockUdp443,
+		Rules: strings.Split(rules, "\n"),
+	}); err != nil {
 		return err
 	}
 	s.Guard(held)

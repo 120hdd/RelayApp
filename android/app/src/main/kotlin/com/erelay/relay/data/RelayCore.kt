@@ -2899,6 +2899,10 @@ class RelayCore(private val app: Application) {
         iranOwn = prefLines("splitIranOwn").distinct(),
         apps = prefLines("splitApps").toSet(),
         domains = prefLines("splitDomains").distinct(),
+        blockAds = prefs.getBoolean("routeBlockAds", true),
+        torrentDirect = prefs.getBoolean("routeTorrentDirect", true),
+        blockUdp443 = prefs.getBoolean("routeBlockUdp443", true),
+        rules = prefLines("routeRules").distinct(),
     )
 
     /** Saved, and noted as waiting for a reconnect if a tunnel is up or on its way. */
@@ -3022,6 +3026,60 @@ class RelayCore(private val app: Application) {
         prefs.edit().putString("splitDomains", next.joinToString("\n")).apply()
         changedSplit(_split.value.copy(domains = next))
         Said(true, if (fresh.size == 1) "Added ${fresh[0]}." else "Added ${fresh.size}.")
+    }
+
+    /** One routing preset switch: "ads", "torrent" or "udp443". */
+    fun setRoutingPreset(which: String, on: Boolean) {
+        val s = _split.value
+        val next = when (which) {
+            "ads" -> s.copy(blockAds = on)
+            "torrent" -> s.copy(torrentDirect = on)
+            else -> s.copy(blockUdp443 = on)
+        }
+        if (next == s) return
+        prefs.edit()
+            .putBoolean("routeBlockAds", next.blockAds)
+            .putBoolean("routeTorrentDirect", next.torrentDirect)
+            .putBoolean("routeBlockUdp443", next.blockUdp443)
+            .apply()
+        changedSplit(next)
+    }
+
+    /**
+     * Add a custom routing rule: an action and a target, such as
+     * "direct example.com", "proxy 5.6.0.0/16", "block ads.example" or
+     * "direct app:org.example.app". The core normalises and refuses what
+     * cannot be a rule; several rules can be pasted, one a line.
+     */
+    suspend fun addRouteRule(text: String): Said = withContext(io) {
+        val typed = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (typed.isEmpty()) return@withContext Said.no(
+            "Type a rule like direct example.com or block app:org.example.app.")
+        val got = mutableListOf<String>()
+        for (t in typed) {
+            val n = try {
+                Relay.routingNormalize(t).trim()
+            } catch (e: Exception) {
+                ""
+            }
+            if (n.isEmpty()) return@withContext Said.no(
+                "\u201c$t\u201d is not a rule. Start with direct, proxy or block, then a domain, " +
+                    "an address, a range or app:package.name.")
+            if (n !in got) got += n
+        }
+        val had = _split.value.rules
+        val fresh = got.filter { it !in had }
+        if (fresh.isEmpty()) return@withContext Said(true, "That rule is already there.")
+        val next = had + fresh
+        prefs.edit().putString("routeRules", next.joinToString("\n")).apply()
+        changedSplit(_split.value.copy(rules = next))
+        Said(true, if (fresh.size == 1) "Added ${fresh[0]}." else "Added ${fresh.size} rules.")
+    }
+
+    fun removeRouteRule(rule: String) {
+        val next = _split.value.rules.filter { it != rule }
+        prefs.edit().putString("routeRules", next.joinToString("\n")).apply()
+        changedSplit(_split.value.copy(rules = next))
     }
 
     fun removeSplitDomain(entry: String) {

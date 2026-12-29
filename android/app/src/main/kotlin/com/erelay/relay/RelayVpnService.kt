@@ -481,6 +481,11 @@ class RelayVpnService : VpnService() {
         val uids: String,
         /** Browsers' uids, comma-joined, whose UDP never goes around the exit. */
         val guarded: String = "",
+        /** Routing presets and custom rules, app rules as uid rules. */
+        val blockAds: Boolean = true,
+        val torrentDirect: Boolean = true,
+        val blockUdp443: Boolean = true,
+        val rules: String = "",
     )
 
     /**
@@ -520,6 +525,26 @@ class RelayVpnService : VpnService() {
         val iranOwn = prefs.getString("splitIranOwn", "").orEmpty().trim()
         val entries = prefs.getString("splitDomains", "").orEmpty().trim()
         val hasDest = iran || entries.isNotEmpty()
+        val blockAds = prefs.getBoolean("routeBlockAds", true)
+        val torrentDirect = prefs.getBoolean("routeTorrentDirect", true)
+        val blockUdp443 = prefs.getBoolean("routeBlockUdp443", true)
+        val rawRules = prefs.getString("routeRules", "").orEmpty().trim()
+        // Custom app rules can only be acted on inside the tunnel, so
+        // their presence keeps every app admitted and lets the core tell
+        // them apart by uid (Android 10+). Below that the owner question
+        // has no answer and app rules simply never match.
+        val appRules = rawRules.lines().any { " app:" in it }
+        val rules = rawRules.lines().mapNotNull { line ->
+            val parts = line.trim().split(Regex("\\s+"), limit = 2)
+            if (parts.size != 2) return@mapNotNull null
+            if (!parts[1].startsWith("app:")) return@mapNotNull line.trim()
+            val uid = try {
+                packageManager.getApplicationInfo(parts[1].removePrefix("app:"), 0).uid
+            } catch (e: PackageManager.NameNotFoundException) {
+                return@mapNotNull null
+            }
+            "${parts[0]} uid:$uid"
+        }.joinToString("\n")
 
         // This app must not route its own traffic. Without it, the socket to
         // the exit is protected but every other thing the process does - a
@@ -530,7 +555,8 @@ class RelayVpnService : VpnService() {
         val guard = com.erelay.relay.data.guardWanted(prefs)
         var guarded = ""
         fun told(m: SplitMode, uids: String = "") =
-            CoreSplit(m, iran, iranOff, iranOwn, entries, uids, guarded)
+            CoreSplit(m, iran, iranOff, iranOwn, entries, uids, guarded,
+                blockAds, torrentDirect, blockUdp443, rules)
 
         if (mode == SplitMode.OFF) {
             leaveSelfOut()
@@ -547,6 +573,10 @@ class RelayVpnService : VpnService() {
         if (guard) guarded = if (mode == SplitMode.BYPASS) "*" else browserUids(emptySet())
 
         if (mode == SplitMode.BYPASS) {
+            if (appRules && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                leaveSelfOut()
+                return told(SplitMode.BYPASS, apps.values.distinct().joinToString(","))
+            }
             for (pkg in apps.keys) {
                 try {
                     b.addDisallowedApplication(pkg)
@@ -555,7 +585,7 @@ class RelayVpnService : VpnService() {
                 }
             }
             leaveSelfOut()
-            return told(if (hasDest) SplitMode.BYPASS else SplitMode.OFF)
+            return told(if (hasDest || rules.isNotEmpty()) SplitMode.BYPASS else SplitMode.OFF)
         }
 
         // Only these.
@@ -576,7 +606,7 @@ class RelayVpnService : VpnService() {
             // straight out where nothing could stop it. So every app comes
             // in, and the core sends the unlisted ones straight on - minus
             // the browsers' UDP.
-            (hasDest || (guard && guarded.isNotEmpty())) &&
+            (hasDest || appRules || (guard && guarded.isNotEmpty())) &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
                 leaveSelfOut()
                 told(SplitMode.ONLY, apps.values.distinct().joinToString(","))
@@ -721,13 +751,14 @@ class RelayVpnService : VpnService() {
      * routing other than it was told to would be worse than none.
      */
     private fun applySplit(c: Client, s: CoreSplit): Boolean {
-        val dns = if (s.mode == SplitMode.OFF) "" else directDns()
+        val dns = directDns()
         Log.i(TAG, "split: ${s.mode.key}, iran ${s.iran}, " +
             "${s.entries.lines().count { it.isNotBlank() }} entries, " +
             "${s.uids.split(',').count { it.isNotBlank() }} apps by uid, " +
             "line DNS ${dns.ifEmpty { "unknown" }}")
         return try {
-            c.setSplit(s.mode.key, s.iran, s.iranOff, s.iranOwn, s.entries, s.uids, s.guarded, dns)
+            c.setSplit(s.mode.key, s.iran, s.iranOff, s.iranOwn, s.entries, s.uids, s.guarded, dns,
+                s.blockAds, s.torrentDirect, s.blockUdp443, s.rules)
             true
         } catch (e: Exception) {
             fail("the split tunnel settings were not taken: " + (e.message ?: e.toString()).take(140))

@@ -297,12 +297,21 @@ data class SplitPlan(
     val apps: Set<String> = emptySet(),
     /** Domains, addresses and ranges, each as the core normalised it. */
     val domains: List<String> = emptyList(),
+    /** Routing presets: ads blocked, BitTorrent direct, UDP/443 dropped. */
+    val blockAds: Boolean = true,
+    val torrentDirect: Boolean = true,
+    val blockUdp443: Boolean = true,
+    /** Custom rules: "direct example.com", "block app:org.example.app". */
+    val rules: List<String> = emptyList(),
 ) {
     /** Something is listed by where it goes rather than by which app sends it. */
     val hasDestinations get() = iran || domains.isNotEmpty()
 
     /** Nothing listed at all: Only these would then carry nothing, so it carries everything. */
     val empty get() = !iran && apps.isEmpty() && domains.isEmpty()
+
+    /** A preset or custom rule is on, so routing decides even with the split off. */
+    val routing get() = blockAds || torrentDirect || blockUdp443 || rules.isNotEmpty()
 }
 
 /**

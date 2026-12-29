@@ -130,6 +130,22 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
             }, Glyph.globe, tag = plan.domains.size.takeIf { it > 0 }?.toString(), onClick = onSites)
         }
     }
+
+    SetCap("Routing rules")
+    SetGroup {
+        SRow("Block ads", "known advertising and tracking names are refused",
+            Glyph.shield, end = { Toggle(plan.blockAds, { core.setRoutingPreset("ads", it) }) })
+        RowLine()
+        SRow("BitTorrent direct", "peer, tracker and DHT traffic goes straight out",
+            Glyph.swap, end = { Toggle(plan.torrentDirect, { core.setRoutingPreset("torrent", it) }) })
+        RowLine()
+        SRow("Block UDP 443", "QUIC is dropped, so browsers fall back to TCP through Relay",
+            Glyph.bolt, end = { Toggle(plan.blockUdp443, { core.setRoutingPreset("udp443", it) }) })
+    }
+    Text("These work with the split tunnel off as well. Iranian sites and apps above still " +
+        "go straight out in Except these; a custom rule below wins over every preset.",
+        style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+    RouteRulesEditor(core, plan.rules)
     when {
         plan.mode != SplitMode.OFF && plan.empty ->
             SaidLine("Nothing is listed, so everything still goes through Relay.", bad = true,
@@ -141,6 +157,47 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
     if (plan.iran && plan.mode != SplitMode.OFF) {
         Text(leakSaid(guard, plan.mode), style = Type.rowNote,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+    }
+}
+
+
+/** Custom routing rules: one action and one target a line. */
+@Composable
+private fun RouteRulesEditor(core: RelayCore, rules: List<String>) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var said by remember { mutableStateOf<Said?>(null) }
+    SetCap("Custom rules", end = "${rules.size}")
+    Text("direct, proxy or block, then a domain, address, range or app:package.name. " +
+        "For example: direct example.com · block app:org.example.app · proxy 5.6.0.0/16. " +
+        "Rules are checked in the order written, before the presets and the split tunnel.",
+        style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Field(text, { text = it }, "direct example.com", Modifier.weight(1f), mono = true)
+        Spacer(Modifier.width(8.dp))
+        Btn("Add", {
+            scope.launch {
+                val got = core.addRouteRule(text)
+                said = got
+                if (got.ok) text = ""
+            }
+        }, enabled = text.isNotBlank(), strong = true)
+    }
+    said?.let { SaidLine(it.text, bad = !it.ok, modifier = Modifier.padding(horizontal = 4.dp)) }
+    if (rules.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        SetGroup {
+            rules.forEachIndexed { i, rule ->
+                if (i > 0) RowLine()
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(rule, style = Type.rowName.copy(fontFamily = Mono, fontSize = 14.sp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    IconButton(Glyph.x, "Remove $rule", { core.removeRouteRule(rule) }, size = 40.dp)
+                }
+            }
+        }
     }
 }
 

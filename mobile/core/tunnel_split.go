@@ -39,47 +39,75 @@ func (t *Tunnel) SetSplit(s *Split) {
 // Split is the rules in force, nil when there are none.
 func (t *Tunnel) Split() *Split { return t.split.Load() }
 
-// goesStraight decides one TCP connection, before anything is dialled.
+// decideTCP decides one TCP connection, before anything is dialled.
 //
-// Cheapest evidence first. The address is a lookup in a sorted table; the
-// app is a binder call, asked only when apps are listed; the name is
-// usually already known from the DNS answer that produced the address, and
-// only when it is not - and names are listed, and nothing else settled it -
-// is the client's first message read for one. That read is the ClientHello
-// for anything over TLS, which arrives as soon as the stack accepts, so it
-// costs a few milliseconds there and at most firstBytes' short deadline for
-// a protocol where the server speaks first.
-//
-// Returns whatever was read, so the caller can send it on: those bytes are
-// the start of the connection and belong at the far end whichever way it
-// goes.
-func (h *handler) goesStraight(conn net.Conn, s *Split, source, destination M.Socksaddr, name string) (straight bool, first []byte, sni string) {
+// Cheapest evidence first: custom rules, the ads preset and the split list
+// by address and known name; the app only when a rule can use it; the first
+// message only when a name or a BitTorrent handshake can still change the
+// answer. Returns whatever was read, so the caller can send it on: those
+// bytes belong at the far end whichever way the connection goes.
+func (h *handler) decideTCP(conn net.Conn, s *Split, source, destination M.Socksaddr, name string) (action RouteAction, first []byte, sni string) {
 	ip := destination.Addr.Unmap()
-	listed := s.AddrListed(ip) || s.NameListed(name)
-	if !listed && s.NeedsOwner() {
-		listed = s.UidListed(ownerOf(ipProtoTCP, source.String(), destination.String()))
+	uid := -1
+	owner := func() int {
+		if uid < 0 && s.NeedsOwner() {
+			uid = ownerOf(ipProtoTCP, source.String(), destination.String())
+		}
+		return uid
 	}
-	if !listed && name == "" && s.NeedsName() {
+	if a, ok := s.presetAction(name, ip, owner(), false, destination.Port); ok {
+		return a, nil, ""
+	}
+	listed := s.mode != SplitOff && (s.AddrListed(ip) || s.NameListed(name) || s.UidListed(owner()))
+	if s.Direct(listed) {
+		return RouteDirect, nil, ""
+	}
+	// Still proxy-bound. Peek only when the first message can change that:
+	// an unknown name a rule might match, or a torrent handshake.
+	if (name == "" && s.NeedsName()) || s.TorrentDirect() {
 		if b, err := firstBytes(conn); err == nil && len(b) > 0 {
 			first = b
-			if sni = sniFrom(b); sni != "" {
-				listed = s.NameListed(sni)
+			if s.TorrentDirect() && IsTorrentTCP(b) {
+				return RouteDirect, first, ""
+			}
+			if name == "" {
+				if sni = sniFrom(b); sni != "" {
+					if a, ok := s.presetAction(sni, ip, uid, false, destination.Port); ok {
+						return a, first, sni
+					}
+					if s.Direct(s.mode != SplitOff && s.NameListed(sni)) {
+						return RouteDirect, first, sni
+					}
+				}
 			}
 		}
 	}
-	return s.Direct(listed), first, sni
+	return RouteProxy, first, sni
 }
 
-// udpGoesStraight is the same decision for a UDP flow, made in JudgeFlow -
-// where a "no" is a drop, since the exit has no UDP to offer instead. No
-// first message to read here, so a name only counts if a lookup produced it.
-func (h *handler) udpGoesStraight(s *Split, source, destination netip.AddrPort) bool {
+// decideUDP is the same decision for a UDP flow, made in JudgeFlow - where
+// proxy means drop, since the exit has no UDP to offer. The first packet is
+// available there, so tracker and DHT traffic can go direct. exempt says
+// leak protection must not hold this flow back: a custom direct rule or
+// torrent-direct is the person asking for the bare line on purpose.
+func (h *handler) decideUDP(s *Split, source, destination netip.AddrPort, first []byte) (action RouteAction, exempt bool) {
 	ip := destination.Addr().Unmap()
-	listed := s.AddrListed(ip) || s.NameListed(h.names.Name(ip))
-	if !listed && s.NeedsOwner() {
-		listed = s.UidListed(ownerOf(ipProtoUDP, source.String(), destination.String()))
+	name := h.names.Name(ip)
+	uid := -1
+	if s.NeedsOwner() {
+		uid = ownerOf(ipProtoUDP, source.String(), destination.String())
 	}
-	return s.Direct(listed)
+	if a, ok := s.presetAction(name, ip, uid, true, destination.Port()); ok {
+		return a, a == RouteDirect
+	}
+	if s.TorrentDirect() && IsTorrentUDP(first) {
+		return RouteDirect, true
+	}
+	listed := s.mode != SplitOff && (s.AddrListed(ip) || s.NameListed(name) || s.UidListed(uid))
+	if s.Direct(listed) {
+		return RouteDirect, false
+	}
+	return RouteProxy, false
 }
 
 // dialStraight is one TCP connection on the phone's own line.
@@ -141,6 +169,13 @@ func askStraight(resolver netip.AddrPort, query []byte) ([]byte, error) {
 // lets nothing.
 func (h *handler) askDNSFor(query []byte) ([]byte, error) {
 	s := (*Tunnel)(h).Split()
+	if s != nil {
+		if a, ok := s.DNSAction(questionName(query)); ok && a == RouteBlock {
+			if answer := nxdomain(query); answer != nil {
+				return answer, nil
+			}
+		}
+	}
 	if s != nil && s.DirectDNS(questionName(query)) {
 		if resolver, ok := s.Resolver(); ok {
 			if answer, err := askStraight(resolver, query); err == nil && len(answer) > 0 {
