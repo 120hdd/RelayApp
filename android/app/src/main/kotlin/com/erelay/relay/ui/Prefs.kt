@@ -63,6 +63,7 @@ private enum class Screen(val title: String, val note: String) {
     CONNECTION("Your own server", "your own tunnel, and what it leaves alone"),
     ROUTING("Routing", "split tunnel, always-on, the local network"),
     RELAY("Upstream relay server", "your server between you and the exit"),
+    SOCKS("SOCKS5 upstream", "a local proxy before the provider exit"),
     APPS("Apps", ""),
     SITES("Sites", ""),
     IRAN("Iranian sites", ""),
@@ -147,6 +148,7 @@ fun Prefs(
             }
             Screen.CONNECTION -> Connection(core, tunnel, allowLan)
             Screen.RELAY -> RelayScreen(core, tunnel)
+            Screen.SOCKS -> SocksScreen(core)
             Screen.ROUTING -> RoutingScreen(core, allowLan, onApps = { screen = Screen.APPS },
                 onSites = { screen = Screen.SITES }, onIran = { screen = Screen.IRAN })
             Screen.APPS -> SplitAppsScreen(core)
@@ -193,6 +195,10 @@ private fun Menu(
         RowLine()
         SRow(Screen.RELAY.title, if (tunnel.ready) tunnel.domain else Screen.RELAY.note, Glyph.tower,
             tag = if (tunnel.ready) "key" else null, tagTeal = true) { go(Screen.RELAY) }
+        RowLine()
+        val socks by core.socks.collectAsStateWithLifecycle()
+        SRow(Screen.SOCKS.title, if (socks.address.isNotEmpty()) socks.address else Screen.SOCKS.note,
+            Glyph.network, tag = if (socks.on) "on" else null, tagTeal = socks.on) { go(Screen.SOCKS) }
         RowLine()
         if (com.erelay.relay.data.OWN_SERVER) {
             SRow(Screen.CONNECTION.title, "a server of yours, and the way into it", Glyph.tower) {

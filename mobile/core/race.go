@@ -117,8 +117,8 @@ func refusedVerdict(asked int, by map[string]int) error {
 	return nil
 }
 
-// askExit is AskExit, held where a test can stand in for the network.
-var askExit = AskExit
+// askExit is AskExitVia, held where a test can stand in for the network.
+var askExit = AskExitVia
 
 // Race asks the candidates and takes the first that says yes.
 //
@@ -133,6 +133,13 @@ var askExit = AskExit
 // shutdown(wait=False) amounts to.
 func Race(ctx context.Context, servers []Server, logins Logins,
 	timeout time.Duration, width int, progress Progress) (Winner, error) {
+	return RaceVia(ctx, servers, logins, timeout, width, progress, nil)
+}
+
+// RaceVia is Race with every provider exit dialled through via, for example
+// a local SOCKS5 upstream. Nil preserves the ordinary straight dial.
+func RaceVia(ctx context.Context, servers []Server, logins Logins,
+	timeout time.Duration, width int, progress Progress, via Way) (Winner, error) {
 
 	forgetFailures()
 	if len(servers) == 0 {
@@ -196,7 +203,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 				if !ok {
 					continue
 				}
-				took, err := askExit(s, login, timeout)
+				took, err := askExit(s, login, timeout, via)
 
 				n := atomic.AddInt64(&done, 1)
 				// Every fourth, and the last. One call per probe would be

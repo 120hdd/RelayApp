@@ -989,6 +989,27 @@ class RelayVpnService : VpnService() {
                 if (pvWhy.isNotEmpty()) Log.i(TAG, "no Proton login: $pvWhy")
             }
             if (ask != asks.get()) return
+            // A local SOCKS5 upstream, when switched on: provider exits are
+            // raced and dialled through it. Read here rather than carried in
+            // the intent, so a system restart reaches exits the same way.
+            // The proxy itself must be reachable without Relay's tunnel -
+            // another app holding Android's one VPN slot cannot be chained
+            // this way; it has to offer proxy-only SOCKS5 on loopback.
+            val socksPrefs = getSharedPreferences("relay", MODE_PRIVATE)
+            if (socksPrefs.getBoolean("socks5UpstreamOn", false)) {
+                val socks = Secrets.get(applicationContext, "socks5Upstream").orEmpty()
+                if (socks.isEmpty()) {
+                    fail("SOCKS5 upstream is on, but no address is saved. Add one in Settings → SOCKS5 upstream.")
+                    return
+                }
+                try {
+                    c.setSocks5Upstream(socks)
+                } catch (e: Exception) {
+                    fail(e.message ?: "That SOCKS5 upstream address could not be read.")
+                    return
+                }
+                say("dialling exits through SOCKS5 upstream")
+            }
             client = c
             live = c
 

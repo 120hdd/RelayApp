@@ -209,6 +209,9 @@ class RelayCore(private val app: Application) {
     val lanState: StateFlow<LanShareState> = _lanState.asStateFlow()
     private val _tunnel = MutableStateFlow(readTunnel())
     val tunnel: StateFlow<TunnelPlan> = _tunnel.asStateFlow()
+    private val _socks = MutableStateFlow(readSocks())
+    /** Settings → SOCKS5 upstream: a local proxy provider exits are dialled through. */
+    val socks: StateFlow<SocksPlan> = _socks.asStateFlow()
 
     // Up here with the rest of the state rather than beside the functions
     // that use them, because readService() runs from init and resets one of
@@ -2706,6 +2709,70 @@ class RelayCore(private val app: Application) {
         _tunnel.value = readTunnel()
         _export.update { readExport(it) }
         return Said(true, "Removed.")
+    }
+
+    private fun readSocks(): SocksPlan {
+        val saved = com.erelay.relay.Secrets.get(app, "socks5Upstream").orEmpty()
+        val shown = if (saved.isEmpty()) "" else try {
+            Relay.parseSocks5Upstream(saved)
+        } catch (e: Exception) {
+            ""
+        }
+        return SocksPlan(on = prefs.getBoolean("socks5UpstreamOn", false) && shown.isNotEmpty(),
+            address = shown)
+    }
+
+    /** Save and switch on a SOCKS5 upstream. The full address, password included, stays in Secrets. */
+    suspend fun saveSocks(address: String): Said = withContext(io) {
+        if (RelayVpnService.exitAddress.isNotEmpty()) {
+            return@withContext Said.no("Disconnect first - changing the upstream under a live tunnel would strand it.")
+        }
+        val shown = try {
+            Relay.parseSocks5Upstream(address.trim())
+        } catch (e: Exception) {
+            return@withContext Said.no(e.message ?: "That SOCKS5 address could not be read.")
+        }
+        if (!com.erelay.relay.Secrets.put(app, "socks5Upstream", address.trim())) {
+            return@withContext Said.no("The SOCKS5 address could not be stored safely on this phone.")
+        }
+        prefs.edit().putBoolean("socks5UpstreamOn", true).apply()
+        _socks.value = SocksPlan(on = true, address = shown)
+        Said(true, "SOCKS5 upstream on: $shown. Provider exits will be dialled through it.")
+    }
+
+    fun setSocksOn(on: Boolean): Said {
+        if (RelayVpnService.exitAddress.isNotEmpty()) {
+            return Said.no("Disconnect first - changing the upstream under a live tunnel would strand it.")
+        }
+        if (on && _socks.value.address.isEmpty()) {
+            return Said.no("Add a SOCKS5 address first, like socks5://127.0.0.1:10808.")
+        }
+        prefs.edit().putBoolean("socks5UpstreamOn", on).apply()
+        _socks.value = _socks.value.copy(on = on)
+        return Said(true, if (on) "SOCKS5 upstream on." else "SOCKS5 upstream off. Provider exits will be dialled directly.")
+    }
+
+    suspend fun testSocks(address: String): Said = withContext(io) {
+        val text = address.trim().ifEmpty {
+            com.erelay.relay.Secrets.get(app, "socks5Upstream").orEmpty()
+        }
+        if (text.isEmpty()) return@withContext Said.no("Add a SOCKS5 address first.")
+        try {
+            Relay.testSocks5Upstream(text, 8000L)
+            Said(true, "The SOCKS5 upstream answered and opened a connection.")
+        } catch (e: Exception) {
+            Said.no(e.message ?: "The SOCKS5 upstream did not answer.")
+        }
+    }
+
+    fun forgetSocks(): Said {
+        if (RelayVpnService.exitAddress.isNotEmpty()) {
+            return Said.no("Disconnect first - changing the upstream under a live tunnel would strand it.")
+        }
+        com.erelay.relay.Secrets.drop(app, "socks5Upstream")
+        prefs.edit().putBoolean("socks5UpstreamOn", false).apply()
+        _socks.value = SocksPlan()
+        return Said(true, "SOCKS5 upstream removed.")
     }
 
     // -- messages: what the home screen said, kept behind the bell -----------------

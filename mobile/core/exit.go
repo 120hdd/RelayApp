@@ -186,6 +186,9 @@ func (e *Exit) reach(timeout time.Duration) (net.Conn, error) {
 	}
 	conn, early, err := e.Via.Open(target, timeout)
 	if err != nil {
+		if _, socks := e.Via.(*Socks5Upstream); socks {
+			return nil, err
+		}
 		return nil, fmt.Errorf("your relay server did not open the way to %s: %w", e.Addr, err)
 	}
 	if len(early) > 0 {

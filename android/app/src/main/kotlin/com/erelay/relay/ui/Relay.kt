@@ -448,6 +448,97 @@ fun RelayScreen(core: RelayCore, tunnel: TunnelPlan) {
     }
 }
 
+/**
+ * Settings → SOCKS5 upstream: a local proxy provider exits are dialled
+ * through, for example PattNG/Aether in proxy-only mode. Android allows one
+ * VPN at a time, so the other app must offer SOCKS5 without holding the VPN
+ * slot while Relay connects.
+ */
+@Composable
+fun SocksScreen(core: RelayCore) {
+    val scope = rememberCoroutineScope()
+    val socks by core.socks.collectAsStateWithLifecycle()
+    var text by remember { mutableStateOf("") }
+    var said by remember { mutableStateOf<Said?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+
+    SetCap("Local proxy first")
+    Pane {
+        Text("Relay will dial the provider exit through this SOCKS5 proxy: " +
+            "phone → local proxy → Windscribe/Proton/etc. → internet. " +
+            "The other app must offer proxy-only SOCKS5 on this phone; Android allows only one VPN at a time.",
+            style = Type.small.copy(color = Tone.textMuted))
+        Spacer(Modifier.height(12.dp))
+        if (socks.address.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(if (socks.on) Tone.mint else LED_OFF))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(socks.address, style = TextStyle(fontFamily = Mono, fontSize = 15.sp,
+                        fontWeight = FontWeight.W600, color = Tone.text), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(if (socks.on) "on" else "off", style = Type.rowNote)
+                }
+                LinkButton(if (socks.on) "Turn off" else "Turn on", Tone.mint) {
+                    said = core.setSocksOn(!socks.on)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        val shape = RoundedCornerShape(13.dp)
+        Row(
+            Modifier.fillMaxWidth().height(50.dp)
+                .clip(shape)
+                .background(Tone.card2)
+                .border(1.dp, if (focused) Tone.teal else Color.Transparent, shape)
+                .padding(start = 14.dp, end = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val style = TextStyle(fontFamily = Mono, fontSize = 13.sp, color = Tone.text)
+            Box(Modifier.weight(1f)) {
+                if (text.isEmpty()) Text("socks5://127.0.0.1:10808", style = style.copy(color = Tone.textOff))
+                BasicTextField(text, { text = it.trim(); said = null }, singleLine = true, textStyle = style,
+                    cursorBrush = SolidColor(Tone.ok),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus })
+            }
+            val can = text.isNotEmpty() && !busy
+            Box(
+                Modifier.height(40.dp)
+                    .press(can, RoundedCornerShape(10.dp), sink = true) {
+                        busy = true
+                        scope.launch {
+                            said = core.saveSocks(text)
+                            if (said?.ok == true) text = ""
+                            busy = false
+                        }
+                    }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (can) Tone.mint else Tone.wash.copy(alpha = 0.08f))
+                    .padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (busy) "Saving…" else "Save", style = Type.button.copy(fontSize = 14.sp,
+                    fontWeight = FontWeight.W700, color = if (can) Tone.tealInk else Tone.textOff))
+            }
+        }
+        said?.let { SaidLine(it.text, bad = !it.ok) }
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            LinkButton(if (busy) "Testing…" else "Test", Tone.mint, enabled = !busy) {
+                busy = true
+                said = null
+                scope.launch { said = core.testSocks(text); busy = false }
+            }
+            if (socks.address.isNotEmpty()) {
+                Spacer(Modifier.weight(1f))
+                LinkButton("Remove", Tone.fail) { said = core.forgetSocks() }
+            }
+        }
+    }
+}
+
 @Composable
 private fun LinkButton(text: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
     Text(text, style = Type.small.copy(color = if (enabled) color else color.copy(alpha = 0.5f),

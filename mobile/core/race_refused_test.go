@@ -10,7 +10,7 @@ import (
 
 func withAsk(t *testing.T, f func(Server) error) {
 	was := askExit
-	askExit = func(s Server, _ Login, _ time.Duration) (time.Duration, error) { return 0, f(s) }
+	askExit = func(s Server, _ Login, _ time.Duration, _ Way) (time.Duration, error) { return 0, f(s) }
 	t.Cleanup(func() { askExit = was })
 }
 

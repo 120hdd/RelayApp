@@ -96,6 +96,12 @@ func AskExit(s Server, l Login, timeout time.Duration) (time.Duration, error) {
 	return askExitThrough(s, l, timeout, nil)
 }
 
+// AskExitVia is AskExit with the provider exit dialled through via, for
+// example a local SOCKS5 upstream. Nil is the ordinary straight dial.
+func AskExitVia(s Server, l Login, timeout time.Duration, via Way) (time.Duration, error) {
+	return askExitThrough(s, l, timeout, via)
+}
+
 // askExitThrough is AskExit with the exit dialled through via (nil:
 // straight): the sign-in is then the far end's, as connecting through the
 // user's server will be.
@@ -111,7 +117,9 @@ func askExitThrough(s Server, l Login, timeout time.Duration, via Way) (time.Dur
 		took, err = Verify(e, timeout)
 	}
 	if via != nil && err != nil && err.Error() != REFUSED {
-		err = atServer(err)
+		if _, socks := via.(*Socks5Upstream); !socks {
+			err = atServer(err)
+		}
 	}
 	return took, err
 }

@@ -244,6 +244,12 @@ data class Source(val key: String, val name: String, val note: String, val count
 /** One message behind the home screen's bell: what was said, whether it was bad news, and when. */
 data class Note(val text: String, val bad: Boolean, val at: Long)
 
+/** A local SOCKS5 proxy provider exits are dialled through. [address] never holds its password. */
+data class SocksPlan(
+    val on: Boolean = false,
+    val address: String = "",
+)
+
 data class TunnelPlan(
     val domain: String = "",
     val hasPassword: Boolean = false,

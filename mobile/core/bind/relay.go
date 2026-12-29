@@ -89,6 +89,10 @@ type Client struct {
 	// port of its own, off again when the window closes. See StartPageProxy.
 	page *core.LANProxy
 
+	// A local SOCKS5 proxy provider exits are dialled through, when set.
+	// Nil is the ordinary straight dial and preserves existing behaviour.
+	socks *core.Socks5Upstream
+
 	// Exits given up on while connected, by address. Kept out of the next
 	// race so that replacing an exit that stopped carrying does not pick the
 	// same one again because it still answers the race's quick question.
@@ -121,6 +125,66 @@ func (c *Client) SetCredentials(provider, user, password string) {
 		return
 	}
 	c.logins[provider] = core.Login{User: user, Password: password}
+}
+
+// SetSocks5Upstream sets the local SOCKS5 proxy provider exits are dialled
+// through, as socks5://[user[:password]@]host:port. An empty string turns it
+// off and restores the ordinary straight dial.
+func (c *Client) SetSocks5Upstream(address string) error {
+	if strings.TrimSpace(address) == "" {
+		c.mu.Lock()
+		c.socks = nil
+		c.mu.Unlock()
+		return nil
+	}
+	up, err := core.ParseSocks5Upstream(address)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.socks = up
+	c.mu.Unlock()
+	return nil
+}
+
+// Socks5Upstream is the configured proxy without its password, or "".
+func (c *Client) Socks5Upstream() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.socks.String()
+}
+
+func (c *Client) socksWay() core.Way {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.socks == nil {
+		return nil
+	}
+	return c.socks
+}
+
+// TestSocks5Upstream checks that address answers as SOCKS5 and can open a
+// TCP connection. It does not save the setting.
+func TestSocks5Upstream(address string, timeoutMs int) error {
+	up, err := core.ParseSocks5Upstream(address)
+	if err != nil {
+		return err
+	}
+	conn, _, err := up.Open("1.1.1.1:443", time.Duration(timeoutMs)*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+// ParseSocks5Upstream validates an address for Settings and returns the
+// password-free form to show back.
+func ParseSocks5Upstream(address string) (string, error) {
+	up, err := core.ParseSocks5Upstream(address)
+	if err != nil {
+		return "", err
+	}
+	return up.String(), nil
 }
 
 // login is one provider's credential, or the empty one.
@@ -274,8 +338,8 @@ func (c *Client) race(servers []core.Server, timeoutMs int, width int, p Progres
 		progress = p.OnProgress
 	}
 
-	w, err := core.Race(ctx, servers, logins,
-		time.Duration(timeoutMs)*time.Millisecond, width, progress)
+	w, err := core.RaceVia(ctx, servers, logins,
+		time.Duration(timeoutMs)*time.Millisecond, width, progress, c.socksWay())
 	if err != nil {
 		var refused *core.RefusedError
 		if errors.As(err, &refused) && ctx.Err() == nil &&
@@ -343,8 +407,8 @@ func (c *Client) acceptedElsewhere(ctx context.Context, refused *core.RefusedErr
 		}
 		others = spread
 	}
-	_, err := core.Race(ctx, others, logins,
-		time.Duration(timeoutMs)*time.Millisecond, width, nil)
+	_, err := core.RaceVia(ctx, others, logins,
+		time.Duration(timeoutMs)*time.Millisecond, width, nil, c.socksWay())
 	return err == nil
 }
 
@@ -399,7 +463,7 @@ func (c *Client) Ask(file string, timeoutMs int) (int, error) {
 	if !ok {
 		return 0, errors.New("no credentials for " + s.Provider)
 	}
-	took, err := core.AskExit(s, login, time.Duration(timeoutMs)*time.Millisecond)
+	took, err := core.AskExitVia(s, login, time.Duration(timeoutMs)*time.Millisecond, c.socksWay())
 	if err != nil {
 		return 0, err
 	}
@@ -511,6 +575,9 @@ func (c *Client) StartTunnel(fd int, mtu int, addr, name, provider, file string)
 	login := c.login(provider)
 	exit := core.NewExit(addr, name, login.User, login.Password)
 	exit.Port = core.ExitPort(provider, file)
+	if c.socks != nil {
+		exit.Via = c.socks
+	}
 	t, err := core.StartTunnel(fd, mtu, exit)
 	if err != nil {
 		return err
@@ -662,6 +729,9 @@ func (c *Client) SwitchExit(addr, name, provider, file string) error {
 	login := c.login(provider)
 	exit := core.NewExit(addr, name, login.User, login.Password)
 	exit.Port = core.ExitPort(provider, file)
+	if c.socks != nil {
+		exit.Via = c.socks
+	}
 	if err := c.tunnel.SetWay(exit); err != nil {
 		return err
 	}
