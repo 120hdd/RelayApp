@@ -1057,7 +1057,7 @@ class RelayCore(private val app: Application) {
      * Returns the file's text, or null and why; with the text, the second is
      * a note to show after it is saved (or "").
      */
-    suspend fun exportText(files: List<String>, throughRelay: Boolean = false): Pair<String?, String> = withContext(io) {
+    suspend fun exportText(files: List<String>, throughRelay: Boolean = false, named: Boolean = false): Pair<String?, String> = withContext(io) {
         val domain = prefs.getString("tunnelDomain", "").orEmpty()
         if (throughRelay) {
             if (domain.isEmpty()) {
@@ -1084,7 +1084,7 @@ class RelayCore(private val app: Application) {
         }
         if (!throughRelay) {
             return@withContext try {
-                PhoneExport.text(PhoneExport.build(servers)) to ""
+                PhoneExport.text(PhoneExport.build(servers, named)) to ""
             } catch (e: PhoneExport.Invalid) {
                 null to (e.message ?: "Nothing was written.")
             }
@@ -1331,6 +1331,11 @@ class RelayCore(private val app: Application) {
                 kotlinx.coroutines.delay(30_000)
             }
         }
+    }
+
+    /** Whether Relay's own last connection to a Windscribe server said its name: what Export starts on. */
+    suspend fun windscribeNamed(): Boolean = withContext(io) {
+        try { Relay.windscribeNamed() == "sent" } catch (e: Throwable) { false }
     }
 
     /** Written to where Android's file picker said. */

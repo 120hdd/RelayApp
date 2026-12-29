@@ -50,17 +50,27 @@ func Diagnose(ctx context.Context, w Way) {
 			break
 		}
 	}
-	// Whether this exit's name may be said, or has to be, depends on the line:
-	// on some an upload never finishes without it, on others a handshake with
-	// it is cut. So both are tried, where there is a choice.
-	if e, ok := w.(*Exit); ok && strings.HasSuffix(strings.ToLower(e.Name), windscribeSuffix) && ctx.Err() == nil {
-		other := *e
-		other.Named = !e.Named
-		how := " with the server's name said"
-		if !other.Named {
-			how = " without the server's name"
+	// Whether this exit's name may be said, or has to be, depends on the line
+	// (sayname.go). Both are tried, whatever Relay itself has settled on.
+	if e, ok := w.(*Exit); ok && e.eitherWay() && ctx.Err() == nil {
+		if sent, known := LastNameSent(); known {
+			how := "without"
+			if sent {
+				how = "with"
+			}
+			say(LogInfo, "Relay last reached a Windscribe server %s its name said", how)
 		}
-		checkUpload(&other, 64<<10, how, say)
+		for _, one := range []struct {
+			say Saying
+			how string
+		}{{SayName, " with the server's name said"}, {SayNothing, " without the server's name"}} {
+			other := *e
+			other.Say = one.say
+			checkUpload(&other, 64<<10, one.how, say)
+			if ctx.Err() != nil {
+				return
+			}
+		}
 	}
 	if bad == 0 {
 		say(LogInfo, "check done: everything opened")
@@ -68,8 +78,6 @@ func Diagnose(ctx context.Context, w Way) {
 		say(LogWarn, "check done: %d did not work", bad)
 	}
 }
-
-const windscribeSuffix = ".totallyacdn.com"
 
 type sayer func(level LogLevel, format string, args ...any)
 

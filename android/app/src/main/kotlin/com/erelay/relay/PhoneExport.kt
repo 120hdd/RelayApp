@@ -7,11 +7,11 @@ import org.json.JSONObject
  * "Export for phones": up to twelve servers as one sing-box profile.
  *
  * app/phoneexport.py, on a phone, and the same file: an http-over-TLS
- * outbound per server with the name checked and never sent (disable_sni), a
- * urltest group over them, DoH to an address detoured through the group, a
- * tun inbound, and UDP refused so QUIC falls back to TCP at once. sing-box,
- * Hiddify and NekoBox import it as one profile; the phone uses whichever
- * server answers fastest.
+ * outbound per server with the name checked and not sent (disable_sni; see
+ * [build] for Windscribe's), a urltest group over them, DoH to an address
+ * detoured through the group, a tun inbound, and UDP refused so QUIC falls
+ * back to TCP at once. sing-box, Hiddify and NekoBox import it as one
+ * profile; the phone uses whichever server answers fastest.
  *
  * Twelve, not more, on purpose: the group asks every server in it whether
  * it answers, on a timer, with the account's password, and a provider
@@ -57,8 +57,19 @@ object PhoneExport {
     /** de-fra.prod.surfshark.com + 138.199.19.157 -> de-fra-138.199.19.157, as the desktop tags them. */
     fun tagFor(name: String, ip: String): String = name.substringBefore('.') + "-" + ip
 
-    /** Straight: each exit dialled by the phone that imports the file. */
-    fun build(servers: List<Server>, interval: String = "30m"): JSONObject {
+    /** Whether a server answers with its name in the handshake and without. */
+    fun eitherWay(name: String): Boolean = name.trimEnd('.').lowercase().endsWith(".totallyacdn.com")
+
+    /**
+     * Straight: each exit dialled by the phone that imports the file.
+     *
+     * [named] is whether Windscribe's servers are called by their name. Some
+     * lines carry hardly any upload without it and others cut the handshake
+     * with it (core/sayname.go), and a file has no second try in it, so the
+     * person chooses. Everybody else's names are cut, and stay out whatever
+     * was chosen.
+     */
+    fun build(servers: List<Server>, named: Boolean = false, interval: String = "30m"): JSONObject {
         if (servers.isEmpty()) throw Invalid("Choose at least one server.")
         if (servers.size > MAX_SERVERS) throw Invalid("At most $MAX_SERVERS servers in one file.")
         val outs = JSONArray()
@@ -77,7 +88,7 @@ object PhoneExport {
                 .put("tls", JSONObject()
                     .put("enabled", true)
                     .put("server_name", s.name)
-                    .put("disable_sni", true)))
+                    .put("disable_sni", !(named && eitherWay(s.name)))))
         }
         return profile(outs, tags, interval)
     }

@@ -24,8 +24,9 @@ type reachWorld struct {
 
 func (w *reachWorld) install(t *testing.T, dead map[string]bool, noPing map[string]bool) {
 	t.Helper()
-	oldAsk, oldTLS, oldPing := askOne, tlsCheck, ping1
-	t.Cleanup(func() { askOne, tlsCheck, ping1 = oldAsk, oldTLS, oldPing })
+	oldAsk, oldTLS, oldPing, oldSettle := askOne, tlsCheck, ping1, settleName
+	t.Cleanup(func() { askOne, tlsCheck, ping1, settleName = oldAsk, oldTLS, oldPing, oldSettle })
+	settleName = func([]Server, time.Duration) {}
 	ping1 = func(s Server, _ time.Duration) error {
 		if noPing[s.Addr] {
 			return errors.New("no answer")

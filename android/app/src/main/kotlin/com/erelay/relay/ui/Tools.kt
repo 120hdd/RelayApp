@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.erelay.relay.Accounts
 import com.erelay.relay.PhoneExport
 import com.erelay.relay.data.Mode
 import com.erelay.relay.data.NO_SS
@@ -188,9 +189,14 @@ fun ExportScreen(core: RelayCore) {
     // using now, as on the desktop; straight otherwise.
     var through by remember { mutableStateOf(way != Way.PROVIDER) }
     val relayed = through && plan.hasSs && plan.domain.isNotEmpty()
+    // As Relay itself last got through to one of Windscribe's, each time the
+    // screen opens: changing it is for the file being made.
+    var named by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) { named = core.windscribeNamed() }
     LaunchedEffect(Unit) { pool = core.everyServer() }
     val byFile = remember(pool) { pool.orEmpty().associateBy { it.exit.file } }
+    val asksName = !relayed && picks.any { byFile[it]?.exit?.provider == Accounts.WINDSCRIBE }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val text = pending
@@ -210,7 +216,7 @@ fun ExportScreen(core: RelayCore) {
         }
         if (relayed) said = Said(true, "Setting up a port on your relay for each server…")
         working = true
-        val (text, why) = try { core.exportText(picks.toList(), relayed) } finally { working = false }
+        val (text, why) = try { core.exportText(picks.toList(), relayed, named) } finally { working = false }
         if (text == null) { said = Said(false, why); return null }
         note = why
         said = null
@@ -254,6 +260,13 @@ fun ExportScreen(core: RelayCore) {
             if (!plan.hasSs) {
                 Text(NO_SS, style = Type.small, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
             }
+        }
+        if (asksName) {
+            Text("WINDSCRIBE SERVER NAME", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 8.dp))
+            Segment(listOf(false, true), named, { if (it) "Sent" else "Hidden" }, { named = it; said = null })
+            Text("If only Telegram opens with this file, export it again with the other choice. " +
+                "Home Wi-Fi and mobile data can need different files.",
+                style = Type.small, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
         }
         ButtonRow {
             Btn("Save as…", {

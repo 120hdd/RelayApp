@@ -258,6 +258,16 @@ func TestReach(
 	answered, missed := ping(pool, reach, timeout, max(width, 24), say, stopped, write, total, 0)
 	SaveReach(copyReach(&mu, reach))
 
+	// What the line does with a Windscribe server's name, found out once and
+	// alongside the second look, before the list is asked for handshakes.
+	settled := make(chan struct{})
+	go func(pool []Server) {
+		defer close(settled)
+		if !stopped() {
+			settleName(pool, timeout)
+		}
+	}(answered)
+
 	// A second look at the ones that did not, quietly and narrowly.
 	//
 	// Measured, and the reason this exists. A run over 389 addresses left 94
@@ -296,6 +306,11 @@ func TestReach(
 	}
 
 	// -- and then the handshake, or the sign-in -------------------------------
+
+	select {
+	case <-settled:
+	case <-cancel:
+	}
 
 	if login {
 		answered = aliveFirst(answered, before, reach, &mu, timeout, width, say, stopped, write)
