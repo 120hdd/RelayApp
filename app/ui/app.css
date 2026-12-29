@@ -8683,6 +8683,7 @@ canvas.blob__body {
    traffic will take, with the relay's hop in the accent. */
 #prefs .xp__via { display: grid; gap: 7px; padding-top: 2px; }
 #prefs .xp__via[hidden] { display: none; }
+#xpNamedSeg[data-named='sent'] .seg__slide,
 #xpViaSeg[data-via='relay'] .seg__slide { transform: translateX(calc(100% + 2px)); }
 #prefs .xp__path {
   display: flex; align-items: center; gap: 6px; margin: 0; min-width: 0;

@@ -3300,6 +3300,7 @@ const exportPane = (() => {
   let relay = null;               // exportList's word on the relay
   let via = 'straight';           // or 'relay'
   let viaChosen = false;          // once picked, a reload does not undo it
+  let named = false;              // whether Windscribe's servers are named
   const NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
     firefox: 'Firefox VPN', proton: 'Proton VPN' };
   const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
@@ -3409,6 +3410,17 @@ const exportPane = (() => {
     $('xpOnly').setAttribute('aria-pressed', String(onlyChosen));
     $('xpGo').disabled = !chosen.size;
     $('xpGo').textContent = chosen.size ? `Export ${chosen.size}` : 'Export';
+    paintNamed();
+  }
+
+  function paintNamed() {
+    $('xpNamed').hidden = via === 'relay'
+      || !rows.some((r) => r.provider === 'windscribe' && chosen.has(r.file));
+    const seg = $('xpNamedSeg');
+    seg.dataset.named = named ? 'sent' : 'hidden';
+    for (const b of seg.querySelectorAll('.seg__opt')) {
+      b.setAttribute('aria-pressed', String(b.dataset.named === seg.dataset.named));
+    }
   }
 
   async function load() {
@@ -3420,6 +3432,7 @@ const exportPane = (() => {
     }
     max = r.max || 12;
     relay = r.relay || null;
+    named = !!r.named;            // each time: a choice is for the file being made
     if (!(relay && relay.ss)) via = 'straight';
     else if (!viaChosen) via = relay.on ? 'relay' : 'straight';
     paintVia();
@@ -3480,7 +3493,7 @@ const exportPane = (() => {
     $('xpShow').hidden = true;
     said($('xpSaid'), 'Choose where to save it…', 'work');
     let r;
-    try { r = await api().exportConfigs([...chosen], name, via === 'relay' ? 'relay' : null); } catch (e) { r = { ok: false, error: String(e) }; }
+    try { r = await api().exportConfigs([...chosen], name, via === 'relay' ? 'relay' : null, named); } catch (e) { r = { ok: false, error: String(e) }; }
     $('xpGo').disabled = !chosen.size;
     if (r && r.ok) {
       said($('xpSaid'), `Saved ${r.count} server${r.count === 1 ? '' : 's'}${r.relay ? ', through your relay,' : ''} to ${r.path}`
@@ -3514,8 +3527,11 @@ const exportPane = (() => {
     b.addEventListener('click', () => {
       if (b.disabled || b.dataset.via === via) return;
       via = b.dataset.via; viaChosen = true;
-      paintVia();
+      paintVia(); paintNamed();
     });
+  }
+  for (const b of $('xpNamedSeg').querySelectorAll('.seg__opt')) {
+    b.addEventListener('click', () => { named = b.dataset.named === 'sent'; paintNamed(); });
   }
   $('xpShow').addEventListener('click', async () => {
     const r = await api().showExport();

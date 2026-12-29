@@ -4781,7 +4781,9 @@ class Api:
                 if r.get('ip'):
                     rows.append({**r, 'country': cc})
         return {'ok': True, 'max': phoneexport.MAX_SERVERS, 'rows': rows,
-                'relay': self._relay_brief()}
+                'relay': self._relay_brief(),
+                # How Relay itself last got through to one of Windscribe's.
+                'named': bool(engine.px.last_name_sent())}
 
     def _relay_brief(self):
         """What Export and Multi need to know about the relay, and nothing
@@ -4792,7 +4794,7 @@ class Api:
         return {'hasKey': bool(st.get('relayHost')), 'host': st.get('relayHost', ''),
                 'ss': bool(ss), 'on': self._relay_on()}
 
-    def exportConfigs(self, files, name, through=None):
+    def exportConfigs(self, files, name, through=None, named=False):
         """Write the chosen servers (at most twelve) into one sing-box .json
         for a phone, where Windows' own Save dialog says, under the name
         given. See phoneexport.py for the file and the limit."""
@@ -4853,7 +4855,7 @@ class Api:
                         'Shadowsocks. Set it up on the server and save the new key.'}
             relay = ss
         else:
-            config = phoneexport.build(exits)
+            config = phoneexport.build(exits, named=bool(named))
         try:
             picked = self._window.create_file_dialog(
                 webview.SAVE_DIALOG,

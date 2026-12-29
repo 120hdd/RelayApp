@@ -974,6 +974,32 @@ def _relay_screen(slug, ss=True):
     return enter, leave
 
 
+def _named_export():
+    """Export with one of Windscribe's servers ticked: only then is there a
+    server name to choose about."""
+    def enter(p):
+        _prefs(p)
+        p.do("""(() => {
+          const api = window.pywebview.api;
+          window.__relayStub = { exportList: api.exportList };
+          api.exportList = async () => ({ ok: true, max: 12, relay: null, named: true, rows: [
+            { file: 'nl-024.ws.ovpn', host: 'nl-024.totallyacdn.com', ip: '192.0.2.24',
+              provider: 'windscribe', country: 'nl', ok: true, ms: 96 },
+            { file: 'de-fra.ovpn', host: 'de-fra.prod.surfshark.com', ip: '192.0.2.30',
+              provider: 'surfshark', country: 'de', ok: true, ms: 88 }] });
+        })()""", 0.2)
+        p.click('.menu__row[data-goto="export"]', 1.2)
+        p.do("for (const b of document.querySelectorAll('#xpList input')) b.click()", 0.3)
+        p.do("document.getElementById('xpNamed').scrollIntoView({block: 'center'})", 0.4)
+
+    def leave(p):
+        p.do("document.getElementById('xpClear').click()", 0.1)
+        p.do(_RELAY_UNSTUB, 0.1)
+        p.click('#prefsBack', 0.4)
+        _shut_prefs(p)
+    return enter, leave
+
+
 SCENES = [
     ('main', None, None),
     ('main-dead', _dead_mark, _no_dead_mark),
@@ -1130,6 +1156,7 @@ SCENES = [
      lambda p: (p.do("document.getElementById('reportText').value = '';"
                      "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-reset-called', lambda p: p.do('openReset()', 1.2), _shut_prefs),
+    ('export-named', *_named_export()),
     ('export-relay', *_relay_screen('export')),
     ('export-relay-ws', *_relay_screen('export', ss=False)),
     ('multi-relay', *_relay_screen('multi')),

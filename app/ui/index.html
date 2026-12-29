@@ -2053,6 +2053,20 @@
           Shadowsocks, and a phone can reach a relay only over it. Set it up
           on the server and save the new key.</p>
       </div>
+      <!-- Only with one of Windscribe's servers ticked and no relay between:
+           nobody else's answer both ways. Starts on what Relay itself last
+           got through with (exportList's `named`). -->
+      <div class="xp__via" id="xpNamed" hidden>
+        <span class="xp__cap" id="xpNamedCap">Windscribe server name</span>
+        <div class="seg" id="xpNamedSeg" data-named="hidden" role="group" aria-labelledby="xpNamedCap">
+          <i class="seg__slide" aria-hidden="true"></i>
+          <button class="seg__opt" type="button" data-named="hidden" aria-pressed="true">Hidden</button>
+          <button class="seg__opt" type="button" data-named="sent" aria-pressed="false">Sent</button>
+        </div>
+        <p class="xp__vianote">If only Telegram opens with this file, export it
+          again with the other choice. Home Wi-Fi and mobile data can need
+          different files.</p>
+      </div>
       <p class="xp__warn">The file holds your account's login. Anyone you give
         it to can use the account, so share it only with people you trust.</p>
       <div class="sacts">

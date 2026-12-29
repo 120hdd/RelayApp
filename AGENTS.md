@@ -61,11 +61,24 @@ Iran uploads never finished without the name; on another every handshake with
 `.totallyacdn.com` in it got the filter's page back, and uploads were fine
 without it (both measured 2026-12-26, `NAMED_EXITS` in `core/ovpn-proxy.py`).
 
-- `Exit.connect` tries the name, then goes without, and remembers that for the
-  line. A cut name comes in three ways and all three must fall back: hung up,
-  answered in plain text (TLS says "wrong version number"), or silence.
-- Anything with no second try (the phone file, `app/phoneexport.py`) must not
-  send the name.
+- Both apps try the name, then go without, and remember that for the line:
+  `Exit.connect` in `core/ovpn-proxy.py`, `mobile/core/sayname.go`. Change both
+  together. A cut name comes in three ways and all three must fall back: hung
+  up, answered in plain text (TLS says "wrong version number"), or silence.
+- The name goes first. A cut name shows in the handshake; a missing one shows
+  only when an upload hangs, so "unnamed answered" never proves a line.
+- Nobody waits the silence out: after 0.6 to 1.5 s a second handshake goes
+  without the name and the first to finish is used. What the line does is
+  settled by the named one alone. Slow is not cut, and a dead server says
+  nothing about the line. The loser is closed before CONNECT, so it is no
+  sign-in.
+- A line that cut it is tried again after 5, 15, then every 60 minutes, on a
+  connection nobody waits for. Android starts afresh when the network changes
+  (`Relay.lineChanged`, from `RelayApp.kt`).
+- The phone file has no second try, so there the person chooses: Export's
+  "Windscribe server name", which starts on what Relay last got through with
+  here (`windscribe-name.json`), or on Hidden. Only Windscribe's names are ever
+  sent: Surfshark's and Nord's are cut, whatever was chosen.
 
 ## The desktop app on Linux
 
