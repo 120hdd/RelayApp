@@ -57,6 +57,7 @@ import glob
 import ipaddress
 import json
 import os
+import queue
 import re
 import select
 import shutil
@@ -564,22 +565,129 @@ ISRG_ROOTS = (
 #     server's place ("HTTP/1.1 302 found", 10.10.34.35). With no SNI six
 #     servers out of six took a 128-512 KB upload in 0.4-0.7 s.
 #
-# So neither can be left out, and connect() does both. A file for a phone has
-# no second try in it, and a cut name there is no connection at all, so those
-# go on leaving it out (app/phoneexport.py).
+# So neither can be left out, and connect() does both, the name first: a line
+# that cuts it shows that at once, and one that needs it shows nothing until an
+# upload hangs. A file for a phone has no second try in it, so there the person
+# chooses, starting from what got through here last (app/phoneexport.py).
+# mobile/core/sayname.go does the same as this: change both together.
 NAMED_EXITS = ('.totallyacdn.com',)
-# How long a line that cut a name is dialled on without it before the name is
-# tried again, and how long a name may go unanswered before that counts as cut.
-UNNAMED_FOR = 300
+# How long a name may go unanswered before that counts as cut. Nobody waits
+# that long: after a few round trips the same exit is asked without its name
+# too, on a second connection, and the first of the two is used.
 NAMED_WAIT = 5
-# When that ends, by line: (local address, VIA). It is the line that cuts, so
-# what one exit found out holds for the next - Testing servers builds one Exit
-# per server, and each would otherwise walk into the same wall first.
-_unnamed_until = {}
+SECOND_ASK = (0.6, 1.5)
+# How long a line that cut a name is dialled without it before the name is
+# tried again, on a connection of its own that nobody waits for.
+NAME_AGAIN = (300, 900, 3600)
+
+
+class LineNames:
+    """What each line did with a name: (local address, VIA) -> what it said.
+
+    It is the line that cuts, so what one exit found out holds for the next -
+    Testing servers builds one Exit per server, and each would otherwise walk
+    into the same wall first.
+    """
+
+    CARRIES, CUTS = 'carries', 'cuts'
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.lines = {}
+        self._kept = (None, 0.0)
+
+    def ask(self, line):
+        """(what is known, whether the name is due another try there). The
+        second is true for one caller: the others go on meanwhile."""
+        with self.lock:
+            rec = self.lines.get(line)
+            if rec is None:
+                return None, False
+            due = rec['says'] == self.CUTS and time.monotonic() >= rec['again']
+            if due:
+                rec['again'] = time.monotonic() + 2 * NAMED_WAIT
+            return rec['says'], due
+
+    def carried(self, line):
+        with self.lock:
+            self.lines[line] = {'says': self.CARRIES, 'missed': 0}
+
+    def cut(self, line, host, why):
+        with self.lock:
+            rec = self.lines.get(line)
+            if rec and rec['says'] == self.CARRIES:
+                # It has carried names until now, so one that failed may be
+                # that one server's doing. Two in a row are the line's.
+                rec['missed'] += 1
+                if rec['missed'] < 2:
+                    return
+            fresh = not rec or rec['says'] != self.CUTS
+            step = 0 if fresh else min(rec['step'] + 1, len(NAME_AGAIN) - 1)
+            self.lines[line] = {'says': self.CUTS, 'step': step,
+                                'again': time.monotonic() + NAME_AGAIN[step]}
+        if fresh:
+            log('WARN', f'{host} is cut here when it is named ({why})'
+                        f' - going on without the name')
+
+    def used(self, line):
+        """Keeps how a connection was opened, for the phone file to start on.
+
+        Read again before it is written, because the window and the worker
+        both dial, and no more than once a minute while nothing changes."""
+        with self.lock:
+            rec = self.lines.get(line)
+            if rec is None:
+                return
+            sent = rec['says'] == self.CARRIES
+            kept, at = self._kept
+            if kept == sent and time.monotonic() - at < 60:
+                return
+            self._kept = (sent, time.monotonic())
+        if last_name_sent() == sent:
+            return
+        path = last_name_path()
+        tmp = f'{path}.{os.getpid()}'
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'sent': sent}, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+
+line_names = LineNames()
+
+
+def last_name_path():
+    return os.path.join(os.path.dirname(STATE_PATH), 'windscribe-name.json')
+
+
+def last_name_sent():
+    """Whether the last straight connection to one of NAMED_EXITS said its
+    name; None when there has not been one."""
+    try:
+        with open(last_name_path(), encoding='utf-8') as f:
+            sent = json.load(f).get('sent')
+        return sent if isinstance(sent, bool) else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 class Unanswered(OSError):
     """TCP was taken and the TLS handshake got nothing back."""
+
+
+FILTERED_HERE = 'filtered here - TCP answers, TLS gets nothing back'
+
+
+def raw_close(sock):
+    try:
+        if sock is not None:
+            sock.close()
+    except OSError:
+        pass
+
 
 # What Exit takes as its "user" to mean the password is a bearer pass.
 BEARER_USER = 'bearer'
@@ -672,34 +780,181 @@ class Exit:
             return self._handshake(timeout, None)
         if self._needs_name:
             return self._handshake(timeout, self.host)
-        line = (self.bind, VIA)
+        tls = self._by_line(timeout)
+        tls.settimeout(timeout)     # each step below had one of its own
+        return tls
+
+    # The ways a line cuts a name: it hangs up, or it answers in the server's
+    # place (a page in plain text, which TLS reports as a wrong version
+    # number). The third is to say nothing at all: Unanswered.
+    CUT = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+           ssl.SSLError)
+
+    def _by_line(self, timeout):
+        """connect() for an exit that answers with its name and without."""
         began = time.monotonic()
-        if began < _unnamed_until.get(line, 0.0):
-            return self._handshake(timeout, None)
+        deadline = began + timeout
+        raw = dial(self.ip, self.port, timeout, self.bind)
+        trip = time.monotonic() - began
+        line = self._line(raw)
+        says, due = line_names.ask(line)
+        if says == LineNames.CUTS:
+            if due:
+                threading.Thread(target=self._say_again, daemon=True).start()
+            tls = self._shake(raw, max(0.1, deadline - time.monotonic()), None)
+            self._used(line)
+            return tls
+
+        named_by = time.monotonic() + NAMED_WAIT
+        wait = SECOND_ASK[1] if says else min(max(4 * trip, SECOND_ASK[0]),
+                                              SECOND_ASK[1])
+        left = deadline - time.monotonic()
         try:
-            return self._handshake(min(timeout, NAMED_WAIT), self.host)
+            tls = self._begin(raw, self.host)
+            self._finish(tls, max(0.1, min(wait, left)))
         except ssl.SSLCertVerificationError:
             # Somebody answered, and it is not them. Not asked again.
             raise
-        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
-                ssl.SSLError, Unanswered) as e:
-            # The three ways a line cuts a name: it hangs up, it answers in
-            # the server's place (a page in plain text, which TLS reports as
-            # a wrong version number), or it says nothing at all.
-            left = max(1.0, timeout - (time.monotonic() - began))
-            tls = self._handshake(left, None)
-            if time.monotonic() >= _unnamed_until.get(line, 0.0):
-                log('WARN', f'{self.host} is cut here when it is named ({e})'
-                            f' - going on without the name')
-            _unnamed_until[line] = time.monotonic() + UNNAMED_FOR
-            return tls
+        except self.CUT as e:
+            left = max(1.0, deadline - time.monotonic())
+            bare = self._handshake(left, None)
+            line_names.cut(line, self.host, e)
+            self._used(line)
+            return bare
+        except (socket.timeout, TimeoutError):
+            if left <= wait:
+                raw_close(tls)
+                raise Unanswered(FILTERED_HERE) from None
+            return self._both(tls, line, deadline, named_by)
+        line_names.carried(line)
+        self._used(line)
+        return tls
+
+    def _both(self, named, line, deadline, named_by):
+        """The named handshake has not been answered yet. It goes on, a second
+        one without the name starts beside it, and the first to finish is the
+        connection. What the line does with a name is settled by the named one
+        alone, after the caller has gone if need be: slow is not cut."""
+        got = queue.Queue()
+
+        def run(which, work):
+            try:
+                got.put((which, work(), None))
+            except Exception as e:
+                got.put((which, None, e))
+
+        def go_on():
+            try:
+                self._finish(named, max(0.1, named_by - time.monotonic()))
+                return named
+            except BaseException:
+                raw_close(named)
+                raise
+
+        threading.Thread(target=run, args=('named', go_on), daemon=True).start()
+        threading.Thread(target=run, args=('bare', lambda: self._handshake(
+            max(1.0, deadline - time.monotonic()), None)), daemon=True).start()
+
+        done, winner = {}, None
+        while len(done) < 2 and winner is None:
+            try:
+                which, tls, err = got.get(
+                    timeout=max(0.05, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            done[which] = err
+            if tls is not None:
+                winner = (which, tls)
+            elif which == 'named' and isinstance(
+                    err, ssl.SSLCertVerificationError):
+                break
+
+        def settle():
+            """What the ones nobody waited for still have to say."""
+            while len(done) < 2:
+                which, tls, err = got.get()
+                done[which] = err
+                raw_close(tls)
+            if done['named'] is None:
+                line_names.carried(line)
+            elif done['bare'] is None and not isinstance(
+                    done['named'], ssl.SSLCertVerificationError):
+                line_names.cut(line, self.host, done['named'])
+
+        if len(done) == 2:
+            settle()
+        else:
+            threading.Thread(target=settle, daemon=True).start()
+        if winner:
+            self._used(line)
+            return winner[1]
+        if isinstance(done.get('named'), ssl.SSLCertVerificationError):
+            raise done['named']
+        raise done.get('bare') or Unanswered(FILTERED_HERE)
+
+    def _say_again(self):
+        """The name once more on a line that cut it, on a connection of its
+        own. It stops at the handshake, so the account is not signed in to."""
+        try:
+            raw = dial(self.ip, self.port, NAMED_WAIT, self.bind)
+        except OSError:
+            return
+        line = self._line(raw)
+        try:
+            self._shake(raw, NAMED_WAIT, self.host).close()
+        except ssl.SSLCertVerificationError:
+            return
+        except OSError as e:
+            line_names.cut(line, self.host, e)
+            return
+        line_names.carried(line)
+
+    def _line(self, raw):
+        """Which line a connection went out on: the address it left from, so
+        that Wi-Fi and a cable are two, and what it went through."""
+        try:
+            return raw.getsockname()[0], VIA
+        except (OSError, AttributeError, IndexError, TypeError):
+            return self.bind, VIA
+
+    def _used(self, line):
+        if not VIA:
+            line_names.used(line)
 
     def _handshake(self, timeout, name):
-        raw = dial(self.ip, self.port, timeout, self.bind)
+        return self._shake(dial(self.ip, self.port, timeout, self.bind),
+                           timeout, name)
+
+    def _begin(self, raw, name):
+        """TLS over raw, not spoken yet. No server_hostname - no SNI - unless
+        this exit is called by it."""
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            # No server_hostname - no SNI - unless this exit is called by it.
-            tls = self.ctx.wrap_socket(raw, server_hostname=name)
+            return self.ctx.wrap_socket(raw, server_hostname=name,
+                                        do_handshake_on_connect=False)
+        except OSError:
+            raw.close()
+            raise
+
+    def _finish(self, tls, timeout):
+        """The handshake, and whether the certificate is this exit's. One that
+        ran out of time is left open, and can be gone on with."""
+        tls.settimeout(timeout)
+        try:
+            tls.do_handshake()
+            if not name_matches(tls.getpeercert(), self.host):
+                raise ssl.SSLCertVerificationError(
+                    f'the certificate at {self.ip} does not serve {self.host}')
+        except (socket.timeout, TimeoutError):
+            raise
+        except OSError:
+            tls.close()
+            raise
+
+    def _shake(self, raw, timeout, name):
+        tls = self._begin(raw, name)
+        try:
+            self._finish(tls, timeout)
         except (socket.timeout, TimeoutError):
             # A third thing, and worth telling apart from the other two: the
             # TCP handshake completes at the normal round trip and then the
@@ -709,16 +964,8 @@ class Exit:
             # then swallows the payload, so this address is filtered on this
             # line and no amount of retrying will change it. Re-pin the exit
             # and take a different address for it.
-            raw.close()
-            raise Unanswered(
-                'filtered here - TCP answers, TLS gets nothing back')
-        except OSError:
-            raw.close()
-            raise
-        if not name_matches(tls.getpeercert(), self.host):
-            tls.close()
-            raise ssl.SSLCertVerificationError(
-                f'the certificate at {self.ip} does not serve {self.host}')
+            raw_close(tls)
+            raise Unanswered(FILTERED_HERE)
         return tls
 
     # ---- connections opened before anyone asked ----------------------------
