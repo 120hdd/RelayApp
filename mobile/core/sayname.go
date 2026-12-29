@@ -112,13 +112,14 @@ func (m *nameMemory) ask(line string) (says lineSays, gen int, again bool) {
 	return l.says, m.gen, again
 }
 
-// known is whether anything has been found out yet, about the server's line
-// (via) or this one.
-func (m *nameMemory) known(via bool) bool {
+// known is whether anything has been found out yet, going by the road an exit
+// with this Via is dialled on.
+func (m *nameMemory) known(via Way) bool {
+	road := roadOf(via)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for line, l := range m.lines {
-		if (line == viaLine) == via && l.says != lineUnknown {
+		if (line == road || road == "" && !strings.HasPrefix(line, "by ")) && l.says != lineUnknown {
 			return true
 		}
 	}
@@ -227,19 +228,37 @@ func (e *Exit) eitherWay() bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSuffix(e.Name, ".")), windscribeSuffix)
 }
 
-const viaLine = "via"
+// roadOf is what stands between this phone and an exit: the user's server, the
+// person's own proxy, or nothing. Past either of the first two it is another
+// line that sees the name, whatever address the socket left from.
+func roadOf(via Way) string {
+	if via != nil {
+		return "by the server"
+	}
+	if u := CurrentUpstream(); u != nil {
+		return "by the proxy " + u.kind + " " + u.addr
+	}
+	return ""
+}
 
-// line is which one a connection went out on. Through the user's server it is
-// the server's own line that sees the name, not this one.
+// line is which one a connection went out on.
 func (e *Exit) line(raw net.Conn) string {
-	if e.Via != nil {
-		return viaLine
+	if road := roadOf(e.Via); road != "" {
+		return road
 	}
 	host, _, err := net.SplitHostPort(raw.LocalAddr().String())
 	if err != nil {
 		return raw.LocalAddr().String()
 	}
 	return host
+}
+
+// used is a connection opened, kept for the export when it was a straight one:
+// the phone that imports the file has neither the server nor the proxy.
+func (e *Exit) used(line string) {
+	if !strings.HasPrefix(line, "by ") {
+		names.used(line)
+	}
 }
 
 type shake struct {
@@ -265,8 +284,8 @@ func (e *Exit) dialByLine(timeout time.Duration) (*tls.Conn, error) {
 			go e.sayAgain()
 		}
 		conn, err := e.shake(raw, deadline, "")
-		if err == nil && e.Via == nil {
-			names.used(line)
+		if err == nil {
+			e.used(line)
 		}
 		return conn, err
 	}
@@ -317,7 +336,7 @@ func (e *Exit) dialByLine(timeout time.Duration) (*tls.Conn, error) {
 				left++
 			}
 			go e.hearOut(got, left, line, gen, false)
-			return nil, ErrFiltered
+			return nil, e.throughWhat(ErrFiltered)
 		case r := <-got:
 			switch {
 			case r.named && r.err == nil:
@@ -325,9 +344,7 @@ func (e *Exit) dialByLine(timeout time.Duration) (*tls.Conn, error) {
 				if bare && bareErr == nil {
 					go e.hearOut(got, 1, line, gen, false)
 				}
-				if e.Via == nil {
-					names.used(line)
-				}
+				e.used(line)
 				return r.conn, nil
 			case r.named && isCertificate(r.err):
 				// Somebody answered, and it is not them. Not asked again.
@@ -346,9 +363,7 @@ func (e *Exit) dialByLine(timeout time.Duration) (*tls.Conn, error) {
 			case r.err == nil:
 				if nameErr != nil {
 					names.cut(line, gen, nameErr)
-					if e.Via == nil {
-						names.used(line)
-					}
+					e.used(line)
 				} else {
 					go e.hearOut(got, 1, line, gen, true)
 				}
@@ -405,7 +420,7 @@ func (e *Exit) sayAgain() {
 // whole list, so that they do not each find out for themselves. A variable so
 // a test needs no exits.
 var settleName = func(pool []Server, timeout time.Duration) {
-	if names.known(reachVia() != nil) {
+	if names.known(reachVia()) {
 		return
 	}
 	for _, s := range pool {

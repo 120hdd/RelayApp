@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -84,6 +85,10 @@ func newFakeExit(t *testing.T, does lineDoes, serves string) *fakeExit {
 		}
 	}()
 
+	// A folder of its own: what one test kept is not the next one's past.
+	oldDir := DataDir()
+	SetDataDir(t.TempDir())
+	t.Cleanup(func() { SetDataDir(oldDir) })
 	oldAgain, oldWait := nameAgain, nameWait
 	nameWait = 1600 * time.Millisecond
 	fresh := func() {
@@ -372,9 +377,6 @@ func TestSurfsharkIsNeverNamed(t *testing.T) {
 }
 
 func TestTheLastWayIsKeptForTheExport(t *testing.T) {
-	old := DataDir()
-	SetDataDir(t.TempDir())
-	t.Cleanup(func() { SetDataDir(old) })
 	f := newFakeExit(t, lets, "*.totallyacdn.com")
 	if _, known := LastNameSent(); known {
 		t.Fatal("known before anything was dialled")
@@ -393,5 +395,39 @@ func TestTheLastWayIsKeptForTheExport(t *testing.T) {
 	if sent, known := LastNameSent(); sent || !known {
 		b, _ := os.ReadFile(lastNamePath())
 		t.Fatalf("a cut name was not kept: %s", b)
+	}
+}
+
+// Past the person's own proxy another line sees the name: what is found there
+// is kept apart from this one, and is not what a phone file starts on.
+func TestTheProxysLineIsItsOwn(t *testing.T) {
+	f := newFakeExit(t, hangsUp, "*.totallyacdn.com")
+	(&proxyFor{kind: UpstreamSocks, to: f.ln.Addr().String()}).using(t)
+	for range 2 {
+		if _, err := f.dial(3 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.said() != "named bare bare" {
+		t.Fatalf("said %q", f.said())
+	}
+	if _, known := LastNameSent(); known || saysOf("127.0.0.1") != lineUnknown {
+		t.Fatal("the proxy's line was taken for this one")
+	}
+	if !names.known(nil) {
+		t.Fatal("the proxy's line is not remembered")
+	}
+	SetUpstream(nil)
+	if names.known(nil) {
+		t.Fatal("and is taken for this one once the proxy is gone")
+	}
+}
+
+func TestADeadServerPastTheProxySaysSo(t *testing.T) {
+	f := newFakeExit(t, isDown, "*.totallyacdn.com")
+	(&proxyFor{kind: UpstreamSocks, to: f.ln.Addr().String()}).using(t)
+	_, err := f.dial(1200 * time.Millisecond)
+	if !errors.Is(err, ErrUpstreamNoWay) || !errors.Is(err, ErrFiltered) {
+		t.Fatalf("said %v", err)
 	}
 }

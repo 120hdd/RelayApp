@@ -470,7 +470,7 @@ def pin_file(folder, name, out):
 def _install_pin(pin, sweep):
 
     class DemoPin(pin.Pin):
-        def blockers(self, folder, out, route, port, quick=False):
+        def blockers(self, folder, out, route, port, quick=False, kind='http'):
             if not sweep.configs_in(folder):
                 return [{'say': f'Nothing waiting in {folder}.'}]
             return []

@@ -117,7 +117,8 @@ On an Android phone there is a log as well: the pulse icon at the top, then **Lo
 
 - Try another country.
 - With Surfshark, if you pasted the login, make sure it was the Service credentials and not your email.
-- If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), enter its port under **Settings → Proxy → Your own proxy**.
+- If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), choose **Proxy** under **Settings → Proxy → Your own proxy**, pick its type (HTTP or SOCKS5) and enter its port.
+- If the servers themselves are blocked but your other proxy works, set **Use it for** to **Everything** in the same place. Relay then reaches the servers through it.
 
 ### If your whole internet is stuck off
 
@@ -149,6 +150,7 @@ Tap **Change** to pick another country.
 - **If the connection drops:** under **Routing**, the **If it drops** section takes you to Android's own VPN settings. Turn on **Always-on VPN** and **Block connections without VPN**, so the phone never goes online without Relay.
 - **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Geo spoof:** moves your phone's location to the country you are connected to. You have to select Relay once as the mock location app in Developer options; the app walks you there.
+- **Your own proxy:** if your line blocks the servers but another app gets through (PattNG or v2rayNG, for example), Relay can go through that app. Set it to proxy only, not VPN. Then in **Settings → Your own proxy** pick its type (SOCKS5 or HTTP), enter its port, press **Test** and turn it on. Relay finds that app and keeps it out of its own tunnel by itself. It does not work together with Android's **Block connections without VPN**.
 - **Widget:** add Relay's widget to your home screen and press the flag to connect or disconnect.
 
 When a new version is out, an **Update** button appears on the home screen.

@@ -512,8 +512,7 @@ func pinRun(o PinOptions, p PinProgress, stop chan struct{}) {
 
 				outcome := "written"
 				if o.Test {
-					conn, err := (&net.Dialer{Timeout: 4 * time.Second}).Dial(
-						"tcp", net.JoinHostPort(ip, port))
+					conn, err := pinReach(net.JoinHostPort(ip, port), 4*time.Second)
 					if err == nil {
 						conn.Close()
 						outcome = "reachable"
@@ -596,6 +595,13 @@ func pinAsker(sources []string, inbox string) (client *http.Client, via string, 
 		}
 		return out
 	}
+	if up := UpstreamWay(); up != nil {
+		c := throughFew(up, 20*time.Second)
+		if ask = working(c, 2*pinTry); len(ask) > 0 {
+			return c, "your proxy", ask
+		}
+		c.CloseIdleConnections()
+	}
 	c := direct(20 * time.Second)
 	if ask = working(c, pinTry); len(ask) > 0 {
 		return c, "direct", ask
@@ -607,6 +613,15 @@ func pinAsker(sources []string, inbox string) (client *http.Client, via string, 
 		}
 	}
 	return nil, "the list this app carries", nil
+}
+
+// pinReach is whether a new address answers, asked the way it will be dialled.
+func pinReach(at string, timeout time.Duration) (net.Conn, error) {
+	if up := UpstreamWay(); up != nil {
+		conn, _, err := up.Open(at, timeout)
+		return conn, err
+	}
+	return (&net.Dialer{Timeout: timeout}).Dial("tcp", at)
 }
 
 // viaBorrowed is what a run that went by a borrowed exit (helper.go) says.

@@ -537,6 +537,8 @@ fun refusalSaid(why: String): String {
             "place, or try again later."
         "hung up" -> "The connection was cut before the server answered. Your line may be blocking this " +
             "server: try another one, or another place."
+        "not reached through your proxy" -> "Your proxy is on, but no server answered through it. Check that " +
+            "the app running it is connected, or try another place."
         "not listening" -> "That server is not taking connections. Try another one."
         "bad certificate" -> "The server showed a certificate Relay cannot verify, so it did not connect. " +
             "Try another server, and check for a newer Relay."
@@ -544,8 +546,16 @@ fun refusalSaid(why: String): String {
     }
 }
 
+/** What is wrong with the person's own proxy, and what to do about it. */
+fun ownProxySaid(why: String): String = if (why.startsWith("proxy-lockdown"))
+    "Android's Block connections without VPN is on, and it cuts off the app that runs your proxy. Turn it off " +
+        "in the phone's VPN settings, or turn off Your own proxy."
+else "Your own proxy: ${why.removePrefix(com.erelay.relay.OwnProxy.FAULT).trimStart(':', ' ')}. Start the app that " +
+    "runs it, or check it under Settings → Your own proxy."
+
 /** The core's word for why, turned into what to do about it. */
 fun failureSaid(why: String, picked: String, names: Map<String, String>): String = when {
+    why.startsWith(com.erelay.relay.OwnProxy.FAULT) || why.startsWith("proxy-lockdown") -> ownProxySaid(why)
     why.startsWith("all-refused") -> refusalSaid(why).ifEmpty {
         val counted = why.removePrefix("all-refused").trimStart(':', ' ')
             .let { if (it.isEmpty()) "" else " ($it)" }

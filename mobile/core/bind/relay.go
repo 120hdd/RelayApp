@@ -274,6 +274,10 @@ func (c *Client) race(servers []core.Server, timeoutMs int, width int, p Progres
 		progress = p.OnProgress
 	}
 
+	if core.CurrentUpstream() != nil {
+		// Two ways to go before an exit answers.
+		timeoutMs += timeoutMs / 2
+	}
 	w, err := core.Race(ctx, servers, logins,
 		time.Duration(timeoutMs)*time.Millisecond, width, progress)
 	if err != nil {

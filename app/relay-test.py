@@ -210,7 +210,7 @@ def test_a_dead_proxy_is_its_own_failure():
     events = []
     stubbed_connect(a, events)
     a._upstream_via = lambda: ('127.0.0.1', 1)
-    main.pin.proxy_answer = lambda port, host=None: 'none'
+    main.pin.proxy_answer = lambda port, host=None, **k: 'none'
     a._engine.connect = lambda *x, **k: {'country': 'Germany'}
     a.connect('de')
     wait(a)

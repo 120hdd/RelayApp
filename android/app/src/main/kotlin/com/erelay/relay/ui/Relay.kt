@@ -449,7 +449,7 @@ fun RelayScreen(core: RelayCore, tunnel: TunnelPlan) {
 }
 
 @Composable
-private fun LinkButton(text: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun LinkButton(text: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
     Text(text, style = Type.small.copy(color = if (enabled) color else color.copy(alpha = 0.5f),
         fontWeight = FontWeight.W600),
         modifier = Modifier.tap(enabled, onClick).padding(vertical = 6.dp))

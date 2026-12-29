@@ -366,9 +366,13 @@ func LineReaches(ctx context.Context, hosts []string, timeout time.Duration) boo
 }
 
 // NewHelperPage is the backend of a page proxy while nothing is connected:
-// everything a sign-in window asks for leaves by a borrowed exit. Nil when no
-// account here has one that answers.
+// everything a sign-in window asks for leaves by the person's own proxy when
+// there is one, else by a borrowed exit. Nil when no account here has one that
+// answers.
 func NewHelperPage(ctx context.Context) LANBackend {
+	if up := CurrentUpstream(); up != nil && up.Check(3*time.Second) == nil {
+		return wayBackend{up}
+	}
 	if w := HelperWay(ctx); w != nil {
 		return wayBackend{w}
 	}

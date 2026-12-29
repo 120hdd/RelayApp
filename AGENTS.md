@@ -75,6 +75,9 @@ without it (both measured 2026-12-26, `NAMED_EXITS` in `core/ovpn-proxy.py`).
 - A line that cut it is tried again after 5, 15, then every 60 minutes, on a
   connection nobody waits for. Android starts afresh when the network changes
   (`Relay.lineChanged`, from `RelayApp.kt`).
+- Past the user's server or the person's own proxy it is another line that sees
+  the name: remembered apart (`roadOf`, and `VIA` in the desktop's key), and
+  never what Export starts on.
 - The phone file has no second try, so there the person chooses: Export's
   "Windscribe server name", which starts on what Relay last got through with
   here (`windscribe-name.json`), or on Hidden. Only Windscribe's names are ever
@@ -147,6 +150,26 @@ of an account that already works (`helper.go`).
   by `.github/workflows/fleet.yml`. Installed apps have that address built in:
   do not rename the branch or the file.
 - A new class Go calls into for this needs its `-keep` line too, as below.
+
+## The person's own proxy (SOCKS5 or HTTP, in front of the exits)
+
+- Android: it is applied in one place, `Exit.reach` in `mobile/core/exit.go`,
+  and only when the exit has no `Via`, so the user's relay server is dialled
+  without it. Dial an exit any other way and that dial goes around the proxy.
+- Its own faults are `ErrUpstream` (`upstream.go`): the race stops at the
+  first, and a running tunnel waits for the proxy (`awaitProxy`) instead of
+  setting its server aside.
+- The app that runs the proxy has to be out of the tunnel, or its connections
+  come back to it for ever. `OwnProxy.kt` finds it: from Android 10 by
+  `getConnectionOwnerUid` between `establish()` and `startTunnel`, asked as
+  (proxy's address, ours), never the other way round; below that from
+  `/proc/net/tcp`. -1 means not inside. `splitInto` leaves it out in every mode.
+- A change under a running tunnel waits for the next connect: that tunnel was
+  built without knowing whose app the proxy is.
+- Phones only, not a TV: the user's choice.
+- Desktop: `VIA` in `core/ovpn-proxy.py` speaks both kinds. urllib and the pin
+  scripts speak only HTTP, so for a SOCKS5 one they get `app/socksbridge.py`.
+  The connection itself must not go by the bridge: it ends with the window.
 
 ## The tunnel on Android
 

@@ -649,6 +649,7 @@ def main():
         '--hidden-import', 'phoneexport',
         '--hidden-import', 'multi',
         '--hidden-import', 'quickpin',
+        '--hidden-import', 'socksbridge',
         # Takes Explorer's download mark off the bundle before .NET loads
         # Python.Runtime.dll, which it refuses when marked (issue #22).
         '--hidden-import', 'webmark',

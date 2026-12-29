@@ -257,6 +257,11 @@ def test_relays_own_port_is_never_the_way_to_connect():
     assert api._upstream_via() is None, "a second exit's port, up or not"
     api._settings['pinPort'] = 10809
     assert api._upstream_via() == ('127.0.0.1', 10809), 'a proxy of their own'
+    api._settings['pinKind'] = 'socks5'
+    assert api._upstream_via() == ('127.0.0.1', 10809, 'socks5'), 'the kind too'
+    api._settings['pinPort'] = 8877
+    assert api._upstream_via() is None, 'the main port, whatever the kind'
+    api._settings['pinPort'] = 10809
     api._settings['proxyUse'] = 'lookups'
     assert api._upstream_via() is None, 'lookups only'
     # System pointed at us, with nothing of theirs stashed: direct, not a loop.

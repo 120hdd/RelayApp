@@ -68,6 +68,9 @@ func startPort(port int, e *core.Exit, way core.ServerWay) (err error) {
 	if addr == "" || name == "" {
 		return errors.New("that server is not pinned to an address")
 	}
+	if core.UpstreamHolds(port) {
+		return errors.New("that is your own proxy's port - choose another")
+	}
 	stopPort(port)
 	portMu.Lock()
 	n := len(portsUp)
