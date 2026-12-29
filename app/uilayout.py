@@ -794,8 +794,8 @@ def _accounts_proton(p):
 
 
 def _accounts_surfshark(p):
-    """Surfshark's own page with an account on it: Addresses per server, the
-    stepper Get servers reads (app/quickpin.py), above Get and Pin. A stubbed
+    """Surfshark's own page with an account on it: Servers per city, the
+    stepper Get servers reads (app/surfshark.py), above Get. A stubbed
     row, painted by the page's own acctPaint, as Nord's."""
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)

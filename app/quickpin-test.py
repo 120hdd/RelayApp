@@ -72,6 +72,35 @@ def test_a_name_that_is_gone_is_asked_once():
     assert found == {'gone.example': [], 'busy.example': ['3.3.3.3']}, found
 
 
+def test_connections_are_kept_and_a_closed_one_is_opened_again():
+    opened = []
+
+    class Link:
+        def __init__(self):
+            self.asked = 0
+            opened.append(self)
+
+        def close(self):
+            pass
+
+    line = quickpin.Line.__new__(quickpin.Line)
+    line._timeout, line._all = 1, []
+    line._mine = quickpin.threading.local()
+    line.way = {quickpin.CLOUDFLARE: ('direct', None, None)}
+    line._open = lambda base, way: Link()
+
+    def get(link, name, source):
+        link.asked += 1
+        if link.asked == 4:
+            raise ConnectionResetError('closed between questions')
+        return ['3.3.3.3']
+    line._get = get
+    cloudflare, google = quickpin.SOURCES[:2]
+    assert [line.ask(str(i), cloudflare) for i in range(6)] == [['3.3.3.3']] * 6
+    assert len(opened) == 2, 'one connection, and one after it closed'
+    assert line.ask('x', google) is None, 'a resolver no way reaches'
+
+
 def test_the_number_is_kept_in_bounds():
     assert quickpin.clean_per_host(None) == quickpin.PER_HOST
     assert quickpin.clean_per_host('0') == 1
@@ -136,6 +165,7 @@ if __name__ == '__main__':
     for t in (test_one_source_is_enough_for_two,
               test_more_asks_only_the_names_still_short,
               test_a_name_that_is_gone_is_asked_once,
+              test_connections_are_kept_and_a_closed_one_is_opened_again,
               test_the_number_is_kept_in_bounds,
               test_pinned_files_are_the_scripts_shape_and_additive,
               test_no_answer_at_all_is_said):

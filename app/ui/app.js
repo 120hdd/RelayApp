@@ -7413,24 +7413,23 @@ function quickPinSaid(fetched, pin) {
 async function fetchSurfshark(btn) {
   busy(btn, true);
   acctBusy(true);
-  said($('provSaid'), 'Asking Surfshark, then pinning…', 'work');
+  said($('provSaid'), 'Asking Surfshark…', 'work');
   const r = await window.pywebview.api.surfsharkServers();
   acctBusy(false);
   busy(btn, false);
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
-  const [text, tone] = quickPinSaid(r.unreached
-    ? `Surfshark's list did not answer, so these are the ${r.kept} servers already here.`
-    : r.added
-    ? `${r.added} new, ${r.total} in all.`
-    : `All ${r.total} servers were already here.`, r.pin);
-  said($('provSaid'), text, tone);
+  said($('provSaid'), `${r.total} servers in ${r.cities} cities, ready to use`
+    + (r.written ? `; ${r.written} new` : '')
+    + (r.removed ? `; ${r.removed} taken away` : '')
+    + (r.unresolved ? `; ${r.unresolved} whose name did not resolve here were left out` : '')
+    + '.'
+    + (r.unreached ? ' Surfshark\'s list did not answer, so these are the cities already here.' : ''),
+  'good');
   await refreshPrefs();
 }
 
-/* How many addresses each Surfshark server is pinned to. One DoH answer
-   gives two; more come from asking Google on behalf of other countries.
-   Saved on change and read by the next Get servers, which adds and never
-   takes away. */
+/* How many servers to keep in each of Surfshark's cities. Saved on change;
+   the folder follows at the next Update servers, up or down. */
 const SS_PER_MAX = 10;
 
 function paintSsPer() {
@@ -7440,9 +7439,8 @@ function paintSsPer() {
   if (document.activeElement !== num) num.value = String(now);
   $('ssPerUp').disabled = now >= SS_PER_MAX;
   $('ssPerDown').disabled = now <= 1;
-  $('ssPerSay').textContent = now === 1 ? 'one address per server'
-    : now <= 2 ? `${now} per server, from one lookup`
-      : `${now} per server, asked from several countries`;
+  $('ssPerSay').textContent = now > 1 ? `up to ${now}, the fastest tested first`
+    : 'one, the fastest tested';
 }
 
 async function saveSsPer(want) {
@@ -7462,8 +7460,8 @@ async function saveSsPer(want) {
   paintSsPer();
   const got = $('useSurfsharkGet');
   const have = got && got.dataset.step === 'update';
-  said($('provSaid'), `Saved: ${state.ssPer} per server.`
-    + (have ? ' Press Update servers to pin the extra ones.' : ''), 'good');
+  said($('provSaid'), `Saved: ${state.ssPer} per city.`
+    + (have ? ' Press Update servers to apply it.' : ''), 'good');
 }
 
 function stepSsPer(by) {
@@ -7695,6 +7693,10 @@ const PROV_DO = {
   update: { label: 'Update servers', lead: false },
 };
 
+/* The ones whose servers are written ready to connect to. Only Windscribe's
+   are still fetched as names and pinned after. */
+const COME_PINNED = ['surfshark', 'nordvpn', 'firefox', 'proton'];
+
 function provStep(has) {
   if (!has.account) return 'signin';
   if (has.servers) return 'update';
@@ -7703,7 +7705,7 @@ function provStep(has) {
 
 function provSays(has) {
   if (!has.account) return 'not signed in';
-  if (has.servers) return `${has.servers} exits pinned`;
+  if (has.servers) return `${has.servers} servers`;
   if (has.waiting) return `${has.waiting} to pin`;
   return 'no servers yet';
 }
@@ -8066,6 +8068,7 @@ function paintUse(info) {
     };
     for (const li of $('use' + cap + 'Steps').children) {
       li.dataset.done = done[li.dataset.step] ? '1' : '0';
+      if (li.dataset.step === 'pinned') li.hidden = COME_PINNED.includes(key);
     }
 
     // The provider's own page: getting its servers and pinning them, each a
@@ -8078,17 +8081,14 @@ function paintUse(info) {
     $('use' + cap + 'GetSay').textContent = !has.account ? 'add an account first'
       : got ? 'download the newest list' : 'none downloaded yet';
     const pinRow = $('use' + cap + 'Pin');
+    pinRow.hidden = COME_PINNED.includes(key);
     pinRow.disabled = !has.waiting;
     // While its run goes, the row says how far; after, what it did.
     if (state.pinRow !== key) {
       $('use' + cap + 'PinSay').textContent = state.pinDone && state.pinDone.key === key
         ? state.pinDone.text
-        // NordVPN's list carries each server's address, so its servers are
-        // written already pinned: the row stays, with nothing left for it.
-        : ['nordvpn', 'firefox', 'proton'].includes(key) ? (has.servers ? `all ${has.servers} came pinned`
-          : 'they arrive pinned with Get servers')
-        // Get servers pins Surfshark's and Windscribe's too now; this row
-        // is the PowerShell resolver, for when that could not get out.
+        // Get servers pins Windscribe's too; this row is the PowerShell
+        // resolver, for when that could not get out.
         : has.servers ? `${has.servers} pinned · this runs the full resolver`
           : has.waiting ? `${has.waiting} waiting to be pinned` : 'nothing to pin yet';
     }
@@ -9916,15 +9916,17 @@ async function prepareServers(provider) {
   if (!got || !got.ok) { setupFail(got && got.error); return false; }
   setupAt('servers', 'done');
 
-  // These arrive pinned - the list carries the addresses - so the pinning
-  // step is already done.
-  if (['nordvpn', 'firefox', 'proton'].includes(provider)) {
+  // Already pinned: they are written that way, or the fetch did it. Windscribe
+  // used to be handed to the resolver after that as well, which pinned every
+  // one of them again, one at a time.
+  if (COME_PINNED.includes(provider) || (got.pin && got.pin.ok)) {
     setupAt('pinning', 'done');
     await refreshPrefs();
     $('setupTitle').textContent = 'Ready';
-    $('setupDetail').textContent = provider !== 'nordvpn'
+    $('setupDetail').textContent = ['firefox', 'proton'].includes(provider)
       ? `${got.total} ${got.tier === 'free' ? 'free ' : ''}servers in ${got.countries} countries`
-      : `${got.total} servers in ${got.cities} cities`;
+      : got.cities ? `${got.total} servers in ${got.cities} cities`
+        : `${got.pin.written + got.pin.kept} servers`;
     $('setupBar').style.width = '100%';
     dlg.querySelector('.logo-mark').classList.remove('logo-mark--spin');
     if (state.mode === 'off') {

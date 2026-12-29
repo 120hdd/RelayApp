@@ -5,6 +5,9 @@ servers it is given to choose from.
 The engine is stubbed; everything here is main.Api's own logic.
 """
 
+import os
+import shutil
+import tempfile
 import time
 import types
 
@@ -398,23 +401,72 @@ def test_the_pick_when_its_provider_goes():
         assert r['ok'] and r['picked'] == left, (pick, r)
 
 
-def test_the_list_that_cannot_be_reached():
-    def refuse(*a, **k):
-        raise main.surfshark.ApiError('Connection reset by peer')
+def test_lookups_that_cannot_get_out_are_tried_another_way_once():
     api = picker({'surfshark'}, {'picked': 'de'})
-    was, main.surfshark.write_configs = main.surfshark.write_configs, refuse
+    ways, found = [], ['proxy', None]
+    was, main.surfshark.write_configs = main.surfshark.write_configs, None
+    route, main.pin.auto_route = main.pin.auto_route, lambda hint: (
+        (found[0], 10809) if found[0] else (None, None))
     log, main._log_line = main._log_line, lambda *a: None
+
+    def write(**k):
+        ways.append(api._settings.get('pinRoute', 'system'))
+        if ways[-1] != 'proxy':
+            raise main.quickpin.NoAnswer('no way out')
+        return {'total': 1, 'written': 1}
+    main.surfshark.write_configs = write
     try:
-        api._unpinned_by_provider = lambda: {'surfshark': 142}
-        api._quick_pin = lambda provider: {'ok': True, 'for': provider}
+        assert api.surfsharkServers()['ok'] and ways == ['system', 'proxy'], ways
+        # Chosen by hand in Settings: theirs, and not gone round.
+        api._settings = {'pinRoute': 'direct'}
+        ways.clear()
         r = api.surfsharkServers()
-        assert r['pin'] == {'ok': True, 'for': 'surfshark'}, r
-        assert r['ok'] and r['kept'] == 142 and 'reset' in r['unreached'], r
-        api._unpinned_by_provider = lambda: {'surfshark': 0}
-        r = api.surfsharkServers()
-        assert not r['ok'] and 'reset' in r['error'], r
+        assert not r['ok'] and ways == ['direct'], (r, ways)
+        assert 'no way out' in r['error'], r
     finally:
         main.surfshark.write_configs, main._log_line = was, log
+        main.pin.auto_route = route
+        api._apply_upstream()
+        main.upstream.choose('system')
+
+
+def test_the_first_fetch_on_a_new_install_can_be_used():
+    # pinned/ does not exist until the first Get servers makes it.
+    names = {'firefox': 'de-muc.fx.muc139.m1.fastly-masque.net_1.2.3.4.ovpn',
+             'nordvpn': 'de-ber.nv.de1.proxy.nordvpn.com_1.2.3.4.ovpn',
+             'surfshark': 'de-fra.prod.surfshark.com_tcp_1.2.3.4.ovpn',
+             'proton': 'nl-ams.pv.4445.node-nl-01.protonvpn.net_1.2.3.4.ovpn'}
+    was = main.paths.DATA_DIR, main.accounts.listing, main.save_settings
+    main.save_settings = lambda data: None
+    for provider, name in names.items():
+        module = getattr(main, provider)
+        write = module.write_configs
+        main.paths.DATA_DIR = tempfile.mkdtemp(prefix='relay-new-')
+        main.accounts.listing = lambda *a, **k: [
+            {'provider': provider, 'signedIn': True}]
+
+        def fetched(dest=None, **k):
+            os.makedirs(dest)
+            open(os.path.join(dest, name), 'w').close()
+            return {'total': 1}
+        module.write_configs = fetched
+        try:
+            api = main.Api()
+            api._settings = {}
+            api._engine.folder = main.paths.servers_dir()
+            api._apply_sources()
+            api._sync_providers()
+            assert not api._provider_state()[provider]['usable'], provider
+            assert getattr(api, provider + 'Servers')()['ok'], provider
+            has = api._provider_state()[provider]
+            assert has['servers'] == 1 and has['usable'], (provider, has)
+            assert api._engine.providers == {provider}, api._engine.providers
+            assert api.setProviders([provider])['ok'], provider
+        finally:
+            module.write_configs = write
+            shutil.rmtree(main.paths.DATA_DIR, ignore_errors=True)
+            main.paths.DATA_DIR, main.accounts.listing = was[:2]
+    main.save_settings = was[2]
 
 
 if __name__ == '__main__':
@@ -438,7 +490,8 @@ if __name__ == '__main__':
     for test in (test_a_second_account_is_offered,
                  test_a_provider_switched_off_stays_off,
                  test_the_pick_when_its_provider_goes,
-                 test_the_list_that_cannot_be_reached):
+                 test_lookups_that_cannot_get_out_are_tried_another_way_once,
+                 test_the_first_fetch_on_a_new_install_can_be_used):
         test()
         print('ok', test.__name__)
     test_windscribe_refreshed_once_then_connects()

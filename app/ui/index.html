@@ -816,12 +816,11 @@
               </div>
               <p class="prov__cap">SERVERS</p>
               <div class="prov__group">
-                <!-- How many addresses each server is pinned to. One answer
-                     gives two; asking Google on behalf of other countries
-                     gives others (app/quickpin.py). Read by Get servers. -->
+                <!-- How many servers Get servers keeps in each city: more are
+                     added, the ones over are taken away (app/surfshark.py). -->
                 <div class="srow">
                   <svg class="ico srow__ico" aria-hidden="true"><use href="#i-pin"/></svg>
-                  <span class="srow__copy"><b id="ssPerName">Addresses per server</b><small id="ssPerSay">how many Get servers pins</small></span>
+                  <span class="srow__copy"><b id="ssPerName">Servers per city</b><small id="ssPerSay">how many Get servers keeps</small></span>
                   <span class="stepper">
                     <input class="field__in mono" id="ssPerNum" type="number"
                            min="1" max="10" step="1" inputmode="numeric"

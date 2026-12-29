@@ -7,6 +7,10 @@ config at a time, the better part of a minute for a folder. The lookup itself
 is not what costs: measured 2026-12-22, all 142 Surfshark names over
 Cloudflare's DoH, 24 at once, in 2.1 s.
 
+The connections are kept open (Line). A new one for every name was most of the
+wait: measured 2026-12-29, the 142 names took Google 12.4 s that way and 1.8 s
+over twelve connections that stayed.
+
 So this does the lookup and writes the pinned copies itself, in the shape the
 script writes them - `<source stem>_<ip>.ovpn` in the pinned folder, a header
 naming the host and the address, the remote line swapped for the address -
@@ -32,10 +36,13 @@ nothing either: connecting checks the exit's certificate against the name.
 """
 
 import concurrent.futures
+import http.client
 import ipaddress
 import json
 import os
 import re
+import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -63,11 +70,12 @@ SOURCES = (
 PER_HOST = 2
 PER_HOST_MAX = 10
 
-# How many at once, per resolver. Cloudflare took 142 at 48 wide in 2 s;
-# Google throttles a burst - at 48 wide a third came back empty, and even 24
-# took 13 s once - so it is asked more gently.
-WIDTH = {'cloudflare': 32}
-WIDTH_DEFAULT = 12
+# How many at once. Google throttles a burst - at 48 wide a third came back
+# empty - and twelve kept-open connections are not one.
+WIDTH = 12
+# Through Relay itself each connection is one more on the exit, and an exit
+# that sees many arrive together answers 407 to all of them.
+WIDTH_RELAY = 5
 TIMEOUT = 8
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 
@@ -97,15 +105,16 @@ def _url(base, name, subnet):
     return f'{base}?{urllib.parse.urlencode(query)}'
 
 
+HEADERS = {'Accept': 'application/dns-json', 'User-Agent': UA}
+
+
 def lookup(name, source, timeout=TIMEOUT, routes=None):
     """Public A records for one name from one source. [] when the source
     answered and there are none - the name is gone (NXDOMAIN) or has no
     address - and None when it did not answer at all, which a busy Google
     does. Tried by every way out Settings allows, best first."""
     _label, base, subnet = source
-    request = urllib.request.Request(
-        _url(base, name, subnet),
-        headers={'Accept': 'application/dns-json', 'User-Agent': UA})
+    request = urllib.request.Request(_url(base, name, subnet), headers=HEADERS)
     body = None
     for _way, opener in (routes or upstream.openers()):
         try:
@@ -114,6 +123,10 @@ def lookup(name, source, timeout=TIMEOUT, routes=None):
             break
         except (OSError, ValueError):
             continue
+    return _addresses(body)
+
+
+def _addresses(body):
     if not isinstance(body, dict) or body.get('Status') not in (0, 3):
         return None
     out = []
@@ -129,13 +142,99 @@ def lookup(name, source, timeout=TIMEOUT, routes=None):
     return out
 
 
+class Line:
+    """The resolvers, over connections that stay open between questions: one
+    for each thread and resolver. Which way out reaches each resolver is found
+    once, before the first name, so a way that is dead costs one wait."""
+
+    def __init__(self, sources=SOURCES, timeout=TIMEOUT):
+        self._timeout = timeout
+        self._mine = threading.local()
+        self._all = []
+        self._tls = ssl.create_default_context()
+        ways = upstream.ways()
+        bases = sorted({s[1] for s in sources})
+        tries = [(b, w) for b in bases for w in ways]
+        self.way = {}
+        if tries:
+            with concurrent.futures.ThreadPoolExecutor(len(tries)) as pool:
+                for (base, way), ok in zip(tries, pool.map(
+                        lambda t: self._answers(*t), tries)):
+                    if ok:
+                        self.way.setdefault(base, way)
+        self.width = WIDTH_RELAY if any(
+            w[0].startswith('through Relay') for w in self.way.values()) \
+            else WIDTH
+
+    def _answers(self, base, way):
+        """Whether this way reaches this resolver, asked of a name that
+        always has an address."""
+        source = ('', base, None)
+        if way[2] is False:
+            return bool(lookup('one.one.one.one', source, self._timeout,
+                               [way[:2]]))
+        link = None
+        try:
+            link = self._open(base, way)
+            return bool(self._get(link, 'one.one.one.one', source))
+        except (OSError, ValueError, http.client.HTTPException):
+            return False
+        finally:
+            if link:
+                link.close()
+
+    def _open(self, base, way):
+        host = urllib.parse.urlsplit(base).hostname
+        at = way[2]
+        link = http.client.HTTPSConnection(
+            *(at or (host, 443)), timeout=self._timeout, context=self._tls)
+        if at:
+            link.set_tunnel(host, 443)
+        return link
+
+    @staticmethod
+    def _get(link, name, source):
+        url = urllib.parse.urlsplit(_url(source[1], name, source[2]))
+        link.request('GET', f'{url.path}?{url.query}', headers=HEADERS)
+        with link.getresponse() as response:
+            return _addresses(json.loads(
+                response.read().decode('utf-8', 'replace')))
+
+    def ask(self, name, source, timeout=None, routes=None):
+        """As lookup()."""
+        base = source[1]
+        way = self.way.get(base)
+        if not way:
+            return None
+        if way[2] is False:
+            return lookup(name, source, self._timeout, [way[:2]])
+        links = self._mine.__dict__.setdefault('links', {})
+        # Twice: a kept connection the other end has closed fails its next
+        # question, and that says nothing about the name.
+        for _ in range(2):
+            try:
+                if base not in links:
+                    links[base] = self._open(base, way)
+                    self._all.append(links[base])
+                return self._get(links[base], name, source)
+            except (OSError, ValueError, http.client.HTTPException):
+                gone = links.pop(base, None)
+                if gone:
+                    gone.close()
+        return None
+
+    def close(self):
+        for link in self._all:
+            link.close()
+
+
 def resolve(names, per_host=PER_HOST, timeout=TIMEOUT, sources=SOURCES,
-            ask=lookup):
+            ask=None):
     """{name: [addresses]} with up to per_host each, and which sources gave
     them: {name: {address: label}}.
 
-    One source at a time, all its names at once; a later source is asked
-    only for the names still short. A name a source says has no address is
+    All the names at once, each asking one source after another until it has
+    enough. A name a source says has no address is
     not asked of the others: 20 of Windscribe's 389 names are gone, and
     asking each of eight sources about them took half a minute. A name no
     source answers maps to [].
@@ -143,24 +242,32 @@ def resolve(names, per_host=PER_HOST, timeout=TIMEOUT, sources=SOURCES,
     names = sorted(set(names))
     found = {n: [] for n in names}
     by = {n: {} for n in names}
-    gone = set()
-    routes = upstream.openers()
-    for source in sources:
-        short = [n for n in names
-                 if len(found[n]) < per_host and n not in gone]
-        if not short:
-            break
-        width = WIDTH.get(source[0], WIDTH_DEFAULT)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
-            answers = list(pool.map(
-                lambda n: ask(n, source, timeout, routes), short))
-            for name, ips in zip(short, answers):
-                if ips == [] and not found[name]:
-                    gone.add(name)
-                for ip in ips or ():
-                    if ip not in found[name] and len(found[name]) < per_host:
-                        found[name].append(ip)
-                        by[name][ip] = source[0]
+    line = None
+    if ask is None:
+        line = Line(sources, timeout)
+        if not line.way:
+            return found, by
+        ask = line.ask
+
+    def fill(name):
+        for source in sources:
+            if len(found[name]) >= per_host:
+                return
+            ips = ask(name, source, timeout, None)
+            if ips == [] and not found[name]:
+                return
+            for ip in ips or ():
+                if ip not in found[name] and len(found[name]) < per_host:
+                    found[name].append(ip)
+                    by[name][ip] = source[0]
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(
+                line.width if line else WIDTH) as pool:
+            list(pool.map(fill, names))
+    finally:
+        if line:
+            line.close()
     return found, by
 
 

@@ -12,6 +12,8 @@ person's choice put in front: neither route has measured as the good one
 of it.
 """
 
+import re
+import urllib.parse
 import urllib.request
 
 ROUTES = ('system', 'proxy', 'direct')
@@ -93,3 +95,32 @@ def openers():
     elif _choice['route'] == 'direct':
         return relay + direct + system
     return relay + chosen + system + direct
+
+
+def ways():
+    """[(label, open, at)]: openers(), each with where a connection of one's
+    own goes to take that way - (host, port) of an HTTP proxy, None for
+    straight out, and False when only the opener can (a SOCKS proxy, or one
+    with a password).
+
+    For a caller with hundreds of small questions for one host, who has to
+    keep its connections open: urllib closes after every answer."""
+    out = []
+    for label, opener in openers():
+        port = re.search(r'127\.0\.0\.1:(\d+)', label)
+        if label == 'direct':
+            at = None
+        elif port:
+            at = ('127.0.0.1', int(port.group(1)))
+        else:
+            at = False
+            try:
+                found = urllib.parse.urlsplit(
+                    urllib.request.getproxies().get('https') or '')
+                if (found.scheme in ('http', 'https') and found.hostname
+                        and found.port and not found.username):
+                    at = (found.hostname, found.port)
+            except ValueError:
+                pass
+        out.append((label, opener, at))
+    return out

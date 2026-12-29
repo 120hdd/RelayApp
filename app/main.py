@@ -904,16 +904,15 @@ class Api:
         thinks it wrote.
         """
         out = {}
-        for name, folder, mark in (
-                (accounts.WINDSCRIBE, windscribe.CONFIG_DIR, '.ws.'),
-                (accounts.SURFSHARK, pin.source_dir(), '.prod.')):
-            try:
-                out[name] = sum(1 for f in os.listdir(folder)
-                                if f.endswith('.ovpn') and mark in f)
-            except OSError:
-                out[name] = 0
-        # NordVPN's arrive pinned - its list carries the addresses - so none
-        # of them is ever waiting.
+        try:
+            out[accounts.WINDSCRIBE] = sum(
+                1 for f in os.listdir(windscribe.CONFIG_DIR)
+                if f.endswith('.ovpn') and '.ws.' in f)
+        except OSError:
+            out[accounts.WINDSCRIBE] = 0
+        # The others' are written with their addresses, so none of them is
+        # ever waiting.
+        out[accounts.SURFSHARK] = 0
         out[accounts.NORDVPN] = 0
         out[accounts.FIREFOX] = 0
         out[accounts.PROTON] = 0
@@ -2915,54 +2914,84 @@ class Api:
         return out
 
     def surfsharkServers(self):
-        """Fetch the published cluster list and fill in what the folder is
-        missing.
+        """Fetch the list, look up as many addresses for each city as
+        Settings says, and make the folders hold exactly those."""
+        for again in (False, True):
+            try:
+                out = surfshark.write_configs(
+                    dest=pin.out_dir(),
+                    per_host=quickpin.clean_per_host(
+                        self._settings.get('ssPerHost', quickpin.PER_HOST)),
+                    also=[self._settings.get('pinOut')] + [
+                        os.path.join(paths.DATA_DIR, name)
+                        for name in paths.SERVER_DIRS],
+                    rank=self._server_rank())
+                break
+            except surfshark.ApiError as e:
+                return {'ok': False, 'error': str(e)}
+            except quickpin.NoAnswer as e:
+                _log_line('setup.log', f'surfshark: {e}')
+                # Once more by whatever does carry a lookup - a v2rayN that
+                # is running, say - unless the way was chosen in Settings.
+                was = self._pin_choices()
+                if again or not self._choose_pin_route() \
+                        or self._pin_choices() == was:
+                    return {'ok': False, 'error': str(e)}
+                save_settings(self._settings)
+                self._apply_upstream()
+            except OSError as e:
+                return {'ok': False,
+                        'error': f'Could not write into {pin.out_dir()}: {e}'}
+        self._servers_arrived()
+        self.setupDone(accounts.SURFSHARK)
+        out['ok'] = True
+        return out
 
-        The same shape as windscribeServers and for the same reason: these
-        are hostnames, and a hostname is the thing this line answers
-        dishonestly, so they go through the same pinning as everything else
-        rather than being resolved here.
+    def _server_rank(self):
+        """What is known of a server, by its file, for a fetch that has to
+        choose which to keep: see surfshark.write_configs."""
+        info = self._engine.exit_info or {}
+        stay = {info.get('file'), info.get('exitFile')}
+        stay |= {code[5:] for code in [self._settings.get('picked'),
+                                       *(self._settings.get('favourites') or [])]
+                 if isinstance(code, str) and code.startswith('file:')}
+        reach = self._engine.fresh_reach()
 
-        Additive. A config already in the folder is left alone - it may be
-        the user's own download - so this is safe to press twice, and safe
-        to press on a folder somebody has curated.
+        def rank(name):
+            if name in stay:
+                return (0, 0)
+            said = reach.get(name) or {}
+            if said.get('ok'):
+                return (1, said.get('ms') or 9999)
+            return (4, 0) if said.get('ok') is False else (2, 0)
+        return rank
+
+    def _servers_arrived(self):
+        """Read the folders again after servers were written into pinned/.
+
+        On a new install that folder is made by the first fetch, after the
+        list of folders to read was worked out at startup. Without this the
+        fetch said "33 servers, ready to use" above a row still saying none
+        were downloaded, and the provider could not be switched on until
+        Relay was opened again.
         """
         try:
-            out = surfshark.write_configs()
-        except surfshark.ApiError as e:
-            # The configs already in the folder can be pinned without the
-            # list, and on a filtered line the list is often the one thing
-            # that does not answer.
-            kept = self._unpinned_by_provider()[accounts.SURFSHARK]
-            if not kept:
-                return {'ok': False, 'error': str(e)}
-            _log_line('setup.log', f'surfshark: the list was not reached, '
-                                   f'going on with the {kept} here ({e})')
-            return {'ok': True, 'unreached': str(e), 'total': kept,
-                    'kept': kept, 'added': 0,
-                    'pin': self._quick_pin(accounts.SURFSHARK)}
-        except OSError as e:
-            return {'ok': False,
-                    'error': f'Could not write into {surfshark.CONFIG_DIR}: {e}'}
-        out['ok'] = True
-        out['pin'] = self._quick_pin(accounts.SURFSHARK)
-        return out
+            self._apply_sources()
+            self._sync_providers()
+        except Exception as e:
+            _log_line('setup.log', f'refreshing the server list after a '
+                                   f'fetch failed: {e}')
 
     def _quick_pin(self, provider):
         """Pin what was just fetched, here and now (quickpin.py): seconds,
-        where the PowerShell run took a minute. Surfshark gets as many
-        addresses a server as Settings says; a Windscribe name has one.
+        where the PowerShell run took a minute. A Windscribe name has one
+        address. Surfshark's are looked up as they are fetched, above.
 
         Never fatal to the fetch it follows. When the lookups cannot get out
         the answer says so, and Pin servers - the script, with its own way of
         finding a route - is still there.
         """
-        if provider == accounts.WINDSCRIBE:
-            folder, per, mine = windscribe.CONFIG_DIR, 1, windscribe.is_windscribe
-        else:
-            folder, mine = pin.source_dir(), (lambda f: '.prod.' in f)
-            per = quickpin.clean_per_host(
-                self._settings.get('ssPerHost', quickpin.PER_HOST))
+        folder, per, mine = windscribe.CONFIG_DIR, 1, windscribe.is_windscribe
         _, into = self._pin_folders()
         try:
             out = quickpin.pin_folder(folder, into, per_host=per, keep=mine)
@@ -2972,12 +3001,7 @@ class Api:
         except Exception as e:
             _log_line('setup.log', f'{provider}: quick pin failed: {e!r}')
             return {'ok': False, 'error': f'Pinning failed: {e}'}
-        try:
-            self._apply_sources()
-            self._sync_providers()
-        except Exception as e:
-            _log_line('setup.log', f'refreshing the server list after a '
-                                   f'quick pin failed: {e}')
+        self._servers_arrived()
         if out['written'] or out['kept']:
             self.setupDone(provider)
         out['ok'] = True
@@ -2985,9 +3009,8 @@ class Api:
         return out
 
     def setSsPerHost(self, n=None):
-        """How many addresses each Surfshark server is pinned to. Read by
-        the next Get servers; more is added then, and nothing is taken
-        away."""
+        """How many servers to keep in each of Surfshark's cities. The
+        folder follows at the next Get servers, both ways."""
         n = quickpin.clean_per_host(n)
         self._settings['ssPerHost'] = n
         save_settings(self._settings)
@@ -3249,6 +3272,7 @@ class Api:
         except OSError as e:
             return {'ok': False,
                     'error': f'Could not write into {pin.out_dir()}: {e}'}
+        self._servers_arrived()
         out['ok'] = True
         return out
 
@@ -3317,6 +3341,7 @@ class Api:
         except OSError as e:
             return {'ok': False,
                     'error': f'Could not write into {pin.out_dir()}: {e}'}
+        self._servers_arrived()
         out['ok'] = True
         return out
 
@@ -3462,6 +3487,7 @@ class Api:
         except OSError as e:
             return {'ok': False,
                     'error': f'Could not write into {pin.out_dir()}: {e}'}
+        self._servers_arrived()
         out['ok'] = True
         return out
 
@@ -4128,6 +4154,10 @@ class Api:
         which of two folders to walk it to is exactly the knowledge somebody
         pressing a button called Pin does not have.
         """
+        if provider == accounts.SURFSHARK:
+            return {'ok': False,
+                    'error': 'Surfshark servers arrive pinned - there is '
+                             'nothing to pin.'}
         if provider == accounts.NORDVPN:
             return {'ok': False,
                     'error': 'NordVPN servers arrive pinned - there is '
@@ -4140,8 +4170,7 @@ class Api:
             return {'ok': False,
                     'error': 'Proton VPN servers arrive pinned - there is '
                              'nothing to pin.'}
-        folder = (windscribe.CONFIG_DIR if provider == accounts.WINDSCRIBE
-                  else pin.source_dir())
+        folder = windscribe.CONFIG_DIR
         if not sweep.configs_in(folder):
             return {'ok': False,
                     'error': f'Nothing waiting in {folder}.'}

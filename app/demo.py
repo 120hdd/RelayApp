@@ -302,6 +302,15 @@ def _install_sharing(engine):
 # ---------------------------------------------------------- the providers
 
 def _install_providers(surfshark, windscribe):
+    import quickpin
+
+    def resolve(names, per_host=1, **k):
+        found = {h: [fake_ip(h if not i else f'{h}/{i}')
+                     for i in range(per_host)] for h in names}
+        return found, {h: dict.fromkeys(ips, 'demo')
+                       for h, ips in found.items()}
+    quickpin.resolve = resolve
+
     def ss_servers(timeout=None, wait=True):
         if wait:
             time.sleep(0.8)
@@ -630,19 +639,17 @@ def _seed(surfshark, windscribe, pin, sweep):
     os.makedirs(out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix='relay-demo-')
     try:
-        ss_dir = os.path.join(tmp, 'ss')
         ws_dir = os.path.join(tmp, 'ws')
         real_ss, real_ws = surfshark.servers, windscribe.servers
         surfshark.servers = lambda *a, **k: real_ss(wait=False)
         windscribe.servers = lambda *a, **k: real_ws(wait=False)
         try:
-            surfshark.write_configs(dest=ss_dir)
+            surfshark.write_configs(dest=out)
             windscribe.write_configs(dest=ws_dir)
         finally:
             surfshark.servers, windscribe.servers = real_ss, real_ws
-        for folder in (ss_dir, ws_dir):
-            for name in sweep.configs_in(folder):
-                pin_file(folder, name, out)
+        for name in sweep.configs_in(ws_dir):
+            pin_file(ws_dir, name, out)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     with open(mark, 'w', encoding='utf-8') as f:
