@@ -142,6 +142,8 @@ data class Traffic(
     val upRate: Long = 0,
     val downRate: Long = 0,
     val open: Int = 0,
+    /** Ads, trackers and whatever else a rule stopped, since the tunnel came up. */
+    val blocks: Int = 0,
 )
 
 data class City(
@@ -213,8 +215,12 @@ data class HostRow(
     val hits: Int,
     val live: Int,
     val last: Long,
-    /** Went around the exit by split tunnelling: listed, but not the exit's traffic. */
+    /** Went around the exit by a rule: listed, but not the exit's traffic. */
     val direct: Boolean = false,
+    /** Stopped by a rule or by the list of ads: it went nowhere. */
+    val blocked: Boolean = false,
+    /** Because the app itself is blocked, every time: allowing the site would change nothing. */
+    val byApp: Boolean = false,
 )
 
 data class Account(
@@ -264,26 +270,6 @@ data class TunnelPlan(
     val isAddress get() = domain.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
 }
 
-/**
- * Split tunnelling: what the tunnel carries, and what it leaves to the line
- * the phone already has.
- *
- * The keys are what the prefs hold and what the core is told, so a grep for
- * "bypass" finds the setting, the interface and the Go that acts on it.
- */
-enum class SplitMode(val key: String, val label: String) {
-    /** Everything through Relay, as before there was a choice. */
-    OFF("off", "Off"),
-    /** Everything through Relay but the list, which goes straight out. */
-    BYPASS("bypass", "Except these"),
-    /** The list through Relay, and everything else straight out. */
-    ONLY("only", "Only these");
-
-    companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: OFF
-    }
-}
-
 /** Settings → Through Cloudflare, as it is kept (Hop.kt). */
 data class HopPlan(
     /** Whether this copy, on this device, can do it at all. */
@@ -324,31 +310,11 @@ data class ProxyPlan(
     }
 }
 
-/** Settings → Split tunnel, as the prefs hold it. */
-data class SplitPlan(
-    val mode: SplitMode = SplitMode.OFF,
-    /** The Iranian preset: the core's domains and ranges, and its list of Iranian apps. */
-    val iran: Boolean = true,
-    /** Lines of that preset taken out of it, as they are written there. */
-    val iranOff: List<String> = emptyList(),
-    /** Lines of the person's own put into it, each as the core normalised it. */
-    val iranOwn: List<String> = emptyList(),
-    /** Package names the user picked. */
-    val apps: Set<String> = emptySet(),
-    /** Domains, addresses and ranges, each as the core normalised it. */
-    val domains: List<String> = emptyList(),
-) {
-    /** Something is listed by where it goes rather than by which app sends it. */
-    val hasDestinations get() = iran || domains.isNotEmpty()
-
-    /** Nothing listed at all: Only these would then carry nothing, so it carries everything. */
-    val empty get() = !iran && apps.isEmpty() && domains.isEmpty()
-}
-
 /**
- * Leak protection as saved, and where nobody has ever set it, on whenever
- * Iranian sites is: that preset starts on, and what goes straight to an
- * Iranian address over UDP shows it this phone's own. main.py's guard_wanted.
+ * Leak protection as saved, and where nobody has ever set it, on whenever the
+ * switch for Iranian sites of before 0.6 is, which started on: what goes
+ * straight to an Iranian address over UDP shows it this phone's own. Whoever
+ * has moved that rule since has had this saved with it (RelayCore.setIran).
  */
 fun guardWanted(saved: Boolean?, iran: Boolean): Boolean = saved ?: iran
 
@@ -382,17 +348,30 @@ fun iranAdded(
     return IranAdded(Said(bad.isEmpty() && !nothing, words.joinToString(" ")), add + back, bad.joinToString(" "))
 }
 
-/** Whether a line of the split's lists is an address or a range rather than a name. */
+/** Whether a line of the lists of sites is an address or a range rather than a name. */
 fun isRange(line: String) = Regex("""\d+(\.\d+){3}(/\d+)?""").matches(line)
 
-/** An app the split tunnel's picker offers: one with an icon in the launcher. */
+/** An app a rule can be about: one with an icon in the launcher. */
 data class InstalledApp(
     val pkg: String,
     val label: String,
     /** On the core's list of Iranian apps, so the preset covers it while it is on. */
     val iranian: Boolean,
     val system: Boolean,
-)
+    /** Likewise the list of torrent apps. */
+    val torrent: Boolean = false,
+) {
+    /** What a rule for a whole list says of this app while it has none of its own; "" for none. */
+    fun preset(plan: RulePlan): String {
+        val own = plan.apps[pkg]
+        return when {
+            own != null && own != Act.OFF -> ""
+            torrent && plan.torrents != Act.OFF -> "with the torrent apps: ${plan.torrents.label.lowercase()}"
+            iranian && plan.iran != Act.OFF -> "with the Iranian apps: ${plan.iran.label}"
+            else -> ""
+        }
+    }
+}
 
 /*
  * Settings → Share with other devices.
@@ -714,6 +693,8 @@ fun parseHosts(json: String): List<HostRow> = try {
             live = r.optInt("live"),
             last = r.optLong("last"),
             direct = r.optBoolean("direct", false),
+            blocked = r.optBoolean("blocked", false),
+            byApp = r.optBoolean("byApp", false),
         )
     }
 } catch (e: Exception) {

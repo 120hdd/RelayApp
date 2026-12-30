@@ -111,7 +111,7 @@ fun LinkTvSheet(
             "phone is signed in. You do it once, here on the phone. The other accounts are sent as they are.")
         SetCap("With them")
         SetGroup {
-            SRow("Sites that go around Relay", "your split tunnel and Iranian sites, not its apps", Glyph.route,
+            SRow("Routing rules", "ads, Iranian sites and your own sites, not the apps", Glyph.route,
                 end = { Toggle(sites, { sites = it }, !busy) })
         }
         Spacer(Modifier.height(20.dp))

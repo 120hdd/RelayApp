@@ -63,6 +63,8 @@ if DEMO:
                 else os.path.join(DATA_DIR, '.demo'))
 
 UI_DIR = os.path.join(RES_DIR, 'ui')
+# What the rules read. At the top of the repository from source, for the demo too.
+LISTS_DIR = os.path.join(RES_DIR if INSTALLED else os.path.dirname(APP_DIR), 'lists')
 ICON = os.path.join(RES_DIR, 'assets', 'app.ico')
 ICON_PNG = os.path.join(RES_DIR, 'assets', 'app.png')
 # Written by build.py from the release tag; absent when run from source.

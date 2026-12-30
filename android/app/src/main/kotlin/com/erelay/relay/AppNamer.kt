@@ -26,7 +26,7 @@ import java.net.InetSocketAddress
  *   uid -> label   a PackageManager lookup is a binder call and a disk read
  *   nothing else   the five-tuple is never cached; it is different every time
  *
- * The same lookup, stopped at the number, is [relay.Owner]: split tunnelling
+ * The same lookup, stopped at the number, is [relay.Owner], for the rules
  * by app on a tun that admits every app, where the core asks whose each
  * connection is before deciding whether it goes through the exit. That is
  * the one question the uid answers better than the label - two apps can share

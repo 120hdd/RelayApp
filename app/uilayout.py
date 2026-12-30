@@ -418,6 +418,65 @@ def _shut_prefs(p):
 
 
 
+RULES = json.dumps({
+    'rest': 'relay', 'ads': True, 'iran': 'line', 'torrents': 'line',
+    'apps': {'chrome.exe': 'relay', 'telegram.exe': 'line', 'steam.exe': 'line',
+             'a-program-with-a-long-name-updater.exe': 'block'},
+    'sites': {'digikala.com': 'line', 'video.a-long-name-for-a-site.example': 'relay',
+              'ads.example.com': 'block', '5.160.0.0/16': 'line', '9.9.9.9': 'off',
+              'bank.example': 'line', 'news.example': 'relay', 'shop.example': 'line',
+              'mail.example': 'block'},
+    'iranOff': ['digikala.com'], 'iranAdd': ['my-shop.example']})
+
+
+# What is said to be running, so that the page is the same on every PC. Which
+# of them have an icon is up to the PC.
+RUNNING = json.dumps([{'exe': n, 'open': i < 7} for i, n in enumerate((
+    'msedge.exe', 'explorer.exe', 'firefox.exe', 'code.exe', 'brave.exe',
+    'a-program-with-a-very-long-name.exe', 'notepad.exe', 'onedrive.exe',
+    'discord.exe', 'spotify.exe', 'slack.exe', 'vlc.exe', 'obs64.exe'))])
+
+
+def _rules(p, screen):
+    _prefs(p)
+    p.do("window.__split = JSON.parse(JSON.stringify(state.split));"
+         "window.__setSplit = window.pywebview.api.setSplit;"
+         "window.pywebview.api.setSplit = async (s) => ({ ok: true, split: s,"
+         " rejected: [], applied: 'next' });"
+         "window.__running = window.pywebview.api.runningApps;"
+         f"window.pywebview.api.runningApps = async () => ({{ apps: {RUNNING} }});"
+         f"splitPane.take({{ split: {RULES} }}); showScreen('{screen}');"
+         "document.getElementById('prefSplit').scrollIntoView()", 0.8)
+
+
+def _rules_away(p):
+    p.do("splitPane.drop(); splitPane.take({ split: window.__split });"
+         "window.pywebview.api.setSplit = window.__setSplit;"
+         "window.pywebview.api.runningApps = window.__running;"
+         "showScreen(null)", 0.4)
+    _shut_prefs(p)
+
+
+def _went(p, by):
+    """What went where, with something in it."""
+    rows = [{'host': h, 'app': a, 'up': up, 'down': down, 'hits': n, 'live': live,
+             'blocked': up + down == 0}
+            for h, a, up, down, n, live in (
+                ('www.youtube.com', 'chrome.exe', 48_000_000, 3_900_000_000, 41, 2),
+                ('a-very-long-host-name.cdn.example.com', 'chrome.exe', 1_200_000, 88_000_000, 12, 1),
+                ('api.telegram.org', 'telegram.exe', 700_000, 2_400_000, 9, 0),
+                ('cdn.yektanet.com', 'chrome.exe', 0, 0, 212, 0),
+                ('metrics.a-very-long-tracker-name.example.com', None, 0, 0, 1, 0))]
+    p.do("window.__hosts = window.pywebview.api.hosts;"
+         f"window.pywebview.api.hosts = async () => ({{ live: true, total: 5, rows: {json.dumps(rows)} }});"
+         "log.show()", 1.0)
+    p.do(f"log.pick('{by}')", 0.8)
+
+
+def _went_away(p):
+    p.do("log.pick('host'); log.hide(); window.pywebview.api.hosts = window.__hosts", 0.4)
+
+
 def _prefs_working(p):
     """The settings sheet with something in flight.
 
@@ -1259,7 +1318,7 @@ SCENES = [
     # Iranian sites and what it says of Leak protection, on and off.
     ('prefs-leak-on', lambda p: (_prefs(p), p.do(
         "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
-        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "splitPane.take({ split: { ...state.split, rest: 'relay', iran: 'line' } });"
         "paintPrivacy({ ...state.privacy, webrtc: true });"
         "showScreen('routing');"
         "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
@@ -1267,12 +1326,44 @@ SCENES = [
                      "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-leak-off', lambda p: (_prefs(p), p.do(
         "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
-        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "splitPane.take({ split: { ...state.split, rest: 'relay', iran: 'line' } });"
         "paintPrivacy({ ...state.privacy, webrtc: false });"
         "showScreen('routing');"
         "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
      lambda p: (p.do("paintPrivacy(window.__priv); splitPane.take({ split: window.__split });"
                      "showScreen(null)", 0.4), _shut_prefs(p))),
+    # The rules: a few of each kind, and what each page of them opens into.
+    # Nothing of it is saved.
+    ('prefs-rules', lambda p: _rules(p, 'routing'), _rules_away),
+    ('prefs-rules-menu', lambda p: (_rules(p, 'routing'), p.do(
+        "document.querySelector('#ruleTorrents .actbtn').click()", 0.6)), _rules_away),
+    ('prefs-rules-line', lambda p: (_rules(p, 'routing'), p.do(
+        "splitPane.take({ split: { rest: 'line', iran: 'off' } });"
+        "document.getElementById('prefSplit').scrollIntoView()", 0.6)), _rules_away),
+    ('prefs-rules-apps', lambda p: _rules(p, 'apps'), _rules_away),
+    ('prefs-rules-apps-open', lambda p: (_rules(p, 'apps'), p.do(
+        "document.querySelector('#splitApps .rule:last-child .rule__head').click();"
+        "document.getElementById('splitRunAll').click()", 0.8)), _rules_away),
+    ('prefs-rules-sites', lambda p: _rules(p, 'sites'), _rules_away),
+    ('prefs-rules-sites-open', lambda p: (_rules(p, 'sites'), p.do(
+        "document.querySelector('#splitSites li:nth-child(2) .rule__head').click()",
+        0.6)), _rules_away),
+    ('prefs-rules-sites-blocked', lambda p: (_rules(p, 'sites'), p.do(
+        "document.querySelector('.lanes__one[data-act=block]').click()", 0.7)),
+     _rules_away),
+    ('prefs-rules-sites-none', lambda p: (_rules(p, 'sites'), p.do(
+        "splitPane.take({ split: { rest: 'relay', iran: 'line' } }); showScreen('sites')",
+        0.6)), _rules_away),
+    ('prefs-rules-sites-typed', lambda p: (_rules(p, 'sites'), p.do(
+        "const f = document.getElementById('splitSite'); f.value = 'example.co';"
+        "f.dispatchEvent(new Event('input'))", 0.6)), _rules_away),
+    ('prefs-rules-sites-undo', lambda p: (_rules(p, 'sites'), p.do(
+        # Long enough for the change to have gone to the stand-in for setSplit:
+        # after it the real one is back, and would keep it.
+        "document.querySelector('#splitSites li:first-child .rule__drop').click()",
+        1.6)), _rules_away),
+    ('log-full', lambda p: _went(p, 'host'), _went_away),
+    ('log-blocked', lambda p: _went(p, 'blocked'), _went_away),
     ('prefs-report', lambda p: (_prefs(p), p.do("showScreen('report')", 1.5)),
      lambda p: (p.do("document.getElementById('reportText').value = '';"
                      "showScreen(null)", 0.4), _shut_prefs(p))),

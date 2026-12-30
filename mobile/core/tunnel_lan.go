@@ -21,27 +21,17 @@ func (b tunnelLAN) Open(target string, timeout time.Duration) (net.Conn, []byte,
 	return b.t.open(target, timeout)
 }
 
-// Straight asks split tunnelling the same questions the phone's own
-// connections are asked, as far as they can be asked of a device that is not
-// this one: the address, and the name (given, or remembered from the DNS
-// answer that produced the address). The owning app cannot be asked - the
-// connection belongs to no app here - so in "only these apps" mode a shared
-// device is not one of them, and goes straight.
-func (b tunnelLAN) Straight(host string) bool {
-	s := b.t.Split()
-	if s == nil {
-		return false
+// Decide asks the rules what the phone's own connections are asked, as far as
+// they can be asked of a device that is not this one: the address, and the
+// name (given, or remembered from the DNS answer that produced the address).
+// The app cannot be: the connection belongs to none here, so no app's rule
+// covers it.
+func (b tunnelLAN) Decide(host string) (Act, string) {
+	name, ip := host, netip.Addr{}
+	if a, err := netip.ParseAddr(host); err == nil {
+		name, ip = b.t.names.Name(a.Unmap()), a
 	}
-	listed := false
-	if ip, err := netip.ParseAddr(host); err == nil {
-		listed = s.AddrListed(ip)
-		if !listed && b.t.names != nil {
-			listed = s.NameListed(b.t.names.Name(ip.Unmap()))
-		}
-	} else {
-		listed = s.NameListed(host)
-	}
-	return s.Direct(listed)
+	return b.t.Rules().Decide(-1, name, ip)
 }
 
 func (b tunnelLAN) DialStraight(ctx context.Context, target string, timeout time.Duration) (net.Conn, error) {

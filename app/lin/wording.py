@@ -8,8 +8,8 @@ lines that lin/ui/soft.js needs changed.
 """
 
 INDEX = [
-    ('route Windows, proxy or tunnel, split tunnel',
-     'route this PC, proxy or tunnel, split tunnel'),
+    ('route Windows, block ads, a rule for each app',
+     'route this PC, block ads, a rule for each app'),
     ("Removes Relay's firewall filters and rules and lets\n"
      '          every program out again. Windows asks for administrator rights.',
      "Removes Relay's firewall block and routes and lets\n"
@@ -86,7 +86,7 @@ APP_JS = [
     ('Waiting for Windows to ask permission…', 'Waiting for permission…'),
     ('Windows is now pointed at', 'This PC is now pointed at'),
     ("`Through Windows' proxy, ", '`Through the system proxy, '),
-    ('Windows has no proxy set, so the lookups', 'Ubuntu has no proxy set, so the lookups'),
+    ('Windows has no proxy set, so nothing', 'Ubuntu has no proxy set, so nothing'),
     ("looked up through Windows' proxy, ", 'looked up through the system proxy, '),
     ('Windows has no proxy set, so names', 'Ubuntu has no proxy set, so names'),
     ('Windows proxy settings have been put back.', 'Your proxy settings have been put back.'),

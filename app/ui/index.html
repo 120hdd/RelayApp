@@ -58,6 +58,7 @@
   <symbol id="i-tower" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9" /> <path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5" /> <circle cx="12" cy="9" r="2" /> <path d="M16.2 4.8c2 2 2.26 5.11.8 7.47" /> <path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1" /> <path d="M9.5 18h5" /> <path d="m8 22 4-11 4 11" /></symbol>
   <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18" /> <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" /> <path d="m19 6-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6" /> <path d="M10 11v6" /> <path d="M14 11v6" /></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></symbol>
   <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></symbol>
   <symbol id="i-chev-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></symbol>
@@ -620,7 +621,7 @@
         </button>
         <button class="menu__row" type="button" data-goto="routing">
           <svg class="ico menu__ico menu__ico--teal" aria-hidden="true"><use href="#i-route"/></svg>
-          <span class="menu__copy"><span class="menu__name">Routing</span><span class="menu__note">route Windows, proxy or tunnel, split tunnel</span></span>
+          <span class="menu__copy"><span class="menu__name">Routing</span><span class="menu__note">route Windows, block ads, a rule for each app</span></span>
           <svg class="ico menu__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
         </button>
         <button class="menu__row" type="button" data-goto="share">
@@ -1237,120 +1238,127 @@
         need a connection while it is on.</p>
     </section>
 
-    <p class="setcap"><span id="splitCap">SPLIT TUNNEL</span></p>
-    <!-- 2c - and what does not go through it at all. One list, read two ways
-         by the switch at the top, and nothing in it takes effect until Apply:
-         with a tunnel up, applying restarts the adapter, and that should
-         happen once, when somebody says so. Hidden by the page on a backend
-         that does not describe one. -->
-    <section class="pane scard" id="prefSplit" data-off="1" style="--i:1" hidden>
-      <span id="splitTitle" hidden>Split tunnel</span>
-      <span class="pill" id="splitPill" hidden>off</span>
-      <div class="seg seg--three" id="splitMode" data-split="off" role="group"
-           aria-labelledby="splitTitle">
+    <!-- 2c - what goes where. Everything has one rule and what has another is
+         listed; which wins is split.py's to say. Changes go in by themselves
+         a moment after the last one: with a tunnel up that restarts the
+         adapter, which should happen once and not once per change. Hidden by
+         the page on a backend that has no rules. -->
+    <div id="prefSplit" hidden>
+    <p class="setcap"><span id="restCap">EVERYTHING ELSE</span></p>
+    <section class="pane scard" style="--i:1">
+      <div class="seg" id="splitRest" data-rest="relay" role="group"
+           aria-labelledby="restCap">
         <i class="seg__slide" aria-hidden="true"></i>
-        <button class="seg__opt" type="button" data-split="off"
-                aria-pressed="true">Off</button>
-        <button class="seg__opt" type="button" data-split="bypass"
-                aria-pressed="false">Except these</button>
-        <button class="seg__opt" type="button" data-split="only"
-                aria-pressed="false">Only these</button>
+        <button class="seg__opt" type="button" data-rest="relay"
+                aria-pressed="true">Relay</button>
+        <button class="seg__opt" type="button" data-rest="line"
+                aria-pressed="false">Direct</button>
       </div>
-      <p class="help" id="splitSaid" data-help-at="splitCap"></p>
-      <div class="split" id="splitList">
-        <div class="srow split__iran">
+      <p class="help" data-help-at="restCap">Where a connection goes when none of the
+        rules below is about it. Relay is through the server you are connected to.
+        Direct is on your own line, with your own address.</p>
+      <p class="note is-bad snote" id="splitEmpty" hidden>No rule sends anything
+        through Relay, so for now everything still goes through it.</p>
+    </section>
+
+    <p class="setcap"><span id="adsCap">BLOCK</span></p>
+    <section class="pane scard" style="--i:2">
+      <div class="srow">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-eye-off"/></svg>
+        <span class="srow__copy"><b id="splitAdsName">Ads and trackers</b><small
+          id="splitAdsSaid"></small></span>
+        <button class="toggle" id="splitAds" type="button" role="switch"
+                aria-checked="false" aria-labelledby="splitAdsName"
+                aria-describedby="splitAdsSaid"><span></span></button>
+      </div>
+      <p class="help" data-help-at="adsCap">A list of ad and tracker addresses, checked on
+        this PC. Ads inside YouTube and Instagram stay: they come from the same place as
+        the videos. In Tunnel this covers every program; with the proxy setting, the ones
+        that use it. If a page breaks, open What went where, then Blocked, and allow the
+        address it needs.</p>
+    </section>
+
+    <p class="setcap"><span id="rulesCap">RULES</span></p>
+    <section class="pane scard" style="--i:3">
+      <p class="help" data-help-at="rulesCap">A block always wins. After that a program&rsquo;s
+        own rule comes before a site&rsquo;s, and between two sites the closer one counts:
+        shop.example.com before example.com.</p>
+      <div class="srow srow--pair" id="ruleIran">
+        <button class="srow__open" type="button" data-open="iran">
           <svg class="ico srow__ico" aria-hidden="true"><use href="#i-split"/></svg>
-          <span class="srow__copy">
-            <b class="split__name" id="splitIranName">Iranian sites</b>
-            <small class="split__help" id="splitIranSaid"></small>
-          </span>
-          <button class="toggle" id="splitIran" type="button"
-                  role="switch" aria-checked="false"
-                  aria-labelledby="splitIranName"
-                  aria-describedby="splitIranSaid"><span></span></button>
-          <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-        </div>
-        <div class="split__part">
-          <button class="srow srow--go" type="button" data-open="apps">
-            <svg class="ico srow__ico" aria-hidden="true"><use href="#i-window"/></svg>
-            <span class="srow__copy"><b id="splitAppsCap">Programs</b><small id="splitAppsSub"></small></span>
-            <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-          </button>
-          
-        </div>
-        <div class="split__part">
-          <button class="srow srow--go" type="button" data-open="sites">
-            <svg class="ico srow__ico" aria-hidden="true"><use href="#i-mappin"/></svg>
-            <span class="srow__copy"><b id="splitSitesCap">Sites</b><small id="splitSitesSub"></small></span>
-            <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-          </button>
-          
-        </div>
+          <span class="srow__copy"><b>Iranian sites</b><small id="splitIranSaid"></small></span>
+        </button>
       </div>
-      <p class="note is-bad snote" id="splitEmpty" hidden>Nothing is listed, so
-        everything still goes through Relay.</p>
-      <div class="sacts split__go">
-        <button class="btn btn--quiet btn--auto btn--teal" id="splitApply" type="button"
-                disabled>Apply</button>
-        <p class="note" id="splitApplied" role="status" aria-live="polite"></p>
+      <div class="srow srow--pair" id="ruleTorrents">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-swap"/></svg>
+        <span class="srow__copy"><b>Torrent programs</b><small id="splitTorrentsSaid"></small></span>
       </div>
+      <button class="srow srow--go" type="button" data-open="apps">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-window"/></svg>
+        <span class="srow__copy"><b>Programs</b><small id="splitAppsSub"></small></span>
+        <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+      </button>
+      <button class="srow srow--go" type="button" data-open="sites">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-mappin"/></svg>
+        <span class="srow__copy"><b>Sites</b><small id="splitSitesSub"></small></span>
+        <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+      </button>
+      <p class="note snote" id="splitApplied" role="status" aria-live="polite"></p>
       <p class="snote" id="splitLeak" hidden></p>
     </section>
+    </div>
 
     </section>
 
     <section class="screen" data-screen="apps" data-title="Programs" hidden>
 
-    <p class="setcap"><span id="appsCap">PROGRAMS</span></p>
-    <section class="pane scard listcard" id="appsPage">
-      <ul class="chips split__chips" id="splitApps"
-                aria-labelledby="splitAppsCap"></ul>
-            <div class="split__acts">
-              <button class="srow srow--go srow--add" id="splitPick" type="button">
-                <svg class="ico srow__ico" aria-hidden="true"><use href="#i-plus"/></svg>
-                <span class="srow__copy"><b>Add a program&hellip;</b></span>
-              </button>
-              <button class="srow srow--go srow--add" id="splitRunning" type="button"
-                      aria-haspopup="dialog" aria-expanded="false"
-                      aria-controls="splitRun">
-                <svg class="ico srow__ico" aria-hidden="true"><use href="#i-search"/></svg>
-                <span class="srow__copy"><b>Pick from what is running</b></span>
-              </button>
-            </div>
-            <div class="runpop" id="splitRun" role="dialog"
-               aria-label="Programs running now" hidden>
-            <label class="runpop__find">
-              <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
-              <input id="splitRunFind" type="text" placeholder="Filter"
-                     autocomplete="off" autocapitalize="off" spellcheck="false"
-                     aria-label="Filter the running programs">
-            </label>
-            <ul class="runpop__list" id="splitRunList"
-                aria-label="Running programs"></ul>
-            <p class="runpop__none" id="splitRunNone" hidden></p>
-          </div>
+    <div class="rgroups" id="splitApps"></div>
+    <p class="snote snote--out" id="splitAppsNone" hidden>No program has a rule of its own yet.</p>
+
+    <p class="setcap setcap--said" data-key="run:cap"><span id="runCap">Running now</span></p>
+    <section class="pane scard" id="appsPage" data-key="run:grid">
+      <label class="rfind rfind--in" id="splitRunFindRow" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="splitRunFind" type="text" placeholder="Find a running program"
+               autocomplete="off" autocapitalize="off" spellcheck="false"
+               aria-label="Find a running program">
+      </label>
+      <div class="rungrid" id="splitRunList" role="group" aria-labelledby="runCap"></div>
+      <p class="rungrid__none" id="splitRunNone" hidden></p>
+      <button class="srow srow--go srow--all" id="splitRunAll" type="button" aria-expanded="false" hidden>
+        <span class="srow__copy"><b id="splitRunAllName"></b></span>
+        <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
+      </button>
+      <p class="help" id="splitAppsNote" data-help-at="runCap"></p>
     </section>
-    <p class="help" id="splitAppsNote" data-help-at="appsCap"></p>
+    <section class="pane scard" data-key="run:pick">
+      <button class="srow srow--go" id="splitPick" type="button">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-folder"/></svg>
+        <span class="srow__copy"><b>Choose a program from this PC</b></span>
+      </button>
+    </section>
     </section>
 
     <section class="screen" data-screen="sites" data-title="Sites" hidden>
 
-    <p class="setcap"><span id="sitesCap">SITES</span></p>
+    <div class="rfind" id="siteFind">
+      <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="splitSite" type="text" placeholder="Find a site, or add one"
+             autocomplete="off" autocapitalize="off" spellcheck="false"
+             aria-label="Find a site, or type one to add">
+      <button class="rfind__add" id="splitSiteAdd" type="button" tabindex="-1">Add</button>
+    </div>
+    <p class="note snote snote--out" id="splitSiteSaid" aria-live="polite"></p>
+    <div class="lanes" id="siteLanes" role="group" aria-label="Sites by what their rule does">
+      <i class="lanes__line" aria-hidden="true"></i>
+    </div>
+    <p class="lanes__say" id="siteSay"></p>
     <section class="pane scard listcard" id="sitesPage">
-      <ul class="chips split__chips" id="splitSites"
-                aria-labelledby="splitSitesCap"></ul>
-            <div class="field__pair split__add">
-              <input class="field__in mono" id="splitSite" type="text"
-                     placeholder="digikala.com or 5.160.0.0/16"
-                     autocomplete="off" autocapitalize="off" spellcheck="false"
-                     aria-label="A site, address or range to add">
-              <button class="btn btn--quiet btn--auto" id="splitSiteAdd" type="button">Add</button>
-            </div>
-            <p class="note" id="splitSiteSaid" aria-live="polite"></p>
-            <p class="help" data-help-at="sitesCap"><span class="mono">digikala.com</span>
-              means the site and every subdomain of it. Addresses and ranges
-              such as <span class="mono">5.160.0.0/16</span> work too.</p>
+      <ul class="ilist" id="splitSites" aria-label="Sites"></ul>
     </section>
+    <p class="snote snote--out"><span class="mono">digikala.com</span> means the site and
+      every subdomain of it. Addresses and ranges such as
+      <span class="mono">5.160.0.0/16</span> work too, and several can be pasted at once.</p>
     </section>
 
     <section class="screen" data-screen="report" data-title="Report a problem" hidden>
@@ -1464,16 +1472,17 @@
     <p class="setcap"><span id="upCap">YOUR OWN PROXY</span></p>
     <section class="pane scard sv" id="prefUpstream">
       <p class="help" data-help-at="upCap">A proxy you already run - v2rayN,
-        Clash, Nekoray, Hiddify - can carry what this app asks for itself:
-        the DoH lookups that pin a config, the provider's server list, the
-        sign-in. <b>System</b> is whatever Windows is set to, <b>Proxy</b> a
-        port you name, <b>Direct</b> none at all.</p>
+        Clash, Nekoray, Hiddify - that Relay can go out through: for its own
+        requests only, or for your connection to the VPN servers too.
+        <b>Use it for</b> chooses which.
+        <b>System</b> is whatever Windows is set to, <b>Proxy</b> a port you
+        name, <b>Direct</b> none at all.</p>
       <!-- Which way out: a row with its three answers under it, and the
            proxy's port on a row of its own while it is the answer - the same
            shape as the Port row above. -->
       <div class="srow" id="pinRouteStep">
         <svg class="ico srow__ico" aria-hidden="true"><use href="#i-globe"/></svg>
-        <span class="srow__copy"><b id="upTitle">Connect through</b><small>pinning, server lists, sign-ins</small></span>
+        <span class="srow__copy"><b id="upTitle">Connect through</b><small>can carry the server connection too</small></span>
         <div class="seg seg--mini seg--three" id="pinRoute" data-route="system">
           <i class="seg__slide" aria-hidden="true"></i>
           <button class="seg__opt" type="button" data-route="system"
@@ -1509,15 +1518,16 @@
         <div class="seg seg--mini" id="proxyUse" data-use="lookups">
           <i class="seg__slide" aria-hidden="true"></i>
           <button class="seg__opt" type="button" data-use="lookups"
-                  aria-pressed="true" title="Pinning, server lists and sign-ins">Lookups</button>
+                  aria-pressed="true" title="Server lists, sign-ins and address lookups">App only</button>
           <button class="seg__opt" type="button" data-use="all"
-                  aria-pressed="false" title="The connection to the server as well">Everything</button>
+                  aria-pressed="false" title="The connection to the server as well">Servers too</button>
         </div>
       </div>
-      <p class="help" data-help-at="proxyUseCap"><b>Lookups</b> sends only
-        this app's own requests through it. <b>Everything</b> also reaches
-        the VPN servers through it: for a line that blocks their addresses
-        but leaves your proxy working. The connection to the server stays
+      <p class="help" data-help-at="proxyUseCap"><b>App only</b> sends just
+        Relay's own requests through your proxy: server lists, sign-ins and
+        address lookups. The VPN servers are reached without it.
+        <b>Servers too</b> also reaches them through it: for a line that
+        blocks their addresses but leaves your proxy working. The connection to the server stays
         encrypted end to end - your proxy sees an address and nothing
         more. Slower, because every byte crosses two tunnels.</p>
       <p class="note snote" id="proxyUseSaid"></p>
@@ -2223,9 +2233,20 @@
         <svg class="ico srow__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
       </button>
     </section>
+    <p class="snote snote--out">The list of ads and trackers is HaGeZi&rsquo;s Multi Light, under the
+      GPL 3.0. Its licence is in the app folder, under lists.</p>
     </section>
 
   </div>
+
+  <!-- A rule taken off, and the way back for as long as the line runs. -->
+  <div class="undo" id="ruleUndo" role="status" aria-hidden="true">
+    <span id="ruleUndoSaid"></span>
+    <button type="button" id="ruleUndoGo" tabindex="-1">Undo</button>
+    <i aria-hidden="true"></i>
+  </div>
+  <!-- What a rule can do: opened by the button at the end of each. -->
+  <div class="actmenu" id="actMenu" role="menu" aria-label="What this rule does" hidden></div>
 </dialog>
 
 <!-- The puzzle, over everything else.
@@ -2590,6 +2611,8 @@
               role="tab" aria-selected="true">Destination</button>
       <button class="pair__opt" type="button" data-by="app"
               role="tab" aria-selected="false">Program</button>
+      <button class="pair__opt" type="button" data-by="blocked"
+              role="tab" aria-selected="false">Blocked</button>
       <i class="pair__slide" aria-hidden="true"></i>
     </div>
     <p class="logbar__sum mono" id="logSum">—</p>

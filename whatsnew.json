@@ -1,6 +1,29 @@
 [
   {
     "platform": "android",
+    "version": "0.6.0",
+    "date": "2026-12-30",
+    "items": [
+      "Every app and every site can have a rule of its own in Settings, Routing: Relay, Direct (your own line) or Blocked. Everything else has one rule too. Your old split tunnel became rules by itself and does what it did.",
+      "Relay can block ads and trackers. It is off until you turn it on in Settings, Routing. Ads inside YouTube and Instagram stay, because they come from the same place as the videos.",
+      "If a page breaks with ads blocked, open What went where, then Blocked, and press Allow. It works at once, without connecting again.",
+      "Torrent apps have a rule of their own. Set to Direct, the other people in a torrent see your real address. They can be blocked too. Blocking an app takes Android 10 or newer.",
+      "A TV has the same rules in Settings, Routing. Rules for single sites are made on the phone and sent with Link a TV."
+    ]
+  },
+  {
+    "platform": "desktop",
+    "version": "0.6.0",
+    "date": "2026-12-30",
+    "items": [
+      "Every program and every site can have a rule of its own in Settings, Routing: Relay, Direct (your own line) or Blocked. Everything else has one rule too. Your old split tunnel became rules by itself and does what it did.",
+      "Relay can block ads and trackers. It is off until you turn it on in Settings, Routing. Ads inside YouTube and Instagram stay, because they come from the same place as the videos.",
+      "If a page breaks with ads blocked, open What went where, then Blocked, and press Allow.",
+      "Torrent programs have a rule of their own. Set to Direct, the other people in a torrent see your real address. They can be blocked too."
+    ]
+  },
+  {
+    "platform": "android",
     "version": "0.5.0",
     "date": "2026-12-27",
     "items": [

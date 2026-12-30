@@ -118,8 +118,11 @@ class Config(unittest.TestCase):
     def test_linuxify(self):
         made = tun.build_config(8877, ['1.2.3.4'], ['/usr/lib/relay/bin/relay-python'],
                                 ['/usr/bin/xray'],
-                                split_rules={'mode': 'bypass', 'apps': ['telegram'],
-                                             'guardUdp': ['firefox']})
+                                split_rules=dict(split.rules({
+                                    'iran': 'relay', 'torrents': 'block',
+                                    'apps': {'telegram': 'line', 'curl': 'relay'},
+                                    'sites': {'a.example': 'block', 'b.a.example': 'line'}}),
+                                    guardUdp=['firefox']))
         same = json.dumps(made)
         out = tunnel.linuxify(made)
         self.assertEqual(json.dumps(made), same)     # the one given is not touched

@@ -1,0 +1,31 @@
+# BitTorrent clients on a PC, for the Torrent apps rule: a name ending in .exe
+# is Windows', the rest are Linux'. By program and not by protocol, for the
+# reason torrent-apps.txt gives.
+#
+# Written by hand (2026-12-30), each from what installs it: Scoop's manifests
+# and file.net for Windows, Ubuntu's package lists for Linux. A client that
+# runs as python3 or java is not here: its name would be theirs.
+
+qbittorrent.exe
+transmission-qt.exe
+transmission-daemon.exe
+deluge.exe
+deluged.exe
+utorrent.exe
+utorrentie.exe
+utweb.exe
+bittorrent.exe
+btweb.exe
+tixati.exe
+bitcomet.exe
+frostwire.exe
+webtorrent.exe
+picotorrent.exe
+tribler.exe
+azureus.exe
+
+qbittorrent
+transmission-gtk
+transmission-qt
+transmission-daemon
+ktorrent

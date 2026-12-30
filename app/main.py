@@ -342,8 +342,14 @@ def guard_wanted(settings):
     (split.private). An answer once given is kept, either way."""
     on = settings.get('webrtcGuard')
     if on is None:
-        return split.clean(settings.get('split'))[0]['iran']
+        return split.load(settings)['iran'] != 'off'
     return bool(on)
+
+
+def rule_lists():
+    """How long each list behind the rules is."""
+    return dict(split.iran_counts(), ads=adlist.count(),
+                torrents=len(split.torrent_programs()))
 
 
 # Run to look at the page (uilayout.py, ui_check) or by a test, not to be used.
@@ -432,9 +438,8 @@ def run_selftest():
            # What would bring up the adapter in tunnel mode.
            'tunEngine': paths.singbox_exe(),
            'firstHop': paths.first_hop_exe(),
-           # The Iran preset split tunnelling reads; zeros mean lists/ was
-           # not bundled.
-           'splitLists': split.iran_counts()}
+           # The lists the rules read; zeros mean lists/ was not bundled.
+           'splitLists': rule_lists()}
     try:
         saved = load_settings()
         e = engine.Engine(winproxy.SystemProxy(paths.SAVED_PROXY),
@@ -442,7 +447,7 @@ def run_selftest():
                           port=saved.get('port'),
                           set_system_proxy=saved.get('systemProxy', True),
                           route_with=saved.get('routeWith', 'proxy'),
-                          split_settings=saved.get('split'),
+                          split_settings=split.load(saved),
                           lan_share=bool(saved.get('lanShare')))
         # Set up the way the window sets it up, or this reports a different
         # app from the one that is running: it would read one folder and no
@@ -621,6 +626,7 @@ if paths.FROZEN:
     import webmark                                           # noqa: E402
     webmark.strip(paths.APP_DIR)
 
+import adlist                                                # noqa: E402
 import dropped                                               # noqa: E402
 import oneinstance                                           # noqa: E402
 import engine                                                # noqa: E402
@@ -631,6 +637,7 @@ import hop                                                   # noqa: E402
 import sweep                                                 # noqa: E402
 import tun                                                   # noqa: E402
 import split                                                 # noqa: E402
+import programs                                              # noqa: E402
 import phoneexport                                           # noqa: E402
 import multi                                                 # noqa: E402
 import webview                                               # noqa: E402
@@ -761,7 +768,7 @@ class Api:
             set_system_proxy=self._settings_early.get('systemProxy', True),
             port=self._settings_early.get('port'),
             route_with=self._settings_early.get('routeWith', 'proxy'),
-            split_settings=split.clean(self._settings_early.get('split'))[0],
+            split_settings=split.load(self._settings_early),
             lan_share=bool(self._settings_early.get('lanShare')),
             kill_switch=self._settings_early.get('killSwitch', True))
         self._engine.webrtc_guard = guard_wanted(self._settings_early)
@@ -821,8 +828,10 @@ class Api:
         self._since = None
         self._real_ip = None
         self._stop = threading.Event()
+        self._ads_wanted = threading.Event()
         if not paths.DEMO:
             threading.Thread(target=self._watch_updates, daemon=True).start()
+            threading.Thread(target=self._watch_ads, daemon=True).start()
         self._sweep = sweep.Sweep()
         self._pin = pin.Pin()
         # The tunnel to Cloudflare the exits can be reached through, one for
@@ -1089,8 +1098,8 @@ class Api:
                 # bringing it up will put a UAC prompt in front of somebody.
                 'tunReady': tun.available(),
                 'elevated': tun.is_admin(),
-                'split': split.clean(self._settings.get('split'))[0],
-                'splitLists': split.iran_counts(),
+                'split': split.load(self._settings),
+                'splitLists': rule_lists(),
                 'port': self._engine.port,
                 'defaultPort': engine.DEFAULT_PORT,
                 'picked': self._settings.get('picked') or DEFAULT_PICK,
@@ -1867,6 +1876,20 @@ class Api:
             if self._stop.wait(6 * 3600):
                 return
 
+    def _watch_ads(self):
+        """Keep the list of ads new while it is in use. Only then: nobody
+        who has not turned it on is asked to fetch it."""
+        self._stop.wait(30)
+        while not self._stop.is_set():
+            if (self._engine.split or {}).get('ads'):
+                port = self._engine.port if self._engine.running() else None
+                if adlist.refresh(f'http://127.0.0.1:{port}' if port else None):
+                    # sing-box reads its copy again by itself; the worker is
+                    # told by its rules' file.
+                    self._engine.hand_split()
+            self._ads_wanted.wait(3600)
+            self._ads_wanted.clear()
+
     def installUpdate(self):
         """The title bar's Update button. A copy run from source has nothing
         to replace, so it is shown the release page instead."""
@@ -2322,7 +2345,7 @@ class Api:
                 'clients': len(self._engine.lan_clients())}
 
     def setSplit(self, payload):
-        """Which connections go around the exit. See split.py.
+        """What goes through the exit, straight out, or nowhere. See split.py.
 
         Cleaned first, and what could not be a rule is handed back as typed
         rather than dropped. Applied at once to a connection that is up: the
@@ -2337,7 +2360,8 @@ class Api:
         self._engine.split = cleaned
         # Iranian sites switched on takes leak protection with it, before the
         # rules go out so they go out once: see split.private for why.
-        guards = (cleaned['iran'] and not split.clean(was)[0]['iran']
+        guards = (cleaned['iran'] == 'line'
+                  and split.clean(was)[0]['iran'] != 'line'
                   and not self._engine.webrtc_guard)
         if guards:
             self._engine.webrtc_guard = True
@@ -2365,13 +2389,23 @@ class Api:
             return {'ok': False, 'split': split.clean(was)[0],
                     'rejected': rejected,
                     'error': tun.explain(e) or str(e)[:200]}
-        self._settings['split'] = cleaned
+        # Beside the `split` of before 0.6, which stays as it was: going back
+        # to an older version finds what it had.
+        self._settings['rules'] = cleaned
         # Never set before: kept as it is now, or switching Iranian sites off
         # would take it away at the next start.
         self._settings.setdefault('webrtcGuard', self._engine.webrtc_guard)
         if guards:
             self._settings['webrtcGuard'] = True
         save_settings(self._settings)
+        if cleaned['ads']:
+            self._ads_wanted.set()
+        fresh = set(cleaned['apps']) - set(split.clean(was)[0]['apps'])
+        if fresh:
+            try:
+                programs.remember(programs.where(fresh))
+            except Exception:
+                pass                # its icon, and no more than that
         out = {'ok': True, 'split': cleaned, 'rejected': rejected,
                'applied': applied}
         if guards:
@@ -2396,43 +2430,37 @@ class Api:
                 file_types=('Programs (*.exe)', 'All files (*.*)'))
         except Exception as e:
             return {'apps': [], 'error': f'Could not open the file picker: {e}'}
-        names = []
+        names, found = [], {}
         for path in picked or ():
             try:
                 name = split.normalize_app(path)
             except split.Invalid:
                 continue
+            found[name] = path
             if name not in names:
                 names.append(name)
+        programs.remember(found)
         return {'apps': names}
 
     def runningApps(self):
-        """The programs running now, by exe name, for picking from a list
-        instead of hunting for them on disk. Windows' own and this app's are
-        left out: nobody means to route svchost.exe.
-        """
-        import subprocess
+        """The programs running now, for picking from a list instead of
+        hunting for them on disk: [{'exe', 'open'}], those with a window
+        first. Windows' own and this app's are left out."""
         try:
-            out = subprocess.run(
-                ['tasklist', '/fo', 'csv', '/nh'], capture_output=True,
-                text=True, timeout=10, creationflags=0x08000000).stdout
+            return {'apps': programs.running()}
         except Exception as e:
             return {'apps': [], 'error': str(e)[:200]}
-        skip = {'system', 'system idle process', 'registry', 'smss.exe',
-                'csrss.exe', 'wininit.exe', 'services.exe', 'lsass.exe',
-                'svchost.exe', 'winlogon.exe', 'fontdrvhost.exe', 'dwm.exe',
-                'conhost.exe', 'sihost.exe', 'taskhostw.exe', 'ctfmon.exe',
-                'runtimebroker.exe', 'dllhost.exe', 'tasklist.exe',
-                'searchindexer.exe', 'spoolsv.exe', 'memory compression',
-                'secure system', 'lsaiso.exe', 'wmiprvse.exe', 'audiodg.exe',
-                os.path.basename(sys.executable).lower(), 'sing-box.exe',
-                'first-hop.exe'}
-        names = set()
-        for line in out.splitlines():
-            name = line.split('","', 1)[0].strip('"').lower()
-            if name and name.endswith('.exe') and name not in skip:
-                names.add(name)
-        return {'apps': sorted(names)}
+
+    def aboutApps(self, names):
+        """What programs call themselves, and their icons: see programs.py."""
+        names = [str(n)[:120].lower() for n in names or ()][:200]
+        try:
+            # Where those with a rule are now, for when they do not run.
+            ruled = split.clean(self._engine.split)[0]['apps']
+            programs.remember(programs.where(n for n in names if n in ruled))
+            return programs.about(names)
+        except Exception:
+            return {}
 
     def chooseFolder(self):
         """A real Windows folder picker, not a text box to paste a path into."""
@@ -3540,8 +3568,10 @@ class Api:
             return engine.failure_kind(why) not in (
                 'refused', 'no internet', 'blocked on this PC')
 
-        # Empty after a race that somebody won.
-        lost = [name for name, why in self._engine.failures if blames(why)]
+        # Empty after a race that somebody won. And not behind the first hop:
+        # when its way out stalls every server times out, and none is to blame.
+        lost = [] if self._hop_on() else [
+            name for name, why in self._engine.failures if blames(why)]
         return proton.known(self._engine.fresh_reach(), self._servers_to_keep(),
                             lost, engine.ALIVE_FOR, blames)
 
@@ -4522,6 +4552,11 @@ class Api:
             return {'ok': False,
                     'error': 'Turn your relay off first. These are tested '
                              'from this computer, not from your server.'}
+        if self._hop_on():
+            return {'ok': False,
+                    'error': 'Turn Through Cloudflare off first. These did '
+                             'not answer on your own line, and through it '
+                             'they may.'}
         return self.testReach('dead')
 
     def setAutoQuick(self, on=True):
@@ -5303,7 +5338,7 @@ class Api:
                    routeWith=self._engine.route_with)
         return {'ok': True, 'text': report.build(
             app_version(), report.system()[1], now,
-            split=split.clean(self._settings.get('split'))[0],
+            split=split.load(self._settings),
             providers=sorted({str(a.get('provider')) for a in roster}),
             connected=bool(self._engine.running()),
             errors=tail('connect-errors.log'), log=tail('proxy.log'),

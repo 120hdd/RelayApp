@@ -26,7 +26,7 @@ func (b exitBackend) Open(target string, timeout time.Duration) (net.Conn, []byt
 	return b.e.Open(target, timeout)
 }
 
-func (exitBackend) Straight(string) bool { return false }
+func (exitBackend) Decide(string) (Act, string) { return ToExit, "" }
 
 func (exitBackend) DialStraight(ctx context.Context, target string, timeout time.Duration) (net.Conn, error) {
 	d := net.Dialer{Timeout: timeout, Control: dialControl}

@@ -54,6 +54,7 @@ import collections
 import concurrent.futures as cf
 import difflib
 import glob
+import gzip
 import ipaddress
 import json
 import os
@@ -1719,9 +1720,36 @@ class Ledger:
     # that a machine talking to a different name every second cannot grow
     # this without limit. Over the line, the quietest and oldest rows go.
     LIMIT = 500
+    # What was blocked has rows of its own: an app that asks for an ad every
+    # few seconds would otherwise push out the ones somebody opened the list
+    # for. mobile/core/hosts.go does the same.
+    BLOCKED = 200
 
     def __init__(self):
         self.rows = {}
+        self.stopped = {}
+        self.blocks = 0       # times, whatever is left of the rows
+
+    def block(self, what, app=None, pid=0):
+        """Something was not let out: a name, or the address of a connection
+        that had none."""
+        what = (what or '').strip('[]').rstrip('.').lower()
+        if not what:
+            return
+        now = time.time()
+        with METER_LOCK:
+            self.blocks += 1
+            row = self.stopped.get(what)
+            if row is None:
+                if len(self.stopped) >= self.BLOCKED:
+                    del self.stopped[min(self.stopped, key=lambda k:
+                                         self.stopped[k]['last'])]
+                row = self.stopped[what] = {
+                    'host': what, 'app': app, 'pid': pid, 'up': 0, 'down': 0,
+                    'hits': 0, 'live': 0, 'first': now, 'blocked': True}
+            row['app'] = row['app'] or app
+            row['hits'] += 1
+            row['last'] = now
 
     def find(self, host, app, pid):
         """The row for this pair, opening one if it is new. Called under
@@ -1755,9 +1783,11 @@ class Ledger:
         writer mutate them halfway through being serialised."""
         with METER_LOCK:
             rows = [dict(r) for r in self.rows.values()]
-            total = len(self.rows)
+            stopped = [dict(r) for r in self.stopped.values()]
         rows.sort(key=lambda r: r['up'] + r['down'], reverse=True)
-        return rows[:top], total
+        # The blocked ones by when, not by how much: none of them moved a byte.
+        stopped.sort(key=lambda r: r['last'], reverse=True)
+        return rows[:top] + stopped[:top], len(rows) + len(stopped)
 
 
 LEDGER = Ledger()
@@ -1841,7 +1871,7 @@ class Carried:
     def __init__(self, app=None, pid=0):
         self.app, self.pid = app, pid
         self.host, self.row = None, None
-        # Set once split tunnelling takes this connection around the exit.
+        # Set once the rules take this connection around the exit.
         # Its bytes are then the line's, not the exit's: the host list still
         # shows them (on a row marked `direct`), the meter does not add them.
         self.around = False
@@ -1896,8 +1926,12 @@ class Carried:
         self.row = None
 
 
+    def blocked(self, host):
+        """And this one went nowhere, by the rules."""
+        LEDGER.block(host, self.app, self.pid)
+
     def straight(self):
-        """This connection went around the exit, by split tunnelling. Said on
+        """This connection went around the exit, by the rules. Said on
         the row, so the list can show which destinations never touched it."""
         # The connection, before the row: a straight connection with no row
         # yet (no name to file it under) is still not the exit's traffic.
@@ -1908,34 +1942,36 @@ class Carried:
             self.row['direct'] = True
 
 
-#------------------------------------------------------------ split tunnelling
+#------------------------------------------------------------------- the rules
 
 class SplitRules:
-    """Which connections go straight out instead of through the exit.
+    """What happens to a connection: 'relay', through the exit; 'line',
+    straight out; 'block', nowhere.
 
-    Written by the window (app/split.py) as one JSON file and read again
-    here whenever it changes, at most once a second - so a change in the
-    window applies to the next connection, with no restart and nothing
-    dropped. The window writes {"mode": "off"} when the network adapter is
-    the one deciding, so nothing is decided twice.
+    Written by the window (app/split.py, which says what the rules are and
+    in what order they are asked) as one JSON file and read again here
+    whenever it changes, at most once a second - so a change in the window
+    applies to the next connection, with no restart and nothing dropped. An
+    empty file means everything through the exit.
 
-        bypass  what is listed goes straight out, the rest through the exit
-        only    what is listed goes through the exit, the rest straight out
+    When the network adapter is the one deciding, the file says `shared`:
+    this machine's own connections have been decided already and are not
+    decided again. What comes from another device never went by the adapter,
+    so for those what is blocked is blocked here.
 
-    Listed means: the program that opened the connection, a name or any
-    domain above it, or an address in a listed range.
-
-    With the Iran switch on (`smart` in the file), a name the list does not
-    know is also looked up on this line - here, with no adapter up, that is
+    With Iranian sites going straight (`smart` in the file), a name no rule
+    knows is also looked up on this line - here, with no adapter up, that is
     Windows' own resolver, the line's - and goes straight when the answer
     is an Iranian address. That is how an Iranian site on a foreign CDN is
     found: asked through the exit its answer is foreign, asked here it is
     Iran's. It hands the names of sites visited to the line's resolver,
-    which the person chose knowingly; without the switch nothing is looked
-    up. Answers are kept for five minutes, a lookup that takes longer than
+    which the person chose knowingly; without it nothing is looked up.
+    Answers are kept for five minutes, a lookup that takes longer than
     LOOKUP_WAIT goes through the exit, and Iran's filtering address
     (10.10.34.x) is private, so it never counts.
     """
+
+    ACTS = ('relay', 'line', 'block')
 
     LOOKUP_WAIT = 1.5
     KEEP = 300.0          # an answer, either way
@@ -1954,20 +1990,32 @@ class SplitRules:
         self.pool = None
         self.misses = 0                          # timeouts in a row
         self.quiet_until = 0.0                   # the breaker, while tripped
-        self._set({'mode': 'off'})
+        self._set({})
 
     def _set(self, data):
-        mode = data.get('mode')
-        spans = []
-        for text in data.get('nets') or ():
+        acts = lambda found: {str(k).lower(): v for k, v in (found or {}).items()
+                              if v in self.ACTS}
+        self.names, self.apps = acts(data.get('names')), acts(data.get('apps'))
+        self.nets = []
+        for text, act in data.get('nets') or ():
             try:
                 net = ipaddress.IPv4Network(text, strict=False)
             except ValueError:
                 continue
-            spans.append((int(net.network_address), int(net.broadcast_address)))
-        spans.sort()
-        self.mode = mode if mode in ('bypass', 'only') else 'off'
-        self.smart = bool(data.get('smart')) and self.mode == 'bypass'
+            if act in self.ACTS:
+                self.nets.append((int(net.network_address),
+                                  int(net.broadcast_address), act))
+        # The smaller range first: the closer rule wins.
+        self.nets.sort(key=lambda n: n[1] - n[0])
+        self.rest = 'line' if data.get('rest') == 'line' else 'relay'
+        self.iran = data.get('iran') if data.get('iran') in self.ACTS else None
+        self.iran_names = frozenset(
+            n.lower() for n in data.get('iranNames') or ())
+        self.shared = bool(data.get('shared'))
+        self.ads = self._read_ads(data.get('adsFile')) if data.get('ads') else ()
+        self.active = bool(data)
+        self.smart = (bool(data.get('smart')) and self.iran == 'line'
+                      and self.rest == 'relay')
         # New rules (and so, often, a new network): nothing the line said
         # before is taken on trust.
         self.seen.clear()
@@ -1983,10 +2031,17 @@ class SplitRules:
         iran.sort()
         self.iran_lo = [a for a, _ in iran]
         self.iran_hi = [b for _, b in iran]
-        self.names = frozenset(n.lower() for n in data.get('names') or ())
-        self.apps = frozenset(a.lower() for a in data.get('apps') or ())
-        self.lo = [a for a, _ in spans]
-        self.hi = [b for _, b in spans]
+
+    @staticmethod
+    def _read_ads(path):
+        """The names of ads and trackers, from the file app/adlist.py keeps."""
+        try:
+            with gzip.open(path or '', 'rt', encoding='ascii') as f:
+                return frozenset(line.strip() for line in f
+                                 if not line.startswith('#'))
+        except (OSError, EOFError, ValueError) as e:
+            log('WARN', f'the list of ads was not read: {e}')
+            return ()
 
     def _fresh(self):
         if not self.path:
@@ -2006,7 +2061,7 @@ class SplitRules:
             if stamp == self.stamp:
                 return
             self.stamp = stamp
-            data = {'mode': 'off'}
+            data = {}
             if stamp is not None:
                 try:
                     with open(self.path, encoding='utf-8') as f:
@@ -2014,26 +2069,44 @@ class SplitRules:
                 except (OSError, ValueError) as e:
                     # Half-written, or not ours. Keep carrying everything
                     # through the exit rather than guess, and say so once.
-                    log('WARN', f'split rules not read: {e}')
-                    data = {'mode': 'off'}
-            self._set(data if isinstance(data, dict) else {'mode': 'off'})
+                    log('WARN', f'the rules were not read: {e}')
+                    data = {}
+            self._set(data if isinstance(data, dict) else {})
 
-    def listed(self, host, app=None):
-        if app and app.lower() in self.apps:
-            return True
+    @staticmethod
+    def _closest(host, found):
+        """The first of a name and the domains above it that is in `found`."""
+        while host and found:
+            if host in found:
+                return host
+            host = host.partition('.')[2]
+        return None
+
+    def verdict(self, host, app=None):
+        """What the rules say by themselves, None where none of them does."""
+        prog = self.apps.get((app or '').lower())
+        if prog == 'block':
+            return 'block'
         host = (host or '').strip('[]').rstrip('.').lower()
         try:
             v = int(ipaddress.IPv4Address(host))
         except ValueError:
             v = None
-        if v is not None:
-            i = bisect.bisect_right(self.lo, v)
-            return i > 0 and self.hi[i - 1] >= v
-        while host:
-            if host in self.names:
-                return True
-            host = host.partition('.')[2]
-        return False
+        if v is None:
+            site = self.names.get(self._closest(host, self.names))
+            if not site and self._closest(host, self.ads):
+                site = 'block'
+        else:
+            site = next((act for lo, hi, act in self.nets if lo <= v <= hi),
+                        None)
+        if site == 'block':
+            return 'block'
+        if prog or site:
+            return prog or site
+        if self.iran and (self._closest(host, self.iran_names) if v is None
+                          else self._iranian(host)):
+            return self.iran
+        return None
 
     def _iranian(self, value):
         try:
@@ -2113,14 +2186,18 @@ class SplitRules:
             self.misses = 0
         return any(self._iranian(info[4][0]) for info in infos)
 
-    def straight(self, host, app=None):
+    def decide(self, host, app=None):
         self._fresh()
-        if self.mode == 'off':
-            return False
-        listed = self.listed(host, app)
-        if self.mode == 'bypass':
-            return listed or (self.smart and self._line_says_iran(host or ''))
-        return not listed
+        if not self.active:
+            return 'relay'
+        if self.shared and not getattr(_CALLER, 'lan', False):
+            return 'relay'
+        said = self.verdict(host, app)
+        if self.shared:
+            return 'block' if said == 'block' else 'relay'
+        if said is None and self.smart and self._line_says_iran(host or ''):
+            return 'line'
+        return said or self.rest
 
 
 SPLIT = SplitRules()
@@ -2559,6 +2636,7 @@ class Requests:
         self.state = 'head'
         self.left = 0           # bytes of body, or of chunk-and-its-CRLF
         self.last = False       # the zero chunk has gone past
+        self.first = True       # the one request whoever called has decided
 
     def _send(self, data):
         self.up.sendall(data)
@@ -2576,7 +2654,14 @@ class Requests:
                 head, _, self.buf = self.buf.partition(HEAD_END)
                 # Each request names its own host on a kept-alive connection,
                 # so where this is going is asked again rather than remembered.
-                self.note.going_to(head_host(head))
+                # One the rules send elsewhere ends the connection: the client
+                # asks again on a new one, and that one is decided.
+                host = head_host(head)
+                if not self.first and SPLIT.decide(
+                        split_target(host or '', 80)[0], self.note.app) != 'relay':
+                    return False
+                self.first = False
+                self.note.going_to(host)
                 size = body_size(head)
                 if size is CANNOT_TELL:
                     log('WARN', 'refusing a request whose framing does not parse')
@@ -2866,9 +2951,15 @@ def serve_socks(client, exit_, quiet, note):
         socks_refuse(client, 2)
         client.close()
         return
+    act = SPLIT.decide(host, note.app)
+    if act == 'block':
+        note.blocked(host)
+        socks_refuse(client, 2)          # not allowed by the ruleset
+        client.close()
+        return
     note.going_to(target)
 
-    if SPLIT.straight(host, note.app):
+    if act == 'line':
         try:
             upstream = straight_to(host, port)
         except OSError as e:
@@ -2950,8 +3041,12 @@ def serve_http(client, exit_, quiet, first, note):
                 pass
             client.close()
             return
+        act = 'relay' if is_own_check(head) else SPLIT.decide(host, note.app)
+        if act == 'block':
+            refuse_blocked(client, note, host)
+            return
         note.going_to(target)
-        if not is_own_check(head) and SPLIT.straight(host, note.app):
+        if act == 'line':
             serve_straight(client, note, host, port, quiet, target,
                            b'HTTP/1.1 200 Connection established\r\n\r\n',
                            rest)
@@ -3038,7 +3133,11 @@ def serve_http(client, exit_, quiet, first, note):
             pass
         client.close()
         return
-    if host and SPLIT.straight(host, note.app):
+    act = SPLIT.decide(host, note.app) if host else 'relay'
+    if act == 'block':
+        refuse_blocked(client, note, host)
+        return
+    if act == 'line':
         note.going_to(host)
         serve_straight(client, note, host, port, quiet, f'{verb} {host}',
                        origin_form(head), rest, to_site=True)
@@ -3160,6 +3259,17 @@ def serve_plain_via_connect(client, exit_, note, host, port, quiet, verb,
         shut(client, upstream)
         return
     relay(client, upstream, note)
+
+
+def refuse_blocked(client, note, host):
+    """The answer to a request the rules block."""
+    note.blocked(host)
+    try:
+        client.sendall(b'HTTP/1.1 403 Forbidden\r\n'
+                       b'Connection: close\r\nContent-Length: 0\r\n\r\n')
+    except OSError:
+        pass
+    client.close()
 
 
 def serve_straight(client, note, host, port, quiet, what, said, rest,
@@ -3392,7 +3502,8 @@ def read_traffic(port):
         return None
 
 
-def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None):
+def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None,
+                  blocks=0):
     """To one side and then moved into place, like the state file - a reader
     that catches this half-written gets a JSON error rather than a number.
 
@@ -3404,7 +3515,7 @@ def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None):
     reading = {'pid': os.getpid(), 'port': int(port),
                'up': up, 'down': down,
                'up_bps': round(up_bps, 1),
-               'down_bps': round(down_bps, 1),
+               'down_bps': round(down_bps, 1), 'blocks': blocks,
                'since': since, 'at': time.time()}
     if exit_health is not None:
         reading['exit'] = exit_health
@@ -3450,14 +3561,15 @@ def read_hosts(port):
         return None
 
 
-def write_hosts(port, rows, total, since):
+def write_hosts(port, rows, total, since, blocks=0):
     path = hosts_path(port)
     tmp = f'{path}.{os.getpid()}'
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump({'pid': os.getpid(), 'port': int(port), 'rows': rows,
-                       'total': total, 'since': since, 'at': time.time()},
+                       'total': total, 'blocks': blocks, 'since': since,
+                       'at': time.time()},
                       f, ensure_ascii=False)
         os.replace(tmp, path)
     except (OSError, ValueError):
@@ -3503,14 +3615,55 @@ def meter_writer(port, stop):
         span = max(now - was_at, 1e-3)
         write_traffic(port, up, down,
                       (up - was_up) / span, (down - was_down) / span, since,
-                      EXIT_HEALTH.reading())
+                      EXIT_HEALTH.reading(), LEDGER.blocks)
         was_up, was_down, was_at = up, down, now
         if now - listed >= LEDGER_EVERY:
             listed = now
             rows, total = LEDGER.snapshot(LEDGER_ROWS)
-            write_hosts(port, rows, total, since)
+            write_hosts(port, rows, total, since, LEDGER.blocks)
         if GUESTS:
             GUESTS.tick()
+
+
+class BlockedNames(threading.Thread):
+    """Answers every lookup that there is no such name, on this proxy's own
+    port over UDP. With the adapter up sing-box sends the names it blocks
+    here (app/tun.py): it could answer by itself, but it does not say what it
+    blocked, and the window's list is where somebody finds the site a list of
+    ads broke for them."""
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(('127.0.0.1', port))
+
+    @staticmethod
+    def answer(query):
+        """(the name asked for, NXDOMAIN), or None for what is no question."""
+        if len(query) < 12 or query[2] & 0x80 or query[4:6] != b'\0\1':
+            return None
+        labels, at = [], 12
+        while at < len(query) and 0 < query[at] < 64:
+            labels.append(query[at + 1:at + 1 + query[at]])
+            at += 1 + query[at]
+        if at + 5 > len(query) or query[at]:
+            return None
+        return (b'.'.join(labels).decode('ascii', 'replace'),
+                query[:2] + bytes([0x80 | query[2] & 0x79, 0x83]) + b'\0\1'
+                + bytes(6) + query[12:at + 5])
+
+    def run(self):
+        while True:
+            try:
+                query, asker = self.sock.recvfrom(4096)
+                got = self.answer(query)
+                if got:
+                    LEDGER.block(got[0])
+                    self.sock.sendto(got[1], asker)
+            except ConnectionResetError:
+                continue        # Windows says so when an asker has gone
+            except OSError:
+                return
 
 
 def alive(pid):
@@ -4826,6 +4979,11 @@ def serve(listen_host, listen_port, exit_, quiet, guests=None):
     metering = threading.Event()
     threading.Thread(target=meter_writer, args=(listen_port, metering),
                      daemon=True).start()
+    try:
+        BlockedNames(listen_port).start()
+    except OSError as e:
+        # Blocked names then get no answer rather than a no.
+        log('WARN', f'blocked names cannot be answered: {e}')
 
     # `ovpn proxy stop` sends a TERM, which would otherwise take the process
     # down without running any of the tidying below - no line in the log, and
@@ -6296,7 +6454,7 @@ def main():
                                   'and this would otherwise go through it')
     p.add_argument('--listen', default='127.0.0.1',
                    help='address to listen on (127.0.0.1)')
-    p.add_argument('--split', help='split-tunnelling rules, as the window '
+    p.add_argument('--split', help='what goes where, as the window '
                    'writes them (JSON). Read again whenever the file changes.')
     p.add_argument('--guests', help='which devices on the network have been '
                    'let in, as the window writes them (JSON). Needed to '

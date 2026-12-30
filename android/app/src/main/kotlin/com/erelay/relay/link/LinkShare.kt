@@ -5,7 +5,10 @@ import android.content.SharedPreferences
 import com.erelay.relay.Accounts
 import com.erelay.relay.AppFiles
 import com.erelay.relay.Secrets
+import com.erelay.relay.data.Act
 import com.erelay.relay.data.PROVIDERS
+import com.erelay.relay.data.RulePlan
+import com.erelay.relay.data.guardWanted
 import com.erelay.relay.data.providerOfFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,15 +23,24 @@ import java.io.File
 object LinkShare {
 
     /**
-     * The split tunnel's sites. Not its apps, which are other apps on a
-     * television. Leak protection goes only when somebody has set it: unset
-     * means "as Iranian sites is" (guardWanted), and has to stay unset.
+     * The rules, less those for apps, which are other apps on a television.
+     * The names of before 0.6 go along, for a television that knows only
+     * those. Leak protection goes only when somebody has set it, or has set
+     * the rules: unset it means "as Iranian sites is" (guardWanted), and has
+     * to stay unset.
      */
-    private val SITES_TEXT = setOf("splitMode", "splitIranOff", "splitIranOwn", "splitDomains")
+    private val SITES_TEXT = setOf(RulePlan.PREF, "splitMode", "splitIranOff", "splitIranOwn", "splitDomains")
     private val SITES_SWITCH = setOf("splitIran", "webrtcGuard")
 
+    private fun ours(k: String, v: Any?) = (k in SITES_TEXT && v is String) || (k in SITES_SWITCH && v is Boolean)
+
     fun sitesOf(saved: Map<String, *>) = JSONObject().apply {
-        for ((k, v) in saved) if ((k in SITES_TEXT && v is String) || (k in SITES_SWITCH && v is Boolean)) put(k, v)
+        for ((k, v) in saved) if (ours(k, v)) put(k, v)
+        if (saved[RulePlan.PREF] !is String) return@apply
+        val plan = RulePlan.of(saved).copy(apps = emptyMap(), torrents = Act.OFF)
+        put(RulePlan.PREF, plan.toJson().toString())
+        for ((k, v) in plan.old()) put(k, v)
+        put("webrtcGuard", guardWanted(saved["webrtcGuard"] as? Boolean, saved["splitIran"] as? Boolean ?: true))
     }
 
     /** Only the names above, and only of their own kind: what arrives is written into the settings. */
@@ -36,9 +48,25 @@ object LinkShare {
         val got = LinkedHashMap<String, Any>()
         for (k in o.keys()) {
             val v = o.get(k)
-            if ((k in SITES_TEXT && v is String) || (k in SITES_SWITCH && v is Boolean)) got[k] = v
+            if (ours(k, v)) got[k] = v
         }
         return got
+    }
+
+    /**
+     * What to write of [got] over the settings in [saved]: the phone's rules
+     * with this television's own for its apps. A phone of before 0.6 sends
+     * what its rules come from, and nothing about ads.
+     */
+    fun sitesOver(saved: Map<String, *>, got: Map<String, Any>): Map<String, Any> {
+        val rules = setOf(RulePlan.PREF, "splitMode", "splitIran", "splitDomains")
+        if (got.keys.none { it in rules }) return got
+        val mine = RulePlan.of(saved)
+        val theirs = RulePlan.of(got)
+        val next = theirs.copy(apps = mine.apps, torrents = mine.torrents,
+            ads = if (RulePlan.PREF in got) theirs.ads else mine.ads)
+        return got.filterKeys { it !in rules } + (RulePlan.PREF to next.toJson().toString()) +
+            (if (RulePlan.PREF in got) emptyMap() else got.filterKeys { it == "splitIran" })
     }
 
     private fun write(prefs: SharedPreferences, values: Map<String, Any>) = prefs.edit().apply {
@@ -181,7 +209,7 @@ object LinkShare {
             // Each one added became the one in use; the phone's choice stands.
             for (id in active) Accounts.activate(ctx, id)
             val sites = about.optJSONObject("sites")?.let(::sitesIn).orEmpty()
-            if (sites.isNotEmpty()) write(prefs, sites)
+            if (sites.isNotEmpty()) write(prefs, sitesOver(prefs.all, sites))
             return Landed(added, lost, replaced, sites.isNotEmpty())
         } finally {
             aside.deleteRecursively()

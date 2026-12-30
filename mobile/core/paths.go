@@ -99,11 +99,16 @@ func EnsureDirs() error {
 // and everything reading it treats "cannot parse" as "never measured".
 // Android kills applications mid-write as a matter of routine.
 func writeJSON(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	b, err := json.Marshal(v)
 	if err != nil {
+		return err
+	}
+	return writeWhole(path, b)
+}
+
+// writeWhole is writeJSON for bytes that are ready.
+func writeWhole(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"

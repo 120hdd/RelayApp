@@ -5,6 +5,9 @@
 # It goes to the branch `fleet`, which holds that one file and one commit, and
 # the apps fetch it from there (fleetURLs in mobile/core/fleet.go). Renaming
 # the branch, the file or the repository cuts off every app already installed.
+#
+# Beside it goes ads.txt.gz, the names Relay can block as ads and trackers
+# (lists/ads.py), under the same rule.
 name: fleet
 
 on:
@@ -36,6 +39,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           if git fetch --depth 1 origin fleet; then
             git show FETCH_HEAD:fleet.json > "$RUNNER_TEMP/was.json"
+            git show FETCH_HEAD:ads.txt.gz > "$RUNNER_TEMP/ads.was" || rm -f "$RUNNER_TEMP/ads.was"
           else
             gunzip -c mobile/core/fleet/fleet.json.gz > "$RUNNER_TEMP/was.json"
           fi
@@ -43,6 +47,14 @@ jobs:
       - name: ask the providers
         working-directory: mobile/core
         run: go run ./cmd/fleet -was "$RUNNER_TEMP/was.json" -out "$RUNNER_TEMP/out"
+
+      # A list that cannot be had or is cut short leaves the one before it, and
+      # never holds up the servers.
+      - name: the ad list
+        run: |
+          out="$RUNNER_TEMP/out/ads.txt.gz"
+          python3 lists/ads.py --out "$out" ||
+            cp "$RUNNER_TEMP/ads.was" "$out" || cp lists/ads.txt.gz "$out"
 
       # One commit, replaced each time: half a megabyte twice a day would
       # otherwise be in every clone for good.
@@ -53,7 +65,7 @@ jobs:
           cd "$RUNNER_TEMP/out"
           rm fleet.json.gz
           git init -q -b fleet
-          git add fleet.json
+          git add fleet.json ads.txt.gz
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -qm "Server list of $(date -u +%F)"

@@ -32,6 +32,13 @@ type Hosts struct {
 	rows  map[string]*hostRow
 	since time.Time
 
+	// What the rules blocked, by name, apart from the rest: a page asks for
+	// its ads over and over, and in one list they would push out the rows
+	// somebody opened it for.
+	stopped map[string]*hostRow
+	// How many times something was blocked, whatever is left of the rows.
+	blocks int
+
 	// Capped, because a phone left connected overnight talking to a hundred
 	// analytics endpoints should not grow a map until something notices. The
 	// least recently seen goes when the cap is reached, which is the row
@@ -58,15 +65,60 @@ type hostRow struct {
 	First float64 `json:"first"`
 	Last  float64 `json:"last"`
 	// Went straight out by the phone's own line rather than through the
-	// exit, because split tunnelling said so. Absent when false, so the
+	// exit, because a rule said so. Absent when false, so the
 	// desktop's shape is unchanged for every row it does not apply to.
 	Direct bool `json:"direct,omitempty"`
+	// Stopped by a rule, or by the list of ads and trackers: it never left.
+	Blocked bool `json:"blocked,omitempty"`
+	// Every time because the app itself is blocked, so that allowing the name
+	// would let nothing through.
+	ByApp bool `json:"byApp,omitempty"`
 }
 
-const hostsLimit = 400
+const (
+	hostsLimit   = 400
+	stoppedLimit = 200
+)
 
 func newHosts() *Hosts {
-	return &Hosts{rows: map[string]*hostRow{}, since: time.Now(), limit: hostsLimit}
+	return &Hosts{rows: map[string]*hostRow{}, stopped: map[string]*hostRow{},
+		since: time.Now(), limit: hostsLimit}
+}
+
+// block records something that was not let out: a name, or the address of a
+// connection that had none. byApp: the app is what is blocked.
+func (h *Hosts) block(what, app string, byApp bool) {
+	if h == nil || what == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.blocks++
+	now := float64(time.Now().UnixNano()) / 1e9
+	row := h.stopped[what]
+	if row == nil {
+		if len(h.stopped) >= stoppedLimit {
+			evictOldest(h.stopped)
+		}
+		row = &hostRow{Host: what, Addr: what, First: now, Blocked: true, ByApp: true}
+		h.stopped[what] = row
+	}
+	row.ByApp = row.ByApp && byApp
+	if app != "" && row.App == nil {
+		row.App = &app
+	}
+	row.Hits++
+	row.Last = now
+}
+
+// Blocks is how many times something was blocked since the tunnel came up.
+func (h *Hosts) Blocks() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.blocks
 }
 
 // opened records a connection starting.
@@ -92,7 +144,7 @@ func (h *Hosts) opened(addr, label, app string) *hostRow {
 	row := h.rows[addr]
 	if row == nil {
 		if len(h.rows) >= h.limit {
-			h.evictOldest()
+			evictOldest(h.rows)
 		}
 		row = &hostRow{Host: addr, Addr: addr, First: now}
 		h.rows[addr] = row
@@ -207,10 +259,10 @@ func (c counted) Write(p []byte) (int, error) {
 }
 
 // evictOldest drops the least recently seen row. Called with the lock held.
-func (h *Hosts) evictOldest() {
+func evictOldest(rows map[string]*hostRow) {
 	var oldest string
 	var when float64
-	for k, v := range h.rows {
+	for k, v := range rows {
 		// A connection still open is never the one to drop: it is the row
 		// most likely to be growing, and dropping it would lose the count
 		// its own copiers are still adding to.
@@ -222,7 +274,7 @@ func (h *Hosts) evictOldest() {
 		}
 	}
 	if oldest != "" {
-		delete(h.rows, oldest)
+		delete(rows, oldest)
 	}
 }
 
@@ -232,11 +284,13 @@ func (h *Hosts) JSON() string {
 		return `{"live":false,"rows":[]}`
 	}
 	h.mu.Lock()
-	rows := make([]hostRow, 0, len(h.rows))
-	for _, v := range h.rows {
-		rows = append(rows, *v)
+	rows := make([]hostRow, 0, len(h.rows)+len(h.stopped))
+	for _, list := range []map[string]*hostRow{h.rows, h.stopped} {
+		for _, v := range list {
+			rows = append(rows, *v)
+		}
 	}
-	since := float64(h.since.UnixNano()) / 1e9
+	since, blocks := float64(h.since.UnixNano())/1e9, h.blocks
 	h.mu.Unlock()
 
 	// Busiest first. The sheet sorts for itself, but a truncated list should
@@ -246,11 +300,12 @@ func (h *Hosts) JSON() string {
 	})
 
 	out := map[string]any{
-		"live":  true,
-		"rows":  rows,
-		"total": len(rows),
-		"since": since,
-		"at":    float64(time.Now().UnixNano()) / 1e9,
+		"live":   true,
+		"rows":   rows,
+		"total":  len(rows),
+		"blocks": blocks,
+		"since":  since,
+		"at":     float64(time.Now().UnixNano()) / 1e9,
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

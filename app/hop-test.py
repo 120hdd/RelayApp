@@ -576,6 +576,27 @@ def test_one_thing_in_front_of_the_exits():
     assert not a._hop_on() and a._engine.vantage is None
 
 
+def test_what_fails_behind_it_is_not_the_servers_doing():
+    """The verdicts of this line are not asked for through the hop, and no
+    server is swapped for one the hop lost."""
+    a, asked, given = api(), [], []
+    a._engine.running = lambda: None
+    a.testReach = lambda code=None: asked.append(code) or {'ok': True}
+    a._engine.failures = [('x.ovpn', 'timed out')]
+    was = main.proton.known
+    main.proton.known = lambda reach, stay, lost, *_: given.append(lost)
+    try:
+        assert a.testDead()['ok'] and asked == ['dead']
+        a._proton_known()
+        a._settings['firstHop'] = True
+        assert a._hop_on()
+        assert not a.testDead()['ok'] and asked == ['dead']
+        a._proton_known()
+    finally:
+        main.proton.known = was
+    assert given == [['x.ovpn'], []], given
+
+
 def test_turned_on_while_connected_fetches_the_keys():
     a = api()
     a._engine.running = lambda: {'pid': 1}

@@ -1,8 +1,7 @@
 //go:build android || linux || darwin
 
-// The tunnel's half of split tunnelling: what goes around the exit, and how.
-// What is listed, and which way round that cuts, is split.go's business;
-// this file is only the doing of it.
+// The tunnel's half of the rules: what goes around the exit, and how. What
+// they answer is rules.go's business; this file is only the doing of it.
 //
 // Going around is the same three things the exit path does, done on the
 // phone's own line instead - each socket protected out of the tun by the
@@ -26,26 +25,29 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-// SetSplit puts a set of rules under the running stack. nil, or one that is
+// SetRules puts a set of rules under the running stack. nil, or one that is
 // not Active, carries everything through the exit. Connections already open
 // keep the way they were opened by.
-func (t *Tunnel) SetSplit(s *Split) {
-	if s != nil && !s.Active() {
-		s = nil
+func (t *Tunnel) SetRules(r *Rules) {
+	if !r.Active() {
+		r = nil
 	}
-	t.split.Store(s)
+	t.rules.Store(r)
 }
 
-// Split is the rules in force, nil when there are none.
-func (t *Tunnel) Split() *Split { return t.split.Load() }
+// Rules is the rules in force, nil when there are none.
+func (t *Tunnel) Rules() *Rules { return t.rules.Load() }
 
-// goesStraight decides one TCP connection, before anything is dialled.
+// Blocks is how many times a rule has stopped something.
+func (t *Tunnel) Blocks() int { return t.hosts.Blocks() }
+
+// decide decides one TCP connection, before anything is dialled.
 //
-// Cheapest evidence first. The address is a lookup in a sorted table; the
-// app is a binder call, asked only when apps are listed; the name is
+// The app is a binder call, asked only when apps have rules. The name is
 // usually already known from the DNS answer that produced the address, and
-// only when it is not - and names are listed, and nothing else settled it -
-// is the client's first message read for one. That read is the ClientHello
+// only when it is not, and a name could change the answer, is the client's
+// first message read for one. That is also what catches a browser that asks a
+// resolver of its own, past ours. The read is the ClientHello
 // for anything over TLS, which arrives as soon as the stack accepts, so it
 // costs a few milliseconds there and at most firstBytes' short deadline for
 // a protocol where the server speaks first.
@@ -53,33 +55,31 @@ func (t *Tunnel) Split() *Split { return t.split.Load() }
 // Returns whatever was read, so the caller can send it on: those bytes are
 // the start of the connection and belong at the far end whichever way it
 // goes.
-func (h *handler) goesStraight(conn net.Conn, s *Split, source, destination M.Socksaddr, name string) (straight bool, first []byte, sni string) {
-	ip := destination.Addr.Unmap()
-	listed := s.AddrListed(ip) || s.NameListed(name)
-	if !listed && s.NeedsOwner() {
-		listed = s.UidListed(ownerOf(ipProtoTCP, source.String(), destination.String()))
+func (h *handler) decide(conn net.Conn, r *Rules, source, destination M.Socksaddr, name string) (act Act, why string, first []byte, sni string) {
+	ip, uid := destination.Addr.Unmap(), -1
+	if r.NeedsOwner() {
+		uid = ownerOf(ipProtoTCP, source.String(), destination.String())
 	}
-	if !listed && name == "" && s.NeedsName() {
+	if act, why = r.Decide(uid, name, ip); act != Blocked && name == "" && r.NeedsName() {
 		if b, err := firstBytes(conn); err == nil && len(b) > 0 {
 			first = b
 			if sni = sniFrom(b); sni != "" {
-				listed = s.NameListed(sni)
+				act, why = r.Decide(uid, sni, ip)
 			}
 		}
 	}
-	return s.Direct(listed), first, sni
+	return act, why, first, sni
 }
 
-// udpGoesStraight is the same decision for a UDP flow, made in JudgeFlow -
-// where a "no" is a drop, since the exit has no UDP to offer instead. No
-// first message to read here, so a name only counts if a lookup produced it.
-func (h *handler) udpGoesStraight(s *Split, source, destination netip.AddrPort) bool {
-	ip := destination.Addr().Unmap()
-	listed := s.AddrListed(ip) || s.NameListed(h.names.Name(ip))
-	if !listed && s.NeedsOwner() {
-		listed = s.UidListed(ownerOf(ipProtoUDP, source.String(), destination.String()))
+// decideUDP is the same decision for a UDP flow, made in JudgeFlow - where
+// "through the exit" is a drop, since the exit has no UDP to offer. No first
+// message to read here, so a name only counts if a lookup produced it.
+func (h *handler) decideUDP(r *Rules, source, destination netip.AddrPort) (Act, string) {
+	ip, uid := destination.Addr().Unmap(), -1
+	if r.NeedsOwner() {
+		uid = ownerOf(ipProtoUDP, source.String(), destination.String())
 	}
-	return s.Direct(listed)
+	return r.Decide(uid, h.names.Name(ip), ip)
 }
 
 // dialStraight is one TCP connection on the phone's own line.
@@ -140,9 +140,9 @@ func askStraight(resolver netip.AddrPort, query []byte) ([]byte, error) {
 // from the far side still lets the connection go straight; no answer at all
 // lets nothing.
 func (h *handler) askDNSFor(query []byte) ([]byte, error) {
-	s := (*Tunnel)(h).Split()
-	if s != nil && s.DirectDNS(questionName(query)) {
-		if resolver, ok := s.Resolver(); ok {
+	r := (*Tunnel)(h).Rules()
+	if act, _ := r.Lookup(questionName(query)); act == ToLine {
+		if resolver, ok := r.Resolver(); ok {
 			if answer, err := askStraight(resolver, query); err == nil && len(answer) > 0 {
 				return answer, nil
 			}

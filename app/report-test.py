@@ -56,7 +56,8 @@ print('the text')
 hide = report.secrets_in(SETTINGS) | report.secrets_in(ROSTER)
 os.environ['USERNAME'] = 'sara'
 text = report.build('0.4.5', 'Windows 10.0.26300', SETTINGS,
-                    split={'mode': 'off', 'iran': True, 'domains': ['bank.example']},
+                    split={'rest': 'relay', 'iran': 'line', 'ads': True, 'torrents': 'off',
+                           'apps': {}, 'sites': {'bank.example': 'line'}},
                     providers=['surfshark'], errors=ERRORS, log=LOG, secrets=hide)
 low = text.lower()
 for private in ('my-own-box', 'hunter2222', 'c2vjcmv0', 'share-me-not', 'zx81', 'saras',
@@ -64,7 +65,8 @@ for private in ('my-own-box', 'hunter2222', 'c2vjcmv0', 'share-me-not', 'zx81', 
                 'news.example', 'words', 'eyjhb', '2a02', 'fe80', 'bank.example'):
     check(f'{private} is not in it', private in low, False)
 for kept in ('Relay 0.4.5, Windows 10.0.26300', 'routeWith: tun', 'webrtcGuard: off',
-             'Iranian sites on, 0 programs, 1 sites', 'Accounts: surfshark',
+             'Rules: everything else relay, ads blocked, Iranian sites line, '
+             'torrents off, 1 sites line', 'Accounts: surfshark',
              'de-ber Surfshark: all-refused: 1 blocked on this PC',
              '[WinError 10013]', 'one server: relay-down',
              '45x  FAIL socks5 <site>:21114', 'CONNECT <site>:443: timed out'):

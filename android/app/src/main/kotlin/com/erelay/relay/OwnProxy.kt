@@ -10,7 +10,9 @@ import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.system.OsConstants
+import com.erelay.relay.data.Act
 import com.erelay.relay.data.ProxyPlan
+import com.erelay.relay.data.RulePlan
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -170,14 +172,13 @@ object OwnProxy {
 
     /**
      * When Android will not say whose it is: every app that has a VPN of its
-     * own, as anything running such a proxy does. Not one picked for "Only
-     * these": that was asked for by name. True when there were any.
+     * own, as anything running such a proxy does. Not one that is to go
+     * through while the rest does not: that was asked for by name. True when there were any.
      */
     fun leaveOutVpnApps(ctx: Context): Boolean {
         if (!Relay.upstreamHere()) return false
-        val picked = prefs(ctx).run {
-            if (getString("splitMode", "") == "only") getString("splitApps", "").orEmpty().lines().toSet() else emptySet()
-        }
+        val plan = RulePlan.of(prefs(ctx).all)
+        val picked = if (plan.rest == Act.LINE) plan.apps.filterValues { it == Act.RELAY }.keys else emptySet()
         val apps = ctx.packageManager.queryIntentServices(Intent(VpnService.SERVICE_INTERFACE), 0)
             .mapNotNull { it.serviceInfo?.packageName }.toSet() - ctx.packageName - picked
         if (apps.isEmpty()) return false

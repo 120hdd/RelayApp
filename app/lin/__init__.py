@@ -54,9 +54,10 @@ def install():
     sys.modules['oneinstance'] = instance
     _module('vdesk', wanted=lambda: None, move=lambda *_: 'not on Linux')
 
-    from lin import host, tunnel
+    from lin import host, programs, tunnel
     host.install()
     tunnel.install()
+    sys.modules['programs'] = programs
 
 
     if '--restore-proxy' in sys.argv:

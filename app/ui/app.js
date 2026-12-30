@@ -1220,8 +1220,8 @@ window.onFailed = (err) => {
     // Settings says to reach the servers through a proxy of your own, and
     // that proxy is not taking connections - the servers were never asked.
     'upstream-proxy': `Could not connect: ${(err.detail || '')
-      .replace(/^upstream-proxy:\s*/, '')}. Start it, or set the proxy to `
-      + 'lookups only in Settings → Proxy.',
+      .replace(/^upstream-proxy:\s*/, '')}. Start it, or set Use it for to `
+      + 'App only in Settings → Proxy.',
     // The first hop: nothing got as far as a server.
     'first-hop': 'Nothing got through to Cloudflare on this network. Try '
       + 'again, or turn off Through Cloudflare in Settings → Proxy.',
@@ -1944,6 +1944,7 @@ window.onTraffic = (t) => {
     return;
   }
   flux.take(t);
+  splitPane.blocked(t.blocks || 0);
   window.relayMark.feed(t.downRate || 0);
   // The dot on the header icon, so the log announces itself as somewhere
   // worth looking without anything being opened to find that out.
@@ -1969,7 +1970,7 @@ window.onTraffic = (t) => {
    for, so they are put into the page as text nodes and never as markup. */
 
 const log = {
-  by: 'host',            /* or 'app' */
+  by: 'host',            /* or 'app', or 'blocked' */
   poll: null,
   rows: [],
   open: false,
@@ -2005,6 +2006,11 @@ const log = {
   },
 
   group() {
+    if (this.by === 'blocked') {
+      // Newest first, as the worker sends them: none of these moved a byte.
+      return this.rows.filter((r) => r.blocked).map((r) => ({
+        ...r, key: r.host, others: new Set(r.app ? [r.app] : []) }));
+    }
     if (this.by === 'host') {
       // Already one row per destination and program. Rows for the same host
       // from two different programs are folded together here, and the
@@ -2019,6 +2025,7 @@ const log = {
   fold(name, other) {
     const out = new Map();
     for (const r of this.rows) {
+      if (r.blocked) continue;
       const key = name(r);
       let g = out.get(key);
       if (!g) {
@@ -2043,7 +2050,9 @@ const log = {
     if (!groups.length) {
       const p = document.createElement('p');
       p.className = 'lnone';
-      p.textContent = said && said.live
+      p.textContent = said && said.live && this.by === 'blocked'
+        ? 'Nothing has been blocked. Ads and trackers, and a rule for one site or program, are in Settings, Routing.'
+        : said && said.live
         ? 'Nothing has gone through yet. Open something and it will show up here.'
         : 'Nothing is routed right now. Connect, and this fills in as your programs start talking.';
       list.append(p);
@@ -2064,9 +2073,10 @@ const log = {
     // upload total off the right-hand end where nobody could see it had.
     const [dn, du] = splitBytes(down);
     const [un, uu] = splitBytes(up);
-    $('logSum').textContent =
-      `${groups.length} ${this.by === 'host' ? 'hosts' : 'programs'}`
-      + `  ·  ↓${dn}${du}  ↑${un}${uu}`;
+    $('logSum').textContent = this.by === 'blocked'
+      ? `${groups.reduce((n, g) => n + g.hits, 0).toLocaleString('en-US')} times`
+      : `${groups.length} ${this.by === 'host' ? 'hosts' : 'programs'}`
+        + `  ·  ↓${dn}${du}  ↑${un}${uu}`;
     $('logOpen').dataset.live = live > 0 ? 'true' : 'false';
 
     for (const g of groups) list.append(this.row(g, top));
@@ -2080,7 +2090,7 @@ const log = {
     // programs, so a number taken from them would not be the number the
     // worker left out.
     const missing = ((said && said.total) || 0) - this.rows.length;
-    $('logFoot').textContent = missing > 0
+    $('logFoot').textContent = missing > 0 && this.by !== 'blocked'
       ? `${missing} quieter ${missing === 1 ? 'one is' : 'ones are'} counted in the meter but not listed here.`
       : '';
   },
@@ -2102,6 +2112,30 @@ const log = {
     who.className = 'lrow__who';
     who.textContent = g.key;
     name.append(who);
+
+    if (g.blocked) {
+      el.dataset.blocked = '1';
+      who.title = g.key;
+      const sub = document.createElement('p');
+      sub.className = 'lrow__sub';
+      const why = splitPane.stillBlocked(g.host, g.app);
+      sub.textContent = [g.app, `${g.hits} time${g.hits === 1 ? '' : 's'}`,
+        why === 'app' ? 'the program is blocked' : ''].filter(Boolean).join(' · ');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lrow__allow';
+      b.disabled = !why;
+      b.textContent = why ? 'Allow' : 'Allowed';
+      b.setAttribute('aria-label', `${b.textContent} ${g.host}`);
+      b.hidden = why === 'app';
+      b.addEventListener('click', () => {
+        splitPane.allow(g.host);
+        b.disabled = true;
+        b.textContent = 'Allowed';
+      });
+      el.append(name, sub, b);
+      return el;
+    }
 
     const [sn, su] = splitBytes(g.up + g.down);
     const sum = document.createElement('p');
@@ -2364,131 +2398,223 @@ for (const b of $('routeWith').querySelectorAll('.seg__opt')) {
   });
 }
 
-/* A chip with a way to take it off. Built, not written as a string: these
-   are whatever somebody typed, or names the backend sent. */
-function removableChip(value, label) {
-  const li = document.createElement('li');
-  li.dataset.value = value;
-  const c = document.createElement('span');
-  c.className = 'chip chip--x';
-  const name = document.createElement('span');
-  name.className = 'chip__name';
-  name.textContent = label || value;
-  const x = document.createElement('button');
-  x.type = 'button';
-  x.className = 'chip__x';
-  x.title = 'Remove';
-  x.setAttribute('aria-label', `Remove ${label || value}`);
-  x.append(icon('#i-x', 'ico'));
-  c.append(name, x);
-  li.append(c);
-  return li;
+/* --------------------------------------------------------------- the rules */
+
+/* What a rule can do, and the menu that says so under each name. One menu for
+   every rule there is, opened by the button at the end of its row. */
+const ACTS = {
+  relay: ['Relay', 'even when the rest does not'],
+  line: ['Direct', 'your own line, your own address'],
+  block: ['Blocked', 'no connection at all'],
+  off: ['Off', 'kept here, does nothing'],
+};
+
+/* A number that turns over to the next one, up when it grew. */
+function rollTo(el, n) {
+  const was = el.dataset.n;
+  if (was === String(n)) return;
+  el.dataset.n = n;
+  if (was === undefined || slowMotion.matches || !el.offsetParent) {
+    el.textContent = n;
+    return;
+  }
+  const up = Number(n) > Number(was);
+  const two = (up ? [was, n] : [n, was]).map((v) => {
+    const i = document.createElement('i');
+    i.textContent = v;
+    return i;
+  });
+  el.replaceChildren(...two);
+  const steps = [{ transform: 'none' }, { transform: 'translateY(-100%)' }];
+  for (const i of two) {
+    i.animate(up ? steps : steps.slice().reverse(),
+      { duration: 320, easing: SETTLE, fill: 'both' })
+      .finished.then(() => { if (el.dataset.n === String(n)) el.textContent = n; }, () => {});
+  }
+}
+const SETTLE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
+
+/* Whatever `change` does to the list, what is still there afterwards travels
+   from where it was. Only what is on screen: a list nobody sees just is. */
+function travel(root, change) {
+  const still = slowMotion.matches || !root.offsetParent;
+  const was = new Map();
+  if (!still) {
+    for (const el of root.querySelectorAll('[data-key]')) {
+      if (el.offsetParent) was.set(el.dataset.key, el.getBoundingClientRect().top);
+    }
+  }
+  change();
+  if (still) return;
+  for (const el of root.querySelectorAll('[data-key]')) {
+    const from = was.get(el.dataset.key);
+    if (from === undefined || !el.offsetParent) continue;
+    const by = from - el.getBoundingClientRect().top;
+    if (Math.abs(by) < 1) continue;
+    // Over the rows it passes, and out of the card it is leaving.
+    const card = el.parentElement.closest('.scard');
+    if (card) card.classList.add('is-moving');
+    el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }],
+      { duration: 380, easing: SETTLE })
+      .finished.catch(() => {}).then(() => card && card.classList.remove('is-moving'));
+  }
 }
 
-/* A list that drops down under the row of buttons it belongs to, with a
-   filter at the top. Shared by the running programs and the places. */
-function dropList(pop, opener, find) {
-  let open = false;
-  function outside(e) {
-    if (!pop.contains(e.target) && !opener.contains(e.target)) hide(false);
-  }
-  function show() {
-    open = true;
-    pop.hidden = false;
-    opener.setAttribute('aria-expanded', 'true');
-    find.focus({ preventScroll: true });
-    pop.scrollIntoView({ block: 'nearest' });
-    document.addEventListener('pointerdown', outside, true);
+const actMenu = (() => {
+  const el = $('actMenu');
+  const at = document.createElement('i');
+  at.className = 'actmenu__at';
+  at.setAttribute('aria-hidden', 'true');
+  const options = () => [...el.querySelectorAll('.actmenu__opt')];
+  let from = null;
+
+  function point(b) {
+    at.style.height = `${b.offsetHeight}px`;
+    at.style.transform = `translateY(${b.offsetTop}px)`;
+    for (const o of options()) o.classList.toggle('is-at', o === b);
   }
   function hide(refocus) {
-    if (!open) return;
-    open = false;
-    pop.hidden = true;
-    opener.setAttribute('aria-expanded', 'false');
+    if (!from) return;
+    const was = from;
+    from = null;
+    el.hidden = true;
+    was.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside, true);
-    if (refocus) opener.focus({ preventScroll: true });
+    if (refocus) was.focus({ preventScroll: true });
   }
-  pop.addEventListener('keydown', (e) => {
-    const rows = [...pop.querySelectorAll('.runpop__opt')];
-    const at = rows.indexOf(document.activeElement);
+  function outside(e) {
+    if (!el.contains(e.target) && !(from && from.contains(e.target))) hide(false);
+  }
+  function show(btn, acts, hints, pick) {
+    if (from === btn) { hide(true); return; }
+    hide(false);
+    from = btn;
+    el.replaceChildren(at, ...acts.map((act) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'actmenu__opt';
+      b.dataset.act = act;
+      b.setAttribute('role', 'menuitemradio');
+      b.setAttribute('aria-checked', String(btn.dataset.act === act));
+      const copy = document.createElement('span');
+      const name = document.createElement('b');
+      name.textContent = ACTS[act][0];
+      const hint = document.createElement('small');
+      hint.textContent = (hints && hints[act]) || ACTS[act][1];
+      copy.append(name, hint);
+      b.append(copy, icon('#i-check', 'ico'));
+      b.addEventListener('click', () => { hide(true); pick(act); });
+      b.addEventListener('pointerenter', () => point(b));
+      b.addEventListener('focus', () => point(b));
+      return b;
+    }));
+    el.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    // Under its button, or over it where there is no room under.
+    const sheet = $('prefs').getBoundingClientRect();
+    const by = btn.getBoundingClientRect();
+    const tall = el.offsetHeight;
+    const under = by.bottom + 6 + tall <= sheet.bottom - 8;
+    el.style.top = `${(under ? by.bottom + 6 : by.top - 6 - tall) - sheet.top}px`;
+    el.style.right = `${sheet.right - by.right}px`;
+    el.dataset.over = under ? '0' : '1';
+    const now = el.querySelector('[aria-checked="true"]') || options()[0];
+    // There as the menu opens, and only moving after that.
+    at.style.transition = 'none';
+    point(now);
+    void at.offsetWidth;
+    at.style.transition = '';
+    now.focus({ preventScroll: true });
+    document.addEventListener('pointerdown', outside, true);
+  }
+  el.addEventListener('keydown', (e) => {
+    const all = options();
+    const i = all.indexOf(document.activeElement);
     if (e.key === 'Escape') {
-      // Here and not in the sheet's handler: Escape puts the list away, not
-      // the screen behind it.
+      // Puts the menu away, not the screen behind it.
       e.preventDefault();
       e.stopPropagation();
       hide(true);
-    } else if (e.key === 'ArrowDown') {
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      (rows[Math.min(at + 1, rows.length - 1)] || find).focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      (at > 0 ? rows[at - 1] : find).focus();
+      all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
     }
   });
-  pop.addEventListener('focusout', (e) => {
-    const to = e.relatedTarget;
-    if (open && to && !pop.contains(to) && to !== opener) hide(false);
+  el.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !el.contains(e.relatedTarget)) hide(false);
   });
-  return { show, hide, isOpen: () => open };
-}
+  $('prefsBody').addEventListener('scroll', () => hide(false), { passive: true });
 
-/* ------------------------------------------------------------ split tunnel */
+  /* The button itself. `label` is what the rule is about, for a reader. */
+  function button(label, acts, hints, pick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'actbtn';
+    b.setAttribute('aria-haspopup', 'menu');
+    b.setAttribute('aria-expanded', 'false');
+    const word = document.createElement('span');
+    b.append(word, icon('#i-chev-down', 'ico'));
+    b.set = (act) => {
+      b.dataset.act = act;
+      word.textContent = ACTS[act][0];
+      b.setAttribute('aria-label', `${label}: ${ACTS[act][0]}`);
+    };
+    b.addEventListener('click', () => show(b, acts, hints, pick));
+    return b;
+  }
+  return { button, hide: () => hide(false) };
+})();
 
 /* The pane holds a draft. What the backend says is in force is state.split;
-   the two only become one again on Apply - with a tunnel up, applying
-   restarts the adapter, and that should happen once, not once per chip. A
-   repaint from the backend replaces the draft only while it is untouched. */
+   the two become one again in commit() - with a tunnel up that restarts the
+   adapter, and it should happen once, not once per rule. A repaint from the
+   backend replaces the draft only while it is untouched. */
 const splitPane = (() => {
   const pane = $('prefSplit');
-  const seg = $('splitMode');
-  const apps = $('splitApps');
-  const sites = $('splitSites');
+  const seg = $('splitRest');
   const input = $('splitSite');
+  const siteAdd = $('splitSiteAdd');
   const siteSaid = $('splitSiteSaid');
-  const apply = $('splitApply');
   const told = $('splitApplied');
-  const runBtn = $('splitRunning');
   const find = $('splitRunFind');
   const runList = $('splitRunList');
   const runNone = $('splitRunNone');
-  const pop = dropList($('splitRun'), runBtn, find);
-
-  const MODES = ['off', 'bypass', 'only'];
-  const SAID = {
-    off: 'Everything goes through Relay. The list waits here until one of the other two is chosen.',
-    offIran: 'Everything goes through Relay except Iranian sites, which go straight out. '
-      + 'Programs and Sites wait here until one of the other two is chosen.',
-    bypass: 'Everything goes through Relay except what is listed, which goes straight out.',
-    only: 'Only what is listed goes through Relay; everything else goes straight out.',
-  };
-  // The pill is what is in force, not what is on screen.
-  const PILL = { off: 'off', bypass: 'except list', only: 'only list' };
+  const runAll = $('splitRunAll');
+  const undo = $('ruleUndo');
 
   let draft = null;
-  let answer = null;    // the last Apply's {text, kind}, until the next edit
+  let answer = null;    // the last commit's {text, kind}, until the next edit
   let applying = false;
-  let running = [];
+  let running = null;   // [{exe, open}] once asked, or {error}
+  let everything = false;               // all of it, or what has a window
   let siteErr = '';     // 'local' | 'rejected'
+  let lane = '';        // which kind of site is shown
+  let home = '';        // and which was chosen: what is typed is added there
+  let opened = null;    // the rule whose choices are out: 'apps:chrome.exe'
+  let fresh = null;     // the one just added, for its way in
+  const shut = new Set();               // groups of programs folded away
+  const facts = new Map();              // exe -> {title, icon}
 
+  const words = (l) => (Array.isArray(l) ? l.map(String) : []);
+  const acts = (o) => Object.fromEntries(Object.entries(o || {})
+    .filter(([, act]) => ACTS[act]).map(([k, act]) => [String(k), act]));
   const tidy = (s) => ({
-    mode: MODES.includes(s && s.mode) ? s.mode : 'off',
-    iran: !!(s && s.iran),
-    apps: Array.isArray(s && s.apps) ? s.apps.map(String) : [],
-    domains: Array.isArray(s && s.domains) ? s.domains.map(String) : [],
-    iranOff: Array.isArray(s && s.iranOff) ? s.iranOff.map(String) : [],
-    iranAdd: Array.isArray(s && s.iranAdd) ? s.iranAdd.map(String) : [],
+    rest: s && s.rest === 'line' ? 'line' : 'relay',
+    ads: !!(s && s.ads),
+    iran: s && ACTS[s.iran] ? s.iran : 'off',
+    torrents: s && ACTS[s.torrents] ? s.torrents : 'off',
+    apps: acts(s && s.apps),
+    sites: acts(s && s.sites),
+    iranOff: words(s && s.iranOff),
+    iranAdd: words(s && s.iranAdd),
   });
-  const copy = (s) => ({ ...s, apps: s.apps.slice(), domains: s.domains.slice(),
-                         iranOff: s.iranOff.slice(), iranAdd: s.iranAdd.slice() });
-  // Order-blind: taking a chip off and putting it back is not a change.
-  const key = (list) => list.map((v) => v.toLowerCase()).sort().join('\n');
-  const same = (a, b) => !!a && !!b && a.mode === b.mode && a.iran === b.iran
-    && key(a.apps) === key(b.apps) && key(a.domains) === key(b.domains)
-    && key(a.iranOff || []) === key(b.iranOff || [])
-    && key(a.iranAdd || []) === key(b.iranAdd || []);
-  const listOf = (kind) => (kind === 'program' ? apps : sites);
-  const valuesOf = (kind) => (kind === 'program' ? draft.apps : draft.domains);
-  const rowFor = (list, value) => [...list.children].find((li) => li.dataset.value === value);
+  const copy = (s) => tidy(s);
+  // Order-blind: taking a rule out and putting it back is not a change.
+  const key = (s) => JSON.stringify([s.rest, s.ads, s.iran, s.torrents,
+    Object.entries(s.apps).sort(), Object.entries(s.sites).sort(),
+    s.iranOff.slice().sort(), s.iranAdd.slice().sort()]);
+  const same = (a, b) => !!a && !!b && key(a) === key(b);
+  const count = (x) => Number(x || 0).toLocaleString('en-US');
 
   function take(info) {
     if (!info || !info.split) {
@@ -2502,63 +2628,79 @@ const splitPane = (() => {
     paint();
   }
 
+  const edit = (what) => (act) => { draft[what] = act; edited(); };
+  const iranBtn = actMenu.button('Iranian sites', ['relay', 'line', 'off'], null,
+    edit('iran'));
+  const torrentBtn = actMenu.button('Torrent programs', ['line', 'block', 'off'],
+    { line: 'others in it see your address' }, edit('torrents'));
+  $('ruleIran').append(iranBtn);
+  $('ruleTorrents').append(torrentBtn);
+
   function paint() {
     if (!draft) { pane.hidden = true; return; }
     pane.hidden = false;
     const d = draft;
-    seg.dataset.split = d.mode;
-    pane.dataset.off = d.mode === 'off' ? '1' : '0';
+    seg.dataset.rest = d.rest;
     for (const b of seg.querySelectorAll('.seg__opt')) {
-      b.setAttribute('aria-pressed', String(b.dataset.split === d.mode));
+      b.setAttribute('aria-pressed', String(b.dataset.rest === d.rest));
     }
-    $('splitSaid').textContent = d.mode === 'off' && d.iran ? SAID.offIran : SAID[d.mode];
+    $('splitEmpty').hidden = d.rest !== 'line' || d.iran === 'relay'
+      || Object.values(d.apps).concat(Object.values(d.sites)).includes('relay');
+    $('splitAds').setAttribute('aria-checked', String(d.ads));
+    iranBtn.set(d.iran);
+    torrentBtn.set(d.torrents);
     leakNote();
-    $('splitIran').setAttribute('aria-checked', String(d.iran));
     paintLists();
-    chips(apps, d.apps);
-    chips(sites, d.domains);
+    paintApps();
+    paintSites();
     note();
-    $('splitEmpty').hidden = !(d.mode === 'only' && !d.iran
-                               && !d.apps.length && !d.domains.length);
-    const mode = (state.split || {}).mode || 'off';
-    $('splitPill').dataset.state = mode === 'off' ? '' : 'on';
-    $('splitPill').textContent = PILL[mode];
     if (applying) return;
-    const dirty = !same(d, state.split);
-    apply.disabled = !dirty;
     if (answer) said(told, answer.text, answer.kind);
-    else said(told, dirty ? 'Applying…' : '');
+    else said(told, same(d, state.split) ? '' : 'Applying…');
   }
 
-  /* The counts are the backend's, read off the lists it ships. Zero of both
-     is a copy without them, and saying so beats a switch that matches
-     nothing while looking as though it matches all of Iran. */
+  /* The counts are the backend's, read off the lists it ships. None is a copy
+     without them, and saying so beats a rule that matches nothing while
+     looking as though it matches all of Iran. */
   function paintLists() {
-    const l = state.splitLists;
-    const n = (x) => Number(x || 0).toLocaleString('en-US');
-    $('splitIranSaid').textContent = !l
-      ? 'Iranian domains and Iranian address ranges'
-      : (l.domains || l.ranges)
-        ? `${n(l.domains)} domains and ${n(l.ranges)} address ranges`
-        : 'The lists are missing from this copy, so this has nothing to match';
-    const own = draft && draft.iranAdd.length;
-    if (own) $('splitIranSaid').textContent += ` · ${own} added`;
-    const out = draft && draft.iranOff.length;
-    if (out) $('splitIranSaid').textContent += ` · ${out} taken out`;
+    const l = state.splitLists || {};
+    const missing = 'the list is missing from this copy';
+    const own = [[draft.iranAdd, 'added'], [draft.iranOff, 'taken out']]
+      .filter(([list]) => list.length).map(([list, what]) => `${list.length} ${what}`);
+    $('splitIranSaid').textContent = !(l.domains || l.ranges) ? missing
+      : [`${count(l.domains)} domains`].concat(own.length ? own
+        : `${count(l.ranges)} ranges`).join(' · ');
+    $('splitTorrentsSaid').textContent = l.torrents
+      ? 'qBittorrent, Transmission…' : missing;
+    for (const [what, sub, none] of [
+      ['apps', 'splitAppsSub', 'none yet'],
+      ['sites', 'splitSitesSub', 'none yet · digikala.com or 5.160.0.0/16']]) {
+      const n = Object.keys(draft[what]).length;
+      $(sub).textContent = n ? `${n} rule${n === 1 ? '' : 's'}` : none;
+    }
+    paintAds();
   }
 
-  /* Through the proxy setting the only traffic Relay ever sees is what a
-     program chose to send it, so a program that ignores the setting is not
-     "except" anything - it was never coming through in the first place. */
-  /* Why Iranian sites turns Leak protection on, under the switches - and what
-     is given away where it has been turned off again (split.private). */
+  /* While connected, how much of it there was; the list's length otherwise. */
+  let blocks = 0;
+  function paintAds() {
+    if (!draft) return;
+    const n = (state.splitLists || {}).ads;
+    $('splitAdsSaid').textContent = !n ? 'the list is missing from this copy'
+      : state.split.ads && state.mode === 'on' && blocks
+        ? `${count(blocks)} blocked since you connected`
+        : `${count(n)} addresses`;
+  }
+
+  /* Why Iranian sites going straight turns Leak protection on, and what is
+     given away where it has been turned off again (split.private). */
   function leakNote() {
     const el = $('splitLeak');
-    el.hidden = !draft || !draft.iran || !state.privacy;
+    el.hidden = !draft || draft.iran !== 'line' || !state.privacy;
     if (el.hidden) return;
     const on = !!state.privacy.webrtc;
-    // "Only these" sends Iranian sites through, and asks the line nothing.
-    const asks = draft.mode !== 'only';
+    // With the rest going straight too, the line is asked nothing.
+    const asks = draft.rest === 'relay';
     el.textContent = on
       ? 'Leak protection is on with Iranian sites. ' + (asks
         ? 'Without it, Relay asks your internet provider’s DNS whether a site that is not on '
@@ -2570,96 +2712,416 @@ const splitPane = (() => {
         : 'Your browser can give away your real address. ') + 'Turn it on in Settings.';
   }
 
+  /* Through the proxy setting the only traffic Relay ever sees is what a
+     program chose to send it, so a rule about one that ignores the setting
+     has nothing to act on. */
   function note() {
     $('splitAppsNote').textContent = state.routeWith === 'tun'
-      ? 'Every program is affected.'
-      : 'With the proxy setting only programs that use it are affected. '
-        + 'Choose Tunnel above to cover every program.';
+      ? 'Every program is covered.'
+      : 'With the proxy setting only programs that use it are covered. '
+        + 'Choose Tunnel in Routing to cover every program.';
   }
 
-  /* Matched up by value rather than rebuilt, so focus on a remove button
-     survives a repaint that changes nothing. */
-  function chips(list, values) {
-    const have = new Map([...list.children].map((li) => [li.dataset.value, li]));
-    const keep = new Set(values);
-    for (const [v, li] of have) if (!keep.has(v)) li.remove();
-    let at = list.firstElementChild;
-    for (const v of values) {
-      const li = have.get(v) || removableChip(v);
-      if (li === at) at = at.nextElementSibling;
-      else list.insertBefore(li, at);
+  /* ---------------------------------------------------- a rule, as a row */
+
+  /* What it is, and nothing else until it is pressed: then what it can do is
+     laid out under it. Kept by its key rather than rebuilt, so focus and a
+     switch halfway across survive a repaint. */
+  const made = new Map();
+  function row(what, value) {
+    const key = `${what}:${value}`;
+    if (made.has(key)) return made.get(key);
+    const li = document.createElement('li');
+    li.className = 'rule';
+    li.dataset.key = key;
+    li.dataset.value = value;
+
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'rule__head';
+    const tile = document.createElement('span');
+    tile.className = 'rule__tile';
+    tile.setAttribute('aria-hidden', 'true');
+    const copy = document.createElement('span');
+    copy.className = 'rule__copy';
+    const name = document.createElement('b');
+    const sub = document.createElement('small');
+    copy.append(name, sub);
+    head.append(tile, copy, icon('#i-chev-down', 'ico rule__chev'));
+    head.addEventListener('click', () => {
+      opened = opened === key ? null : key;
+      if (what === 'apps') paintApps(); else paintSites();
+    });
+
+    const more = document.createElement('div');
+    more.className = 'rule__more';
+    const fold = document.createElement('div');
+    const within = document.createElement('div');
+    within.className = 'rule__in';
+    const pick = actSwitch(value, (act) => {
+      li.set(act);
+      // The switch arrives before the row leaves for where it now belongs.
+      clearTimeout(li.going);
+      li.going = setTimeout(() => {
+        if (!draft || !(value in draft[what])) return;
+        if (opened === key) opened = null;
+        draft[what][value] = act;
+        edited();
+      }, slowMotion.matches ? 0 : 300);
+    });
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'rule__drop';
+    x.setAttribute('aria-label', `Remove ${value}`);
+    x.title = 'Remove';
+    x.append(icon('#i-trash', 'ico'));
+    x.addEventListener('click', () => remove(what, value, li));
+    within.append(pick, x);
+    fold.append(within);
+    more.append(fold);
+    li.append(head, more);
+
+    li.set = (act) => { li.dataset.act = act; pick.set(act); };
+    li.draw = () => {
+      const out = opened === key;
+      li.classList.toggle('is-open', out);
+      head.setAttribute('aria-expanded', String(out));
+      more.inert = !out;
+      const act = draft[what][value];
+      if (act && li.dataset.act !== act) li.set(act);
+      head.setAttribute('aria-label',
+        `${name.textContent}: ${(ACTS[act] || [''])[0]}`);
+    };
+    if (what === 'sites') {
+      const net = /^[\d./]+$/.test(value);
+      if (net) tile.append(icon('#i-globe', 'ico'));
+      else tile.textContent = value.replace(/^www\./, '')[0] || '';
+      sub.remove();
+      li.mark = (q) => {
+        const at = q ? value.indexOf(q) : -1;
+        if (at < 0) { name.textContent = value; return; }
+        const hit = document.createElement('mark');
+        hit.textContent = value.slice(at, at + q.length);
+        name.replaceChildren(value.slice(0, at), hit, value.slice(at + q.length));
+      };
+      li.mark('');
+    } else {
+      li.tell = () => dress(value, tile, name, sub);
+      li.tell();
     }
+    head.title = value;
+    made.set(key, li);
+    return li;
+  }
+
+  /* Every choice a rule has, side by side, and a thumb that takes the colour
+     of the one it is on. */
+  function actSwitch(label, pick) {
+    const acts = Object.keys(ACTS);
+    const el = document.createElement('div');
+    el.className = 'actseg';
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', `What ${label} does`);
+    const thumb = document.createElement('i');
+    thumb.setAttribute('aria-hidden', 'true');
+    el.append(thumb, ...acts.map((act) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.to = act;
+      b.textContent = ACTS[act][0];
+      b.title = ACTS[act][1];
+      b.addEventListener('click', () => { if (el.dataset.act !== act) pick(act); });
+      return b;
+    }));
+    el.set = (act) => {
+      el.dataset.act = act;
+      thumb.style.transform = `translateX(${acts.indexOf(act) * 100}%)`;
+      for (const b of el.querySelectorAll('button')) {
+        b.setAttribute('aria-pressed', String(b.dataset.to === act));
+      }
+    };
+    return el;
+  }
+
+  /* Puts these rows in this list, in this order, and lets the new one in. */
+  function fill(list, what, values) {
+    const want = values.map((v) => row(what, v));
+    for (const li of [...list.children]) if (!want.includes(li)) li.remove();
+    want.forEach((li, i) => {
+      if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
+      li.draw();
+      if (fresh === li.dataset.key && li.offsetParent) {
+        fresh = null;
+        li.scrollIntoView({ block: 'nearest' });
+        if (!slowMotion.matches) {
+          li.classList.remove('is-new');
+          void li.offsetWidth;
+          li.classList.add('is-new');
+        }
+      }
+    });
+  }
+
+  function forget(what) {
+    for (const [key, li] of made) {
+      if (key.startsWith(`${what}:`) && !(li.dataset.value in draft[what])) {
+        clearTimeout(li.going);
+        li.remove();
+        made.delete(key);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------ taken off */
+
+  let back = null;
+  function remove(what, value, li) {
+    const near = li.nextElementSibling || li.previousElementSibling;
+    const was = Object.entries(draft[what]);
+    clearTimeout(li.going);
+    const go = () => {
+      if (!draft) return;
+      delete draft[what][value];
+      if (opened === li.dataset.key) opened = null;
+      edited();
+      const to = (near && near.isConnected && near.querySelector('.rule__head'))
+        || (what === 'apps' ? $('splitPick') : input);
+      to.focus({ preventScroll: true });
+    };
+    if (slowMotion.matches) go();
+    else {
+      li.inert = true;
+      const tall = li.offsetHeight;
+      const away = { opacity: 0, transform: 'translateX(-22px)' };
+      li.animate([{ height: `${tall}px`, opacity: 1, transform: 'none' },
+        { height: `${tall}px`, ...away, offset: 0.45 }, { height: 0, ...away }],
+      { duration: 290, easing: SETTLE }).finished.catch(() => {}).then(go);
+    }
+    back = () => {
+      // Where it was, among whatever has changed since.
+      const now = draft[what];
+      const order = was.map(([v]) => v);
+      const all = { ...now, [value]: was.find(([v]) => v === value)[1] };
+      const at = (v) => (order.includes(v) ? order.indexOf(v) : order.length);
+      draft[what] = Object.fromEntries(Object.entries(all).sort((a, b) => at(a[0]) - at(b[0])));
+      fresh = `${what}:${value}`;
+      if (what === 'sites') home = all[value];
+      edited();
+    };
+    const known = what === 'apps' && facts.get(value);
+    $('ruleUndoSaid').textContent = `${(known && known.title) || value} removed`;
+    undo.classList.remove('is-on');
+    void undo.offsetWidth;
+    undo.classList.add('is-on');
+    undo.setAttribute('aria-hidden', 'false');
+    $('ruleUndoGo').tabIndex = 0;
+    clearTimeout(undo.timer);
+    undo.timer = setTimeout(noUndo, 5000);
+  }
+  function noUndo() {
+    back = null;
+    clearTimeout(undo.timer);
+    undo.classList.remove('is-on');
+    undo.setAttribute('aria-hidden', 'true');
+    $('ruleUndoGo').tabIndex = -1;
+  }
+  $('ruleUndoGo').addEventListener('click', () => {
+    const go = back;
+    noUndo();
+    if (go && draft) go();
+  });
+
+  /* ------------------------------------------------------------- programs */
+
+  /* A program by its own name and icon where its file could be found, and by
+     the name of the file where not. */
+  function dress(exe, tile, name, sub) {
+    const f = facts.get(exe) || {};
+    if (tile.dataset.icon !== (f.icon || '')) {
+      tile.dataset.icon = f.icon || '';
+      tile.replaceChildren();
+      if (f.icon) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.draggable = false;
+        img.src = f.icon;
+        tile.append(img);
+      }
+    }
+    if (!f.icon && !tile.textContent) tile.textContent = exe[0] || '';
+    name.textContent = f.title || exe;
+    if (sub) { sub.textContent = f.title ? exe : ''; sub.hidden = !f.title; }
+  }
+
+  /* Asked once for each, when there is a page to show it on. */
+  async function learn(names) {
+    const want = names.filter((n) => !facts.has(n));
+    if (!want.length) return;
+    for (const n of want) facts.set(n, {});
+    let got = null;
+    try { got = await window.pywebview.api.aboutApps(want); } catch (err) { got = null; }
+    for (const n of want) {
+      const f = got && got[n];
+      if (f) facts.set(n, { title: String(f.title || ''), icon: String(f.icon || '') });
+      else facts.delete(n);
+    }
+    for (const li of made.values()) if (li.tell) li.tell();
+    if (state.screen === 'apps') drawRunning();
+  }
+
+  const groups = Object.keys(ACTS).map((act) => {
+    const box = document.createElement('section');
+    box.className = 'rgroup';
+    box.dataset.act = act;
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'rgroup__head';
+    head.dataset.key = `group:${act}`;
+    const name = document.createElement('b');
+    name.textContent = ACTS[act][0];
+    const n = document.createElement('span');
+    n.className = 'roll';
+    const say = document.createElement('small');
+    say.textContent = act === 'relay' ? 'through the server' : ACTS[act][1];
+    head.append(document.createElement('i'), name, n, say, icon('#i-chev-down', 'ico'));
+    const list = document.createElement('ul');
+    list.className = 'ilist scard';
+    list.setAttribute('aria-label', `${ACTS[act][0]} programs`);
+    head.addEventListener('click', () => {
+      if (shut.has(act)) shut.delete(act); else shut.add(act);
+      paintApps();
+    });
+    box.append(head, list);
+    $('splitApps').append(box);
+    return { act, box, head, list, n };
+  });
+
+  function paintApps() {
+    if (!draft) return;
+    const screen = $('splitApps').closest('.screen');
+    travel(screen, () => {
+      forget('apps');
+      for (const g of groups) {
+        const mine = Object.keys(draft.apps).filter((v) => draft.apps[v] === g.act);
+        g.box.hidden = !mine.length;
+        g.head.setAttribute('aria-expanded', String(!shut.has(g.act)));
+        g.list.hidden = shut.has(g.act);
+        fill(g.list, 'apps', mine);
+        rollTo(g.n, mine.length);
+      }
+      $('splitAppsNone').hidden = Object.keys(draft.apps).length > 0;
+      if (state.screen === 'apps') drawRunning();
+    });
+    if (state.screen === 'apps') learn(Object.keys(draft.apps));
+  }
+
+  /* ---------------------------------------------------------------- sites */
+
+  const lanes = Object.keys(ACTS).map((act) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'lanes__one';
+    b.dataset.act = act;
+    const n = document.createElement('b');
+    n.className = 'roll';
+    const name = document.createElement('span');
+    name.textContent = ACTS[act][0];
+    b.append(n, name);
+    b.addEventListener('click', () => { home = act; opened = null; paintSites(); });
+    $('siteLanes').append(b);
+    return { act, b, n };
+  });
+  const LANES = {
+    relay: ['These always go through the server.', 'No site is set to Relay.'],
+    line: ['These use your own line and your own address.', 'No site is set to Direct.'],
+    block: ['Nothing opens a connection to these.', 'No site is blocked.'],
+    off: ['Kept here, and used for nothing.', 'No rule is turned off.'],
+  };
+  const other = () => (draft.rest === 'relay' ? 'line' : 'relay');
+  const query = () => input.value.trim().toLowerCase();
+
+  function paintSites() {
+    if (!draft) return;
+    const all = Object.keys(draft.sites);
+    // Several at once are being pasted, not looked for.
+    const q = /[\s,;]/.test(query()) ? '' : query();
+    const hit = all.filter((v) => !q || v.includes(q));
+    const of = (act) => hit.filter((v) => draft.sites[v] === act);
+    if (!home) {
+      home = Object.keys(ACTS).reduce((a, b) => (of(b).length > of(a).length ? b : a), other());
+    }
+    // What is being looked for may be under another heading.
+    lane = q && hit.length && !of(home).length ? draft.sites[hit[0]] : home;
+    travel($('sitesPage'), () => {
+      forget('sites');
+      fill($('splitSites'), 'sites', of(lane));
+    });
+    for (const li of $('splitSites').children) li.mark(q);
+    $('sitesPage').hidden = !of(lane).length;
+    for (const l of lanes) {
+      rollTo(l.n, of(l.act).length);
+      l.b.setAttribute('aria-pressed', String(l.act === lane));
+    }
+    const line = $('siteLanes').querySelector('.lanes__line');
+    line.dataset.act = lane;
+    line.style.transform = `translateX(${Object.keys(ACTS).indexOf(lane) * 100}%)`;
+    $('siteSay').textContent = of(lane).length ? LANES[lane][0]
+      : q ? `Nothing here matches “${input.value.trim()}”.` : LANES[lane][1];
+    const can = !!query() && !all.includes(query());
+    siteAdd.classList.toggle('is-on', can);
+    siteAdd.tabIndex = can ? 0 : -1;
   }
 
   let soon = null;
   function edited() {
     answer = null;
     paint();
-    if (pop.isOpen()) marks();
-    // No Apply button: the change goes in a moment after the last edit, so
-    // a run of edits restarts an adapter once rather than once per edit.
+    // A moment after the last edit, so a run of edits restarts an adapter
+    // once rather than once per edit.
     clearTimeout(soon);
     soon = setTimeout(commit, 700);
   }
 
-  function add(kind, values) {
+  /* A new rule does what the rest does not: that is why it is being added.
+     A site goes under the heading it was typed at. */
+  function add(what, values) {
     if (!draft) return;
-    const into = valuesOf(kind);
-    let fresh = 0;
+    let n = 0;
+    let hit = null;
+    const act = what === 'sites' && home && home !== 'off' ? home : other();
     for (const v of values) {
-      const hit = into.find((x) => x.toLowerCase() === v.toLowerCase());
-      // Already in: the chip that is there lights up instead.
-      if (hit) {
-        const li = rowFor(listOf(kind), hit);
-        if (li) lit(li.firstElementChild);
-        continue;
-      }
-      into.push(v);
-      fresh += 1;
+      const had = Object.keys(draft[what]).find((x) => x.toLowerCase() === v.toLowerCase());
+      if (had) { hit = had; continue; }
+      draft[what][v] = act;
+      if (what === 'sites') home = act; else shut.delete(act);
+      fresh = `${what}:${v}`;
+      n += 1;
     }
-    if (fresh) edited();
-  }
-
-  function leave(li, kind) {
-    if (!li) return;
-    const value = li.dataset.value;
-    const near = li.nextElementSibling || li.previousElementSibling;
-    const held = li.contains(document.activeElement);
-    const into = valuesOf(kind);
-    const i = into.indexOf(value);
-    if (i >= 0) into.splice(i, 1);
-    edited();
-    if (!held) return;
-    const to = (near && near.isConnected && near.querySelector('.chip__x'))
-      || (kind === 'program' ? $('splitPick') : input);
-    to.focus({ preventScroll: true });
-  }
-
-  for (const [list, kind] of [[apps, 'program'], [sites, 'site']]) {
-    list.addEventListener('click', (e) => {
-      const x = e.target.closest('.chip__x');
-      if (x) leave(x.closest('li'), kind);
-    });
-    list.addEventListener('keydown', (e) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
-      const x = e.target.closest('.chip__x');
-      if (!x) return;
-      e.preventDefault();
-      leave(x.closest('li'), kind);
-    });
+    if (n) {
+      // One on its own opens, for what it does to be changed from the start.
+      opened = what === 'apps' && n === 1 ? fresh : null;
+      edited();
+      return;
+    }
+    // Already in: the row that is there lights up instead.
+    if (hit && what === 'sites') home = draft.sites[hit];
+    if (hit) shut.delete(draft[what][hit]);
+    paint();
+    const li = hit && made.get(`${what}:${hit}`);
+    if (li) { li.scrollIntoView({ block: 'nearest' }); lit(li.querySelector('b')); }
   }
 
   for (const b of seg.querySelectorAll('.seg__opt')) {
     b.addEventListener('click', () => {
-      if (!draft || draft.mode === b.dataset.split) return;
-      draft.mode = b.dataset.split;
+      if (!draft || draft.rest === b.dataset.rest) return;
+      draft.rest = b.dataset.rest;
       edited();
     });
   }
 
-  $('splitIran').addEventListener('click', () => {
+  $('splitAds').addEventListener('click', () => {
     if (!draft) return;
-    draft.iran = !draft.iran;
+    draft.ads = !draft.ads;
     edited();
   });
 
@@ -2667,7 +3129,6 @@ const splitPane = (() => {
      cannot be asked for behind it. */
   $('splitPick').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    pop.hide(false);
     busy(btn, true);
     let r = null;
     try { r = await window.pywebview.api.pickApps(); } catch (err) { r = null; }
@@ -2678,112 +3139,166 @@ const splitPane = (() => {
       paint();
       return;
     }
-    add('program', (Array.isArray(r.apps) ? r.apps : []).map(String));
+    add('apps', (Array.isArray(r.apps) ? r.apps : []).map(String));
   });
 
-  /* Commas and new lines separate entries, so a list pasted from somewhere
-     else goes in as the several chips it is. The backend has the real say
-     on Apply. */
+  /* The field finds what is there and adds what is not. Spaces, commas and new
+     lines separate entries, so a list pasted from somewhere else goes in as
+     the several rules it is. The backend has the real say in commit(). */
+  function no(text) {
+    siteErr = 'local';
+    said(siteSaid, text, 'bad');
+    shake();
+    input.focus({ preventScroll: true });
+  }
+  function shake() {
+    const box = $('siteFind');
+    box.classList.remove('is-no');
+    void box.offsetWidth;
+    box.classList.add('is-no');
+  }
   function addSites() {
-    const parts = input.value.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-    if (!parts.length) {
-      siteErr = 'local';
-      said(siteSaid, 'Type a site, an address or a range first.', 'bad');
-      input.focus({ preventScroll: true });
-      return;
-    }
-    const spaced = parts.find((p) => /\s/.test(p));
-    if (spaced) {
-      siteErr = 'local';
-      said(siteSaid, `“${spaced}” has a space in it.`, 'bad');
-      return;
-    }
+    const parts = input.value.split(/[\s,;]+/).filter(Boolean);
+    if (!parts.length) { no('Type a site, an address or a range first.'); return; }
+    const odd = parts.find((v) => !/[.:]/.test(v));
+    if (odd) { no(`“${odd}” is not a whole address. Type it like digikala.com.`); return; }
     if (siteErr === 'local') { siteErr = ''; said(siteSaid, ''); }
-    add('site', parts);
     input.value = '';
+    add('sites', parts);
   }
 
-  $('splitSiteAdd').addEventListener('click', addSites);
+  siteAdd.addEventListener('click', () => { addSites(); input.focus({ preventScroll: true }); });
   // Enter adds; it does not apply. Applying can restart the adapter.
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); addSites(); }
+    if (e.key === 'Escape' && input.value) {
+      // Clears the field, and leaves the screen where it is.
+      e.preventDefault();
+      e.stopPropagation();
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+    }
   });
   input.addEventListener('input', () => {
-    if (siteErr === 'local') { siteErr = ''; said(siteSaid, ''); }
+    if (siteErr) { siteErr = ''; said(siteSaid, ''); }
+    opened = null;
+    paintSites();
+  });
+  // A field of one line drops the line breaks of what is pasted into it, and
+  // two sites would become one.
+  input.addEventListener('paste', (e) => {
+    const text = e.clipboardData && e.clipboardData.getData('text');
+    if (!text || !/\n/.test(text.trim())) return;
+    e.preventDefault();
+    input.setRangeText(text.trim().split(/[\s,;]+/).join(', '),
+      input.selectionStart, input.selectionEnd, 'end');
+    input.dispatchEvent(new Event('input'));
   });
 
   /* ----------------------------------------------------- running now */
 
-  function marks() {
-    const mine = new Set(draft.apps.map((a) => a.toLowerCase()));
-    for (const b of runList.querySelectorAll('.runpop__opt')) {
-      b.setAttribute('aria-pressed', String(mine.has(b.dataset.app.toLowerCase())));
-    }
+  /* What has a window, as its own icon: that is what somebody means nine
+     times in ten. The rest is behind a line of its own. */
+  const tiles = new Map();
+  function runTile(exe) {
+    if (tiles.has(exe)) return tiles.get(exe);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'runtile';
+    b.dataset.app = exe;
+    const pic = document.createElement('span');
+    pic.className = 'runtile__pic';
+    const plus = document.createElement('i');
+    plus.append(icon('#i-plus', 'ico'));
+    const name = document.createElement('span');
+    name.className = 'runtile__name';
+    b.append(pic, plus, name);
+    b.tell = () => {
+      dress(exe, pic, name, null);
+      b.title = exe;
+      b.setAttribute('aria-label', `Add a rule for ${name.textContent}`);
+    };
+    b.addEventListener('click', () => {
+      const from = pic.getBoundingClientRect();
+      add('apps', [exe]);
+      const li = made.get(`apps:${exe}`);
+      const to = li && li.querySelector('.rule__tile');
+      if (!to || slowMotion.matches) return;
+      // Its icon goes up to the row it has become.
+      const at = to.getBoundingClientRect();
+      li.classList.add('is-landing');
+      to.animate([{ transform: `translate(${from.left - at.left}px, ${from.top - at.top}px)` },
+        { transform: 'none' }], { duration: 420, easing: SETTLE })
+        .finished.catch(() => {}).then(() => li.classList.remove('is-landing'));
+      li.querySelector('.rule__head').focus({ preventScroll: true });
+    });
+    tiles.set(exe, b);
+    return b;
   }
 
   function drawRunning() {
-    const q = find.value.trim().toLowerCase();
-    const shown = running.filter((a) => a.toLowerCase().includes(q));
-    runList.replaceChildren(...shown.map((a) => {
-      const li = document.createElement('li');
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'runpop__opt';
-      b.dataset.app = a;
-      const name = document.createElement('span');
-      name.className = 'runpop__name';
-      name.textContent = a;
-      b.append(name, icon('#i-check', 'ico runpop__check'));
-      li.append(b);
-      return li;
-    }));
-    marks();
-    runNone.hidden = shown.length > 0;
-    runNone.textContent = running.length
-      ? `Nothing running matches “${find.value.trim()}”.`
-      : 'Windows named nothing running that could be listed.';
+    if (!draft) return;
+    const all = Array.isArray(running) ? running.filter((r) => !(r.exe in draft.apps)) : [];
+    const front = all.filter((r) => r.open);
+    const rest = all.length - front.length;
+    const q = everything ? find.value.trim().toLowerCase() : '';
+    const named = (r) => `${r.exe} ${(facts.get(r.exe) || {}).title || ''}`.toLowerCase();
+    const shown = (everything ? all : front).filter((r) => !q || named(r).includes(q));
+    const want = shown.map((r) => runTile(r.exe));
+    for (const el of [...runList.children]) if (!want.includes(el)) el.remove();
+    want.forEach((el, i) => {
+      if (runList.children[i] !== el) runList.insertBefore(el, runList.children[i] || null);
+      el.tell();
+    });
+    runList.hidden = !want.length;
+    $('splitRunFindRow').hidden = !everything;
+    runAll.hidden = !rest && !everything;
+    runAll.setAttribute('aria-expanded', String(everything));
+    $('splitRunAllName').textContent = everything ? 'Show fewer'
+      : `Everything running (${count(all.length)})`;
+    runNone.hidden = want.length > 0;
+    runNone.textContent = running === null ? 'Looking…'
+      : running.error ? running.error
+        : q ? `Nothing running matches “${find.value.trim()}”.`
+          : rest ? 'Nothing else with a window open.'
+            : 'Windows named nothing running that could be listed.';
+    if (running !== null) learn(shown.map((r) => r.exe));
   }
 
-  runBtn.addEventListener('click', async () => {
-    if (pop.isOpen()) { pop.hide(true); return; }
-    if (!draft || runBtn.dataset.busy === '1') return;
-    busy(runBtn, true);
+  async function lookRunning() {
     let r = null;
     try { r = await window.pywebview.api.runningApps(); } catch (err) { r = null; }
-    busy(runBtn, false);
-    running = r && Array.isArray(r.apps) ? r.apps.map(String) : [];
-    find.value = '';
-    drawRunning();
-    if (!r || r.error) {
-      runNone.hidden = false;
-      runNone.textContent = (r && r.error) || 'Windows would not say what is running.';
-    }
-    pop.show();
-  });
-
-  function toggleRunning(b) {
-    const a = b.dataset.app;
-    const hit = draft.apps.find((x) => x.toLowerCase() === a.toLowerCase());
-    if (hit) {
-      draft.apps.splice(draft.apps.indexOf(hit), 1);
-      edited();
-      return;
-    }
-    add('program', [a]);
+    running = r && !r.error && Array.isArray(r.apps)
+      ? r.apps.map((a) => ({ exe: String(a.exe), open: !!a.open }))
+      : { error: (r && r.error) || 'Windows would not say what is running.' };
+    if (state.screen === 'apps') drawRunning();
   }
 
   find.addEventListener('input', drawRunning);
-  runList.addEventListener('click', (e) => {
-    const b = e.target.closest('.runpop__opt');
-    if (b) toggleRunning(b);
+  runAll.addEventListener('click', () => {
+    everything = !everything;
+    find.value = '';
+    drawRunning();
+    if (everything) find.focus({ preventScroll: true });
   });
-  find.addEventListener('keydown', (e) => {
-    // Type, Enter: the first match goes in. Only ever in.
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    const first = runList.querySelector('.runpop__opt');
-    if (first && first.getAttribute('aria-pressed') !== 'true') toggleRunning(first);
-  });
+
+  /* A page of rules is opened as it is, and not halfway through something. */
+  function screen(slug) {
+    actMenu.hide();
+    noUndo();
+    opened = null;
+    if (slug === 'sites') {
+      input.value = '';
+      home = '';
+      if (siteErr === 'local') { siteErr = ''; said(siteSaid, ''); }
+      paintSites();
+    } else if (slug === 'apps') {
+      everything = false;
+      find.value = '';
+      paintApps();
+      lookRunning();
+    }
+  }
 
   /* ------------------------------------------------------------ apply */
 
@@ -2792,23 +3307,17 @@ const splitPane = (() => {
      possibly behind a UAC prompt, so possibly behind a person. */
   async function commit() {
     if (applying || !draft || same(draft, state.split)) return;
-    pop.hide(false);
     const want = copy(draft);
-    const before = state.split;
-    const tunUp = state.mode === 'on' && state.systemProxy && state.routeWith === 'tun'
-      && !(want.mode === 'off' && (!before || before.mode === 'off')
-           && !want.iran && !(before && before.iran));
+    const tunUp = state.mode === 'on' && state.systemProxy && state.routeWith === 'tun';
     applying = true;
     answer = null;
-    busy(apply, true);
     said(told, tunUp
-      ? `Restarting the network adapter with the new list…${
+      ? `Restarting the network adapter with the new rules…${
         state.elevated ? '' : ' Windows may ask for approval.'}`
       : 'Applying…', 'work');
     let r = null;
     try { r = await window.pywebview.api.setSplit(want); } catch (err) { r = null; }
     applying = false;
-    busy(apply, false);
     // Edited while it was out: that edit is newer than the answer.
     const moved = !same(draft, want);
     if (!r || r.ok === false) {
@@ -2820,30 +3329,13 @@ const splitPane = (() => {
       const rejected = Array.isArray(r.rejected) ? r.rejected.map(String) : [];
       siteErr = rejected.length ? 'rejected' : '';
       said(siteSaid, rejected.length
-        ? `Left out — not a site, address or range: ${rejected.join(', ')}`
+        ? `Left out, not a site, address or range: ${rejected.join(', ')}`
         : '', 'bad');
+      if (rejected.length) shake();
       const now = r.applied === 'now';
-      let text;
-      if (state.split.mode !== 'off') {
-        text = !now ? 'Saved. It takes effect the next time Relay connects.'
-          : tunUp ? 'In force — the adapter is back up with the new list.'
-            : 'In force on the connection that is up now.';
-      } else if (before && before.mode !== 'off') {
-        text = !now ? 'Saved. It is off from the next time Relay connects.'
-          : state.split.iran ? 'Off. Only Iranian sites go straight out now.'
-            : 'Off. Everything goes through Relay again.';
-      } else if (before && before.iran !== state.split.iran) {
-        text = !now ? 'Saved. It takes effect the next time Relay connects.'
-          : state.split.iran ? 'In force. Iranian sites go straight out.'
-            : 'In force. Iranian sites go through Relay too.';
-      } else if (state.split.iran && before
-                 && (key(before.iranOff) !== key(state.split.iranOff)
-                     || key(before.iranAdd) !== key(state.split.iranAdd))) {
-        text = now ? 'In force on the connection that is up now.'
-          : 'Saved. It takes effect the next time Relay connects.';
-      } else {
-        text = 'Saved. The list is kept for when it is turned on.';
-      }
+      let text = !now ? 'Saved. It takes effect the next time Relay connects.'
+        : tunUp ? 'In force. The adapter is back up with the new rules.'
+          : 'In force on the connection that is up now.';
       if (r.privacy) {
         paintPrivacy(r.privacy);
         const open = (r.restart || []).join(', ');
@@ -2856,7 +3348,24 @@ const splitPane = (() => {
     if (moved) { clearTimeout(soon); soon = setTimeout(commit, 0); }
   }
 
-  apply.addEventListener('click', commit);
+  /* A rule for one site from outside the pane: What went where, "Allow". It
+     goes the way the rest goes. */
+  function allow(host) {
+    if (!draft) return;
+    draft.sites[host] = draft.rest;
+    edited();
+  }
+
+  /* What the rules say now of something they blocked earlier. */
+  function stillBlocked(host, app) {
+    if (!draft) return 'site';
+    if (app && draft.apps[app.toLowerCase()] === 'block') return 'app';
+    for (let h = host; h; h = h.split('.').slice(1).join('.')) {
+      const act = draft.sites[h];
+      if (act && act !== 'off') return act === 'block' ? 'site' : '';
+    }
+    return 'site';
+  }
 
   function flipIran(v) {
     if (!draft) return;
@@ -2881,8 +3390,12 @@ const splitPane = (() => {
     edited();
   }
 
-  return { take, paint, note, leakNote, hide: () => pop.hide(false),
-           iranOn: () => !!(draft && draft.iran),
+  return { take, paint, note, leakNote, allow, stillBlocked,
+           screen,
+           // For the layout check: what was edited there is not to be kept.
+           drop: () => { clearTimeout(soon); draft = null; },
+           blocked: (n) => { if (n !== blocks) { blocks = n; paintAds(); } },
+           iranOn: () => !!(draft && draft.iran !== 'off'),
            iranOff: () => (draft ? draft.iranOff : []),
            iranAdd: () => (draft ? draft.iranAdd : []),
            flipIran, addIran, dropIran };
@@ -4349,9 +4862,8 @@ async function commitPort() {
 /* The line under the middle node of the flow. It is the only one of the three
    that can be wrong, so it is the only one that says anything. */
 const PIN_DIRECT_SAID =
-  'No proxy at all. Where DNS is answered honestly this is all you need; '
-  + 'where it is not, this stops and says so rather than writing an address '
-  + 'that was invented to send you nowhere.';
+  'No proxy at all: Relay’s own requests and the VPN servers are both reached '
+  + 'straight from your line.';
 const PIN_PROXY_SAID =
   'v2rayN, Nekoray, Clash and sing-box all listen on 10808 unless you moved '
   + 'them, and serve HTTP on 10809.';
@@ -4595,7 +5107,7 @@ function paintPinPlan(plan) {
     if (proxyGone) said($('pinRouteSaid'), proxyGone.say, 'bad');
     else said($('pinRouteSaid'), plan.systemProxy
       ? `Through Windows' proxy, ${plan.systemProxy}.`
-      : 'Windows has no proxy set, so the lookups go straight out.',
+      : 'Windows has no proxy set, so nothing goes through one.',
     plan.systemProxy && plan.checked ? 'good' : '');
   } else if (plan.route !== 'proxy') {
     $('pinRouteStep').removeAttribute('data-live');
@@ -4611,8 +5123,7 @@ function paintPinPlan(plan) {
   } else {
     $('pinRouteStep').dataset.live = 'on';
     said($('pinRouteSaid'),
-         `Something is listening on 127.0.0.1:${plan.port}, so the lookups `
-         + 'have somewhere to go.', 'good');
+         `Something is listening on 127.0.0.1:${plan.port}.`, 'good');
   }
 
   $('pinGo').disabled = blockers.length > 0;
@@ -4645,7 +5156,7 @@ function paintProxyUse(plan) {
   const where = plan.route === 'proxy' ? `127.0.0.1:${plan.port}`
     : plan.systemProxy;
   $('proxyUseNote').textContent = none ? 'no proxy to use'
-    : use === 'all' ? 'the servers too' : 'the app’s fetches';
+    : use === 'all' ? 'your VPN connection too' : 'server lists and sign-ins';
   said($('proxyUseSaid'), none || use !== 'all' ? ''
     : `The VPN servers are reached through ${where} too, from the next `
       + 'connection on.');
@@ -5302,7 +5813,7 @@ $('webrtcGuard').addEventListener('click', async () => {
       (open ? `${open} ${r.restart.length > 1 ? 'are' : 'is'} open and still leaks WebRTC: quit it fully (also from the tray) and start it again. `
             : 'Browsers you start from now on are covered. ') +
       (r.reconnect ? 'Tunnel mode takes it on the next connect.' : '')
-    : (state.split && state.split.iran && state.split.mode !== 'only'
+    : (state.split && state.split.iran === 'line' && state.split.rest === 'relay'
       ? 'Off. Your internet provider’s DNS is asked which sites are Iranian again, so it can see their names. '
       : 'Off. ') + 'Browsers get their own WebRTC settings back after a restart.'),
   r.said ? 'bad' : 'good');
@@ -5590,15 +6101,11 @@ $('reportSend').addEventListener('click', async (e) => {
     : 'GitHub is open in your browser with the report in it. Submit it there.', 'good');
 });
 
-/* Routing: Programs and Sites are pages of their own, and the Iranian sites
-   row opens the whole list - except where the switch on it is pressed. */
+/* Routing: Programs and Sites are pages of their own, and so is the whole
+   list of Iranian sites. */
 for (const row of document.querySelectorAll('#prefSplit [data-open]')) {
   row.addEventListener('click', () => showScreen(row.dataset.open));
 }
-document.querySelector('#prefSplit .split__iran').addEventListener('click', (e) => {
-  if (e.target.closest('.toggle')) return;
-  showScreen('iran');
-});
 
 /* A one-line field drops the line breaks of what is pasted into it, and a
    list of sites became one long word. Commas in their place. */
@@ -5661,7 +6168,7 @@ const iranPage = (() => {
       copy.append(b);
       if (out || added) {
         const sm = document.createElement('small');
-        sm.textContent = added ? 'added by you' : 'taken out · goes through Relay';
+        sm.textContent = added ? 'added by you' : 'taken out';
         copy.append(sm);
       }
       const act = document.createElement('button');
@@ -5686,9 +6193,9 @@ const iranPage = (() => {
     const more = hits.length > CAP ? `Showing ${CAP} of ${hits.length.toLocaleString('en-US')} - search to narrow. ` : '';
     const none = !hits.length ? 'Nothing matches. ' : '';
     const idle = splitPane.iranOn() ? ''
-      : 'Iranian sites is switched off in Routing, so this list is not in use. ';
+      : 'Iranian sites are set to Off in Routing, so this list does nothing. ';
     $('iranSaid').textContent = idle + none + more + (n
-      ? `${n} taken out · goes through Relay from now on.`
+      ? `${n} taken out: ${n === 1 ? 'it goes' : 'they go'} where everything else goes.`
       : '');
   }
   /* Typed or pasted, one or many. The backend says what each one is, so what
@@ -5748,22 +6255,6 @@ const iranPage = (() => {
     async opened() { said(addSaid, ''); await load(); paint(); },
   };
 })();
-
-/* Split tunnel: Programs and Sites are rows that open to their lists, and
-   say under their names what is in them. */
-function paintSplitSubs() {
-  const n = (id) => [...$(id).children].filter((li) => li.dataset.value).length;
-  const apps = n('splitApps');
-  const sites = n('splitSites');
-  $('splitAppsSub').textContent = apps
-    ? `${apps} program${apps === 1 ? '' : 's'}` : 'none yet · add, or pick from what is running';
-  $('splitSitesSub').textContent = sites
-    ? `${sites} site${sites === 1 ? '' : 's'}` : 'none yet · digikala.com or 5.160.0.0/16';
-}
-for (const id of ['splitApps', 'splitSites']) {
-  new MutationObserver(paintSplitSubs).observe($(id), { childList: true });
-}
-paintSplitSubs();
 
 $('pick').addEventListener('click', openPicker);
 $('pickerClose').addEventListener('click', () => shut($('picker')));
@@ -8180,7 +8671,7 @@ function showScreen(slug) {
   if (found) found.scrollTop = 0;
   $('prefsBody').scrollTop = 0;
   state.screen = found ? slug : null;
-  splitPane.hide();
+  splitPane.screen(state.screen);
   lanPane.screen(state.screen);
   exportPane.screen(state.screen);
   multiPane.screen(state.screen);

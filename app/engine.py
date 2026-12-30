@@ -27,6 +27,7 @@ import time
 import urllib.request
 
 import accounts
+import adlist
 import guard
 import nordvpn
 import firefox
@@ -879,8 +880,8 @@ class Engine:
         # And when it is moved, how: the proxy setting, which a program may
         # ignore, or an adapter, which it cannot. See tun.py.
         self.route_with = route_with if route_with in tun.KINDS else 'proxy'
-        # Which connections go around the exit (split.py), as the settings
-        # keep it. Carried by whichever of the two is routing Windows.
+        # What goes where (split.py), as the settings keep it. Carried by
+        # whichever of the two is routing Windows.
         self.split = split_settings
         # Whether the proxy is offered to other devices on the Wi-Fi: the
         # worker listens on 0.0.0.0 instead of 127.0.0.1 and an iPhone can
@@ -906,7 +907,7 @@ class Engine:
         # quitting, puts it back. See disconnect(hold=) and blocked().
         self.kill_switch = kill_switch is not False
         # Settings -> Connection, WebRTC leak protection: in Tunnel mode,
-        # browsers' UDP refused where the split sends them straight out.
+        # browsers' UDP refused where the rules send them straight out.
         self.webrtc_guard = False
         # Whether a worker is meant to be up: set when a connect succeeds,
         # cleared the moment a disconnect starts. A worker that is gone while
@@ -2881,7 +2882,9 @@ class Engine:
             carriers = list({os.path.normcase(os.path.normpath(c)): c
                              for c in carriers}.values())
             rules = split.rules(self.split)
-            # Without a split, UDP is refused for everything already.
+            if rules and rules['ads']:
+                rules = split.with_ads(rules, adlist.rule_set())
+            # Without rules, UDP is refused for everything already.
             if rules and self.webrtc_guard:
                 rules = dict(split.private(rules), guardUdp=list(guard.BROWSERS))
             keeps = (list(keep) if isinstance(keep, (list, tuple))
@@ -2921,16 +2924,18 @@ class Engine:
                 self.tun.stop()
 
     def hand_split(self, adapter=None):
-        """Give the split rules to whichever is deciding: the worker, by its
-        file, unless the adapter is - then the worker is told "off", so a
-        connection sing-box already decided is not decided again by
-        something that sees less of it.
+        """Give the rules to whichever is deciding: the worker, by its file,
+        unless the adapter is - then the worker is told so, and a connection
+        sing-box already decided is not decided again by something that sees
+        less of it.
         """
         if adapter is None:
             adapter = self.set_system_proxy and self.route_with == 'tun'
-        split.write_worker_file(None if adapter else self.split,
+        split.write_worker_file(self.split, shared=adapter,
                                 resolver=None if adapter else tun.line_dns(),
-                                leakproof=self.webrtc_guard)
+                                leakproof=self.webrtc_guard,
+                                ads=adlist.current() if (self.split or {}).get('ads')
+                                else None)
 
     def release(self):
         """Take Windows off the worker, whichever way it was put on - and
@@ -3239,6 +3244,8 @@ class Engine:
                 'upRate': 0.0 if stale else float(got.get('up_bps') or 0),
                 'downRate': 0.0 if stale else float(got.get('down_bps') or 0),
                 'since': float(got.get('since') or 0),
+                # Ads, trackers and whatever else a rule kept from leaving.
+                'blocks': int(got.get('blocks') or 0),
                 'stale': stale}
 
     def exit_health(self):
@@ -3315,6 +3322,7 @@ class Engine:
                  'down': int(r.get('down') or 0),
                  'hits': int(r.get('hits') or 0),
                  'live': int(r.get('live') or 0),
+                 'blocked': bool(r.get('blocked')),
                  'first': float(r.get('first') or 0),
                  'last': float(r.get('last') or 0)}
                 for r in (got.get('rows') or [])]

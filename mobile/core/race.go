@@ -282,6 +282,11 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 			// Every worker has stopped: nothing else writes to these.
 			asked := int(atomic.LoadInt64(&done))
 			resting.refused(refusers, logins)
+			// Behind the first hop a stalled way out times every exit out,
+			// and none of them is to blame (_proton_known on the desktop).
+			if HopOn() {
+				lost = nil
+			}
 			keepLost(lost)
 			if verdict := refusedVerdict(asked, refusedBy); verdict != nil {
 				return Winner{}, verdict
