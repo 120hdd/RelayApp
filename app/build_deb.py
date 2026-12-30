@@ -292,7 +292,8 @@ def main():
     cache = (sys.argv[sys.argv.index('--cache') + 1] if '--cache' in sys.argv
              else os.path.join(ROOT, 'build', 'deb-cache'))
     version = newest_version()
-    package = f'{version}-{REVISION}'
+    # A ~ sorts before the release itself: 0.6.0 is then newer than its beta.
+    package = f'{version.replace("-", "~", 1)}-{REVISION}'
     when = int(os.environ.get('SOURCE_DATE_EPOCH') or time.time())
 
     tree = Tree()
