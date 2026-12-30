@@ -84,7 +84,7 @@ go vet ./...
 # two of userspace TCP/IP - which is exactly what an unprivileged Android app
 # needs, because the system stack wants a raw socket per connection and an
 # app does not get those.
-gomobile bind -tags with_gvisor -target=android -androidapi 21 \
+gomobile bind -trimpath -tags with_gvisor -target=android -androidapi 21 \
     -o "$HERE/relay.aar" ./bind
 
 # Where Gradle reads it: android/app/libs, in the native app at the repo

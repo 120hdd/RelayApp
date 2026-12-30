@@ -348,6 +348,9 @@ def guard_wanted(settings):
 
 def rule_lists():
     """How long each list behind the rules is."""
+    # --selftest runs before the imports further down.
+    import adlist
+    import split
     return dict(split.iran_counts(), ads=adlist.count(),
                 torrents=len(split.torrent_programs()))
 

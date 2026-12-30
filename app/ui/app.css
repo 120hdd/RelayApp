@@ -3282,7 +3282,7 @@ canvas.blob__body {
 /* A path beside a button, on one line, ending where it means something.
 
    .path breaks anywhere by default, which down a 200px column turned
-   C:\Users\ehsan\ovpn-pin\configs into two lines split mid-word after
+   C:\Users\me\ovpn-pin\configs into two lines split mid-word after
    "conf" - a second line spent on the half of the path that is the same for
    every folder this app knows.
 
