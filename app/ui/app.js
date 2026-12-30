@@ -2893,8 +2893,6 @@ const splitPane = (() => {
 /* Off, the proxy listens on this machine only. On, it listens on the LAN
    too, which needs a Windows Firewall rule - the backend asks for it with a
    UAC prompt, so the page says so before the click. */
-/* Export for phones. The list is every server on offer, quickest first;
-   up to twelve can be ticked, and the rest stop taking ticks at twelve. */
 /* Multi connection: more exits, each on a port of its own, with Windows
    pointed at none of them. The list of ports on top - each a server, a port
    you can change while it is stopped, a switch, and what it is moving - and
@@ -3311,257 +3309,428 @@ const multiPane = (() => {
   };
 })();
 
+/* Export for phones: countries to choose from, and a tray under them that
+   holds what was chosen. A country's button takes its quickest server; the
+   country opens into its cities, and a city with several servers into those.
+   The tray has three faces - 'peek' while choosing, 'review' before saving,
+   'done' once there is a file. */
 const exportPane = (() => {
   const api = () => window.pywebview.api;
-  let rows = [];                  // each with .el and .box once built
+  let rows = [];                  // what can go in a file, quickest first
+  let byFile = new Map();
   let max = 12;
+  let left = [];                  // providers whose servers cannot go in one
   const chosen = new Set();       // by file name, kept across searches
-  let onlyChosen = false;
-  let provider = 'all';
-  let loaded = false;
+  const off = new Set();          // providers switched off in the search field
+  const open = new Set();         // countries, and `country|city`
+  let live = [];                  // what repaints a button without redrawing it
+  let read = 'loading';         // or 'ready', 'failed'
+  let view = 'peek';
   let relay = null;               // exportList's word on the relay
   let via = 'straight';           // or 'relay'
   let viaChosen = false;          // once picked, a reload does not undo it
   let named = false;              // whether Windscribe's servers are named
-  const NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-    firefox: 'Firefox VPN', proton: 'Proton VPN' };
-  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
-  proton: '#i-pv' };
 
   const countryName = (cc) => {
     const c = state.countries.find((x) => x.code === cc);
     return c ? c.name : nameOf(cc);
   };
-  const shortHost = (h) => String(h || '').split('.')[0];
+  const many = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
+  const cityOf = (r) => r.cityName || r.city || '';
+  const placeOf = (r) => cityOf(r) || countryName(r.country);
   const timeOf = (r) => (r.ok && r.ms != null ? `${Math.round(r.ms)} ms`
     : r.ok === false ? 'no answer' : '');
+  const picked = () => rows.filter((r) => chosen.has(r.file));
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function flag(cc) {
+    const i = el('i', 'xp__flag');
+    i.style.backgroundImage = flagUrl(cc);
+    return i;
+  }
 
   function defaultName() {
-    const codes = [...new Set(rows.filter((r) => chosen.has(r.file)).map((r) => r.country))];
-    const d = new Date();
-    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return `relay-${codes.slice(0, 4).join('-') || 'phone'}-${day}`;
+    const codes = [...new Set([...chosen].map((f) => byFile.get(f)).filter(Boolean)
+      .map((r) => r.country.toUpperCase()))];
+    return `relay-${codes.slice(0, 4).join('-') || 'phone'}`;
   }
 
-  function mark(who) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', `xp__logo xp__logo--${who}`);
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', MARKS[who] || MARKS.surfshark);
-    svg.append(use);
-    return svg;
-  }
+  /* ------------------------------------------------------- choosing */
 
-  /* Built once per load. Ticking and searching only change what is shown
-     and what can be ticked - fifteen hundred rows rebuilt on every tick
-     made the box lag behind the click. */
-  function build() {
-    const list = $('xpList');
-    list.textContent = '';
-    const frag = document.createDocumentFragment();
-    for (const r of rows) {
-      const who = MARKS[r.provider] ? r.provider : 'surfshark';
-      const row = document.createElement('label');
-      row.className = 'xp__row';
-      if (r.ok === false) row.dataset.dead = 'true';
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.addEventListener('change', () => {
-        if (box.checked) { if (chosen.size < max) chosen.add(r.file); } else chosen.delete(r.file);
-        if ($('xpName').dataset.auto !== 'false') $('xpName').value = defaultName();
-        if (onlyChosen && !chosen.size) onlyChosen = false;
-        paint();
-      });
-      const flag = document.createElement('i');
-      flag.className = 'xp__flag';
-      flag.style.backgroundImage = flagUrl(r.country);
-      const copy = document.createElement('span');
-      copy.className = 'xp__copy';
-      const b = document.createElement('b');
-      b.textContent = r.cityName ? `${countryName(r.country)} · ${r.cityName}` : countryName(r.country);
-      const small = document.createElement('small');
-      small.className = 'mono';
-      small.textContent = `${shortHost(r.host)}  ${r.ip}`;
-      copy.append(b, small);
-      const meta = document.createElement('span');
-      meta.className = 'xp__meta';
-      const t = document.createElement('span');
-      t.className = 'mono';
-      t.textContent = timeOf(r);
-      const logo = mark(who);
-      const by = document.createElement('span');
-      by.className = 'xp__by';
-      by.title = NAMES[who];
-      by.append(logo);
-      meta.append(t, by);
-      row.append(box, flag, copy, meta);
-      r.el = row; r.box = box; r.who = who;
-      r.hay = `${countryName(r.country)} ${r.country} ${r.cityName || ''} ${r.host} ${r.ip} ${NAMES[who]}`.toLowerCase();
-      frag.append(row);
-    }
-    list.append(frag);
-  }
-
-  function paint() {
-    const q = $('xpSearch').value.trim().toLowerCase();
-    const full = chosen.size >= max;
-    let shown = 0;
-    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0, proton: 0 };
-    for (const r of rows) {
-      if (!r.el) continue;
-      per[r.who] += 1;
-      const on = chosen.has(r.file);
-      const visible = (!onlyChosen || on) && (provider === 'all' || r.who === provider)
-        && (!q || r.hay.includes(q));
-      r.el.hidden = !visible;
-      if (visible) shown += 1;
-      r.el.dataset.on = String(on);
-      r.box.checked = on;
-      r.box.disabled = !on && full;
-    }
-    for (const b of document.querySelectorAll('#xpWho [data-who]')) {
-      b.setAttribute('aria-pressed', String(b.dataset.who === provider));
-      const n = b.querySelector('.xp__n');
-      if (n) n.textContent = b.dataset.who === 'all' ? Object.values(per).reduce((a, n) => a + n, 0) : per[b.dataset.who];
-    }
-    $('xpEmpty').hidden = shown > 0 || !loaded;
-    $('xpCount').textContent = `${chosen.size} / ${max}`;
-    $('xpCount').dataset.full = String(full);
-    $('xpOnly').hidden = !chosen.size;
-    $('xpOnly').setAttribute('aria-pressed', String(onlyChosen));
-    $('xpGo').disabled = !chosen.size;
-    $('xpGo').textContent = chosen.size ? `Export ${chosen.size}` : 'Export';
-    paintNamed();
-  }
-
-  function paintNamed() {
-    $('xpNamed').hidden = via === 'relay'
-      || !rows.some((r) => r.provider === 'windscribe' && chosen.has(r.file));
-    const seg = $('xpNamedSeg');
-    seg.dataset.named = named ? 'sent' : 'hidden';
-    for (const b of seg.querySelectorAll('.seg__opt')) {
-      b.setAttribute('aria-pressed', String(b.dataset.named === seg.dataset.named));
-    }
-  }
-
-  async function load() {
-    let r;
-    try { r = await api().exportList(); } catch (e) { r = null; }
-    if (!r || !r.ok) {
-      said($('xpSaid'), 'Could not read the server list.', 'bad');
-      return;
-    }
-    max = r.max || 12;
-    relay = r.relay || null;
-    named = !!r.named;            // each time: a choice is for the file being made
-    if (!(relay && relay.ss)) via = 'straight';
-    else if (!viaChosen) via = relay.on ? 'relay' : 'straight';
-    paintVia();
-    // Answering first, quickest first; then untested; then the ones that
-    // did not answer - the same order the picker uses.
-    const rank = (x) => (x.ok ? 0 : x.ok === false ? 2 : 1);
-    rows = r.rows.slice().sort((a, b) => rank(a) - rank(b)
-      || (a.ms ?? 1e9) - (b.ms ?? 1e9)
-      || countryName(a.country).localeCompare(countryName(b.country)));
-    const there = new Set(rows.map((x) => x.file));
-    for (const f of [...chosen]) if (!there.has(f)) chosen.delete(f);
-    build();
-    loaded = true;
-    if (!$('xpName').value) $('xpName').value = defaultName();
+  function changed() {
+    if ($('xpName').dataset.auto !== 'false') $('xpName').value = defaultName();
+    if (view === 'review' && !chosen.size) face('peek');
     paint();
   }
 
-  function paintVia() {
-    const has = !!(relay && relay.hasKey);
-    $('xpVia').hidden = !has;
+  /* The quickest that is not in the tray already; one that did not answer
+     only when nothing else is left. */
+  function add(list) {
+    if (chosen.size >= max) return;
+    const r = list.find((x) => !chosen.has(x.file) && x.ok !== false)
+      || list.find((x) => !chosen.has(x.file));
+    if (r) chosen.add(r.file);
+  }
+
+  /* One button for a country, a city or a server: takes the quickest of
+     them, or puts back whatever of them is in the tray. */
+  function pickButton(list, what) {
+    const b = el('button', 'xt__add');
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      const mine = list.filter((r) => chosen.has(r.file));
+      if (mine.length) mine.forEach((r) => chosen.delete(r.file)); else add(list);
+      changed();
+    });
+    let was = null;
+    const paintIt = () => {
+      const n = list.filter((r) => chosen.has(r.file)).length;
+      const full = !n && chosen.size >= max;
+      const now = `${n}${full}`;
+      if (now === was) return;
+      was = now;
+      b.dataset.on = String(n > 0);
+      b.setAttribute('aria-pressed', String(n > 0));
+      b.disabled = full;
+      b.textContent = '';
+      if (n > 1) b.append(String(n)); else b.append(icon(n ? '#i-check' : '#i-plus', 'ico'));
+      const does = n ? `Remove ${what}` : list.length > 1 ? `Add the quickest in ${what}` : `Add ${what}`;
+      b.setAttribute('aria-label', does);
+      b.title = full ? `A file holds ${max} at most` : does;
+    };
+    paintIt();
+    live.push({ b, paintIt });
+    return b;
+  }
+
+  /* A line of the list: what it is, its time, its button. With `more` the
+     line opens, and `more` fills what is under it when it first does. */
+  function line(cls, key, list, what, parts, more) {
+    const box = el('div', 'xt__group');
+    const row = el('div', `xt__row ${cls}`);
+    if (list.every((r) => r.ok === false)) row.dataset.dead = 'true';
+    const head = el(more ? 'button' : 'div', 'xt__head');
+    head.append(...parts, el('span', 'xt__ms', timeOf(list[0])));
+    row.append(head, pickButton(list, what));
+    box.append(row);
+    if (more) {
+      head.type = 'button';
+      const under = el('div', 'xt__under');
+      const show = () => {
+        const on = open.has(key);
+        head.setAttribute('aria-expanded', String(on));
+        under.hidden = !on;
+        if (on && !under.firstChild) under.append(...more());
+      };
+      head.addEventListener('click', () => {
+        if (open.has(key)) open.delete(key); else open.add(key);
+        show();
+      });
+      box.append(under);
+      show();
+    }
+    return box;
+  }
+
+  function serverLine(r) {
+    const copy = el('span', 'xt__copy');
+    copy.append(el('span', 'xt__ip', r.ip));
+    const mark = icon(PROVIDER_MARK[r.provider] || PROVIDER_MARK.surfshark,
+      `xp__logo xp__logo--${r.provider}`);
+    const line_ = line('xt__row--server', '', [r], `${placeOf(r)} ${r.ip}`, [copy, mark], null);
+    line_.title = `${PROVIDER_NAMES[r.provider] || ''} ${r.host}`.trim();
+    return line_;
+  }
+
+  function group(list, by) {
+    const m = new Map();
+    for (const r of list) {
+      const k = by(r);
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(r);
+    }
+    return m;
+  }
+
+  function cityLine(cc, city, list) {
+    const copy = el('span', 'xt__copy');
+    const b = el('b', '', city || 'Elsewhere');
+    copy.append(b);
+    if (list.length > 1) { copy.append(el('small', '', many(list.length, 'server'))); }
+    return line('xt__row--city', `${cc}|${city}`, list, city || countryName(cc), [copy],
+      list.length > 1 ? () => list.map(serverLine) : null);
+  }
+
+  function countryLine(cc, list) {
+    const cities = group(list, cityOf);
+    const names = [...cities.keys()];
+    const copy = el('span', 'xt__copy');
+    const rest = names.length - 1;
+    const where = !names[0] ? many(list.length, 'server')
+      : rest === 0 ? names[0]
+        : rest === 1 && names[1] ? `${names[0]} and ${names[1]}`
+          : `${names[0]} and ${rest} more ${rest === 1 ? 'city' : 'cities'}`;
+    copy.append(el('b', '', countryName(cc)), el('small', '', where));
+    const more = list.length < 2 ? null
+      : names.length > 1 ? () => names.map((c) => cityLine(cc, c, cities.get(c)))
+        : () => list.map(serverLine);
+    return line('xt__row--country', cc, list, countryName(cc), [flag(cc), copy], more);
+  }
+
+  /* What the search leaves. A country's own name brings all of it; a city's
+     or an address's brings the country opened down to what was meant. */
+  function found() {
+    const q = $('xpSearch').value.trim().toLowerCase();
+    const shown = rows.filter((r) => !off.has(r.provider));
+    if (!q) return shown;
+    return shown.filter((r) => {
+      if (countryName(r.country).toLowerCase().includes(q) || r.country === q) return true;
+      if (cityOf(r).toLowerCase().includes(q)) { open.add(r.country); return true; }
+      if (`${r.host} ${r.ip} ${r.nick || ''}`.toLowerCase().includes(q)) {
+        open.add(r.country); open.add(`${r.country}|${cityOf(r)}`);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  function draw() {
+    const list = $('xpList');
+    live = [];
+    const got = found();
+    const frag = document.createDocumentFragment();
+    for (const [cc, of] of group(got, (r) => r.country)) frag.append(countryLine(cc, of));
+    const say = (t) => frag.append(el('p', 'xt__note', t));
+    const who = left.map((p) => PROVIDER_NAMES[p] || p).join(' and ');
+    if (read === 'failed') say('Could not read the server list. Go back and open this screen again.');
+    else if (read === 'ready') {
+      if (!got.length && rows.length) say('No server matches. Try a country, a city or an address.');
+      else if (!rows.length && !left.length) say('No servers yet. Add an account in Settings, Accounts, and its servers appear here.');
+      if (left.length && (got.length || !rows.length)) {
+        say(`${who} servers are not listed: their pass runs out in minutes, so a file cannot hold it.`);
+      }
+    }
+    list.replaceChildren(frag);
+  }
+
+  function drawWho() {
+    const box = $('xpWho');
+    box.textContent = '';
+    const there = Object.keys(PROVIDER_NAMES).filter((p) => rows.some((r) => r.provider === p));
+    for (const p of [...off]) if (!there.includes(p)) off.delete(p);
+    if (there.length < 2) { off.clear(); return; }
+    for (const p of there) {
+      const b = el('button');
+      b.type = 'button';
+      b.append(icon(PROVIDER_MARK[p], `xp__logo xp__logo--${p}`));
+      const tell = () => {
+        const on = !off.has(p);
+        b.setAttribute('aria-pressed', String(on));
+        b.setAttribute('aria-label', PROVIDER_NAMES[p]);
+        b.title = `${on ? 'Hide' : 'Show'} ${PROVIDER_NAMES[p]}`;
+      };
+      b.addEventListener('click', () => {
+        // The last one shown stays: a list of nothing is not a choice.
+        if (off.has(p)) off.delete(p); else if (off.size < there.length - 1) off.add(p);
+        tell(); draw();
+      });
+      tell();
+      box.append(b);
+    }
+  }
+
+  /* ------------------------------------------------------- the tray */
+
+  function quickest() {
+    const firsts = [...group(rows.filter((r) => r.ok !== false && !off.has(r.provider)),
+      (r) => r.country).values()].map((l) => l[0]);
+    return firsts.slice(0, Math.min(5, max));
+  }
+
+  function face(to) {
+    const from = view;
+    view = to;
+    const up = to !== 'peek';
+    $('xpTray').dataset.view = to;
+    $('xpPeekLine').hidden = up;
+    $('xpSlots').hidden = to === 'review';
+    $('xpNext').hidden = up;
+    $('xpReview').hidden = to !== 'review';
+    $('xpDone').hidden = to !== 'done';
+    $('xpDown').hidden = !up;
+    $('xpScrim').hidden = !up;
+    $('xpFind').inert = up;
+    $('xpList').inert = up;
+    if (from === to) return;
+    if (to === 'review') { said($('xpSaid'), ''); $('xpTitle').focus(); }
+    if (to === 'done') { said($('xpShowSaid'), ''); $('xpWhere').focus(); }
+    if (to === 'peek' && state.screen === 'export') $('xpNext').focus({ preventScroll: true });
+  }
+
+  function paint() {
+    live = live.filter((x) => { if (x.b.isConnected) x.paintIt(); return x.b.isConnected; });
+    const n = chosen.size;
+    const got = [...chosen].map((f) => byFile.get(f));
+
+    const slots = $('xpSlots');
+    while (slots.children.length < max) slots.append(el('i'));
+    [...slots.children].forEach((s, i) => {
+      const cc = got[i] ? got[i].country : '';
+      if (s.dataset.cc === cc) return;
+      s.dataset.cc = cc;
+      s.style.backgroundImage = cc ? flagUrl(cc) : '';
+    });
+
+    const five = n ? [] : quickest();
+    const timed = five.length > 0 && five.every((r) => r.ok);
+    $('xpCount').textContent = n ? many(n, 'server')
+      : rows.length ? "Press + to add a country's quickest server" : 'Nothing to choose from yet';
+    $('xpRoom').textContent = !n ? '' : n < max ? `room for ${max - n} more` : 'the most one file holds';
+    $('xpRoom').title = n < max ? '' : 'The phone signs in to every server in the file on a timer, '
+      + 'and a provider locks an account that signs in too often.';
+    const next = $('xpNext');
+    next.dataset.quiet = String(!n);
+    next.disabled = !n && !five.length;
+    next.textContent = n ? 'Continue'
+      : timed ? `Add the ${five.length} quickest for me` : `Add ${five.length || 5} for me`;
+
+    $('xpTitle').textContent = `${many(n, 'server')} for your phone`;
+    $('xpPicks').replaceChildren(...got.map((r) => {
+      const p = el('div', 'xt__pick');
+      p.setAttribute('role', 'listitem');
+      p.title = `${PROVIDER_NAMES[r.provider] || ''} ${r.ip}`.trim();
+      const x = el('button');
+      x.type = 'button';
+      x.setAttribute('aria-label', `Remove ${placeOf(r)}`);
+      x.append(icon('#i-x', 'ico'));
+      x.addEventListener('click', () => { chosen.delete(r.file); changed(); });
+      p.append(flag(r.country), el('b', '', placeOf(r)),
+        el('span', '', cityOf(r) ? countryName(r.country) : ''),
+        el('span', 'xt__ms', timeOf(r)), x);
+      return p;
+    }));
+    paintChoices();
+  }
+
+  function paintChoices() {
+    const key = !!(relay && relay.hasKey);
+    $('xpVia').hidden = !key;
+    if (key) {
+      $('xpViaSwitch').disabled = !relay.ss;
+      $('xpViaSwitch').setAttribute('aria-checked', String(via === 'relay'));
+      $('xpViaWhy').textContent = !relay.ss
+        ? "Your relay's key has no Shadowsocks, and a phone can reach a relay only over it. "
+          + 'Set it up on the server and save the new key.'
+        : via === 'relay' ? `The phone connects to ${relay.host} first`
+          : 'The phone connects to each server itself';
+    }
+    $('xpNamed').hidden = via === 'relay'
+      || !picked().some((r) => r.provider === 'windscribe');
+    $('xpNamedSwitch').setAttribute('aria-checked', String(named));
     // Through the relay the file holds no provider login - the server does,
     // and the file holds the password of the server's export ports.
-    const warn = document.querySelector('#xpCard .xp__warn');
-    if (warn) {
-      warn.textContent = has && via === 'relay'
-        ? 'Each server becomes a port on your relay that leaves by that exit, '
-          + 'and the file holds their password. Anyone you give it to can use '
-          + 'your relay and the accounts behind it, so share it only with '
-          + 'people you trust.'
-        : "The file holds your account's login. Anyone you give it to can use "
-          + 'the account, so share it only with people you trust.';
+    for (const p of document.querySelectorAll('.xt [data-warn]')) {
+      p.textContent = via === 'relay'
+        ? 'Anyone with this file can use your relay and the accounts behind it. '
+          + 'Share it only with people you trust.'
+        : "The file holds your account's login. Share it only with people you trust.";
     }
-    if (!has) return;
-    const seg = $('xpViaSeg');
-    seg.dataset.via = via;
-    for (const b of seg.querySelectorAll('.seg__opt')) {
-      b.setAttribute('aria-pressed', String(b.dataset.via === via));
-      if (b.dataset.via === 'relay') b.disabled = !relay.ss;
+  }
+
+  /* ------------------------------------------------- reading and saving */
+
+  async function load() {
+    face('peek');
+    let r;
+    try { r = await api().exportList(); } catch (e) { r = null; }
+    read = r && r.ok ? 'ready' : 'failed';
+    if (read === 'ready') {
+      max = r.max || 12;
+      relay = r.relay || null;
+      left = r.left || [];
+      named = !!r.named;          // each time: a choice is for the file being made
+      if (!(relay && relay.ss)) via = 'straight';
+      else if (!viaChosen) via = relay.on ? 'relay' : 'straight';
+      // Answering first, quickest first; then untested; then the ones that
+      // did not answer - the same order the picker uses.
+      const rank = (x) => (x.ok ? 0 : x.ok === false ? 2 : 1);
+      rows = r.rows.slice().sort((a, b) => rank(a) - rank(b)
+        || (a.ms ?? 1e9) - (b.ms ?? 1e9)
+        || countryName(a.country).localeCompare(countryName(b.country)));
+      byFile = new Map(rows.map((x) => [x.file, x]));
+      for (const f of [...chosen]) if (!byFile.has(f)) chosen.delete(f);
     }
-    $('xpViaNote').hidden = !!relay.ss;
-    const p = $('xpPath');
-    p.textContent = '';
-    const hop = (t) => { const x = document.createElement('span'); x.textContent = t; return x; };
-    const wire = () => document.createElement('i');
-    p.append(hop('phone'), wire());
-    if (via === 'relay') {
-      const b = document.createElement('b');
-      b.textContent = relay.host;
-      p.append(b, wire());
-    }
-    p.append(hop('exit'));
-    p.setAttribute('aria-label', via === 'relay' ? `Phone, then your relay ${relay.host}, then the exit` : 'Phone straight to the exit');
+    drawWho();
+    draw();
+    changed();
   }
 
   async function go() {
-    const name = $('xpName').value.trim();
-    $('xpGo').disabled = true;
-    $('xpShow').hidden = true;
-    said($('xpSaid'), 'Choose where to save it…', 'work');
+    const b = $('xpGo');
+    b.disabled = true;
+    said($('xpSaid'), via === 'relay' ? 'Choose where to save it. Your relay then checks each server…'
+      : 'Choose where to save it…', 'work');
     let r;
-    try { r = await api().exportConfigs([...chosen], name, via === 'relay' ? 'relay' : null, named); } catch (e) { r = { ok: false, error: String(e) }; }
-    $('xpGo').disabled = !chosen.size;
+    try {
+      r = await api().exportConfigs([...chosen], $('xpName').value.trim(),
+        via === 'relay' ? 'relay' : null, named);
+    } catch (e) { r = { ok: false, error: String(e) }; }
+    b.disabled = false;
+    said($('xpSaid'), '');
     if (r && r.ok) {
-      said($('xpSaid'), `Saved ${r.count} server${r.count === 1 ? '' : 's'}${r.relay ? ', through your relay,' : ''} to ${r.path}`
-        // Set on the server and working, but only until it restarts.
-        + (r.relay && r.persisted === false
-          ? '. Your relay could not save them, so they last until it restarts.' : ''), 'good');
-      $('xpShow').hidden = false;
-    } else if (r && r.cancelled) {
-      said($('xpSaid'), '');
-    } else {
+      const parts = r.path.split(/[\\/]/);
+      $('xpFile').textContent = parts.pop();
+      $('xpFile').title = r.path;
+      $('xpWhere').textContent = `Saved to ${parts.pop() || 'your disk'}`;
+      // Set on the server and working, but only until it restarts.
+      $('xpBrief').hidden = !(r.relay && r.persisted === false);
+      if (view === 'review') face('done');
+    } else if (!(r && r.cancelled)) {
       said($('xpSaid'), (r && r.error) || 'Nothing was written.', 'bad');
       if (r && r.field === 'name') $('xpName').focus();
     }
   }
 
-  $('xpSearch').addEventListener('input', paint);
-  $('xpOnly').addEventListener('click', () => { onlyChosen = !onlyChosen; paint(); });
-  for (const b of document.querySelectorAll('#xpWho [data-who]')) {
-    b.addEventListener('click', () => { provider = b.dataset.who; paint(); });
-  }
-  $('xpName').addEventListener('input', () => { $('xpName').dataset.auto = 'false'; });
-  $('xpClear').addEventListener('click', () => {
-    chosen.clear(); onlyChosen = false;
-    $('xpName').dataset.auto = 'true';
-    $('xpName').value = defaultName();
-    said($('xpSaid'), ''); $('xpShow').hidden = true;
-    paint();
+  $('xpSearch').addEventListener('input', () => { open.clear(); draw(); $('xpList').scrollTop = 0; });
+  $('xpNext').addEventListener('click', () => {
+    if (chosen.size) { face('review'); return; }
+    quickest().forEach((r) => chosen.add(r.file));
+    changed();
   });
+  $('xpName').addEventListener('input', () => {
+    // Emptied, it goes back to being named after what is in it.
+    $('xpName').dataset.auto = String(!$('xpName').value);
+  });
+  $('xpName').addEventListener('blur', () => { if (!$('xpName').value) $('xpName').value = defaultName(); });
+  $('xpName').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('xpGo').disabled) go(); });
+  $('xpClear').addEventListener('click', () => { chosen.clear(); changed(); });
   $('xpGo').addEventListener('click', go);
-  for (const b of $('xpViaSeg').querySelectorAll('.seg__opt')) {
-    b.addEventListener('click', () => {
-      if (b.disabled || b.dataset.via === via) return;
-      via = b.dataset.via; viaChosen = true;
-      paintVia(); paintNamed();
-    });
-  }
-  for (const b of $('xpNamedSeg').querySelectorAll('.seg__opt')) {
-    b.addEventListener('click', () => { named = b.dataset.named === 'sent'; paintNamed(); });
-  }
+  $('xpDown').addEventListener('click', () => face('peek'));
+  $('xpScrim').addEventListener('click', () => face('peek'));
+  $('xpAgain').addEventListener('click', () => face('peek'));
+  $('xpViaSwitch').addEventListener('click', () => {
+    via = via === 'relay' ? 'straight' : 'relay'; viaChosen = true;
+    paintChoices();
+  });
+  $('xpNamedSwitch').addEventListener('click', () => { named = !named; paintChoices(); });
   $('xpShow').addEventListener('click', async () => {
     const r = await api().showExport();
-    if (r && !r.ok) said($('xpSaid'), r.error, 'bad');
+    if (r && !r.ok) said($('xpShowSaid'), r.error, 'bad');
   });
 
   return {
-    screen(slug) { if (slug === 'export') load(); },
+    screen(slug) { if (slug === 'export') load(); else if (view !== 'peek') face('peek'); },
+    // Back and Escape put the tray down before they leave the screen.
+    back() {
+      if (view === 'peek') return false;
+      face('peek');
+      return true;
+    },
   };
 })();
 
@@ -8053,6 +8222,7 @@ function paintAddProv() {
   }
 }
 function backOne() {
+  if (state.screen === 'export' && exportPane.back()) return;
   showScreen(SCREEN_PARENT[state.screen] || null);
 }
 

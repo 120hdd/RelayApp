@@ -87,8 +87,8 @@ without it (both measured 2026-12-26, `NAMED_EXITS` in `core/ovpn-proxy.py`).
   the name: remembered apart (`roadOf`, and `VIA` in the desktop's key), and
   never what Export starts on.
 - The phone file has no second try, so there the person chooses: Export's
-  "Windscribe server name", which starts on what Relay last got through with
-  here (`windscribe-name.json`), or on Hidden. Only Windscribe's names are ever
+  "Send Windscribe's server name" switch, which starts on what Relay last got
+  through with here (`windscribe-name.json`), or off. Only Windscribe's names are ever
   sent: Surfshark's and Nord's are cut, whatever was chosen.
 
 ## The desktop app on Linux

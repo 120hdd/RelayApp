@@ -8583,12 +8583,162 @@ canvas.blob__body {
 }
 
 /* ==== Export for phones ====
-   A list to tick from, a count that says how close to the limit, and a
-   name. The rows are lighter than the picker's: this is choosing, not
+   A list of countries that scrolls, and a tray under it that does not: what
+   was chosen and the button for it are in sight the whole way. The screen
+   fills the sheet, so the list is the only thing that moves. */
+#prefs .sheet__body:has(.xt:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+#prefs .xt { --tray: #1b1c1f; position: relative; gap: 0; margin: 0; padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+:root[data-theme='white'] #prefs .xt { --tray: #ffffff; }
+#prefs .xt__find {
+  flex: none; display: flex; align-items: center; gap: 10px; height: 44px;
+  margin: 0 14px 6px; padding: 0 7px 0 14px; border-radius: 12px; background: var(--set-card2);
+}
+#prefs .xt__find > .ico { flex: none; width: 16px; height: 16px; color: var(--text-off); }
+#prefs .xt__find input {
+  flex: 1; min-width: 0; height: 100%; border: 0; background: none; outline: none;
+  color: var(--text); font: inherit; font-size: 15px;
+}
+#prefs .xt__find:focus-within { outline: 1.5px solid var(--set-teal); outline-offset: -1.5px; }
+#prefs .xt__who { flex: none; display: flex; gap: 5px; }
+#prefs .xt__who button {
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+  transition: background var(--fade), opacity var(--fade);
+}
+#prefs .xt__who button[aria-pressed='true'] { background: var(--set-card2); }
+#prefs .xt__who button[aria-pressed='false'] { opacity: 0.35; }
+#prefs .xt__who button:hover { opacity: 1; }
+
+#prefs .xt__list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 24px 14px; scrollbar-gutter: stable; }
+#prefs :is(.xt__list, .xt__picks, .xt__face)::-webkit-scrollbar { width: 10px; }
+#prefs :is(.xt__list, .xt__picks, .xt__face)::-webkit-scrollbar-thumb {
+  border: 3px solid transparent; border-radius: 5px; background: rgb(var(--wash) / 0.2) padding-box;
+}
+#prefs .xt__row { display: flex; align-items: center; gap: 12px; }
+#prefs .xt__head {
+  flex: 1; min-width: 0; height: 58px; display: flex; align-items: center; gap: 14px;
+  border-radius: 8px; text-align: left;
+}
+#prefs button.xt__head:hover .xt__copy b { color: var(--set-teal); }
+#prefs .xt .xp__flag { flex: none; width: 28px; height: 20px; border-radius: 4px; outline: 1px solid rgb(var(--wash) / 0.1); outline-offset: -1px; }
+#prefs .xt__copy { flex: 1; min-width: 0; }
+#prefs .xt__copy b, #prefs .xt__copy small {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#prefs .xt__copy b { font-size: 15.5px; line-height: 21px; font-weight: 600; transition: color var(--fade); }
+#prefs .xt__copy small { font-size: 12.5px; line-height: 17px; color: var(--text-off); }
+#prefs .xt__ms { flex: none; font-size: 13px; color: var(--text-off); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#prefs .xt__row[data-dead='true'] .xt__head { opacity: 0.5; }
+#prefs .xt__add {
+  flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px;
+  background: var(--set-card2); color: var(--text-muted); font-size: 14px; font-weight: 600;
+  transition: background var(--fade), color var(--fade), transform 60ms var(--ease);
+}
+#prefs .xt__add .ico { width: 16px; height: 16px; }
+#prefs .xt__add:hover:not(:disabled) { color: var(--set-teal); }
+#prefs .xt__add:active:not(:disabled) { transform: scale(0.92); }
+#prefs .xt__add:disabled { opacity: 0.35; cursor: default; }
+#prefs .xt__add[data-on='true'], #prefs .xt__add[data-on='true']:hover { background: var(--set-teal); color: var(--set-ink); }
+
+/* Under a country: its cities on the line of its name, and under a city its
+   servers. Lighter each step in, the tick alone where the country has the
+   filled button. */
+#prefs .xt__under { animation: unfold var(--enter); }
+#prefs .xt__row--city, #prefs .xt__row--server { padding-left: 42px; }
+#prefs .xt__row--city .xt__head { height: 42px; }
+#prefs .xt__row--server .xt__head { height: 36px; gap: 10px; }
+#prefs .xt__row--city .xt__copy { display: flex; align-items: baseline; gap: 8px; }
+#prefs .xt__row--city .xt__copy b { font-size: 14px; line-height: 20px; font-weight: 500; }
+#prefs .xt__ip { font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#prefs .xt__row--server .xp__logo { width: 13px; height: 13px; }
+#prefs :is(.xt__row--city, .xt__row--server) .xt__add { width: 28px; height: 28px; margin: 0 2px; border-radius: 8px; }
+#prefs :is(.xt__row--city, .xt__row--server) .xt__add[data-on='true'] { background: none; color: var(--set-teal); }
+#prefs .xt__note { padding: 16px 10px 0 0; font-size: 13px; line-height: 19px; color: var(--text-off); }
+
+/* the tray */
+#prefs .xt__scrim { position: absolute; inset: 0; background: var(--bg); opacity: 0.72; animation: xtDim var(--enter); }
+@keyframes xtDim { from { opacity: 0; } }
+#prefs .xt__tray {
+  position: relative; flex: none; display: grid; gap: 14px; padding: 16px 14px 14px;
+  border-radius: 20px 20px 0 0; background: var(--tray);
+}
+:root[data-theme='white'] #prefs .xt__tray { border-top: 1px solid var(--set-line); }
+#prefs .xt__tray[data-view='peek']::before {
+  content: ''; position: absolute; left: 0; right: 10px; bottom: 100%; height: 28px;
+  background: linear-gradient(to top, var(--bg), transparent); pointer-events: none;
+}
+#prefs .xt__tray:not([data-view='peek']) {
+  position: absolute; left: 0; right: 0; bottom: 0; max-height: 100%; padding-top: 26px;
+  display: flex; flex-direction: column; animation: xtUp var(--enter);
+}
+@keyframes xtUp { from { transform: translateY(40px); opacity: 0.4; } }
+#prefs .xt__grab { position: absolute; top: 0; left: 50%; width: 72px; height: 24px; transform: translateX(-50%); }
+#prefs .xt__grab::before {
+  content: ''; position: absolute; top: 9px; left: 18px; width: 36px; height: 4px; border-radius: 2px;
+  background: rgb(var(--wash) / 0.22); transition: background var(--fade);
+}
+#prefs .xt__grab:hover::before { background: rgb(var(--wash) / 0.45); }
+#prefs .xt__line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#prefs .xt__line b { font-size: 15px; font-weight: 600; }
+#prefs .xt__line span { font-size: 13px; color: var(--text-off); }
+#prefs .xt__slots { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; }
+#prefs .xt__slots i { height: 19px; border-radius: 4px; background: rgb(var(--wash) / 0.07) center / cover no-repeat; }
+#prefs .xt__slots i:not([data-cc='']) { animation: xtIn var(--enter); }
+@keyframes xtIn { from { transform: translateY(-8px) scale(0.7); opacity: 0; } }
+#prefs .xt__btn {
+  flex: none; width: 100%; height: 46px; border-radius: 12px; background: var(--set-teal); color: var(--set-ink);
+  font-size: 15px; font-weight: 600; transition: filter var(--fade), transform 60ms var(--ease);
+}
+#prefs .xt__btn:hover:not(:disabled) { filter: brightness(1.08); }
+#prefs .xt__btn:active:not(:disabled) { transform: scale(0.985); }
+#prefs .xt__btn:disabled { opacity: 0.45; cursor: default; }
+#prefs .xt__btn[data-quiet='true'] { background: var(--set-card2); color: var(--text); }
+#prefs .xt__text { padding: 6px 0; font-size: 13.5px; font-weight: 600; color: var(--text-muted); }
+#prefs .xt__text:hover { color: var(--text); }
+
+#prefs .xt__face { min-height: 0; display: flex; flex-direction: column; gap: 14px; margin: 0 -14px; padding: 0 14px; overflow: hidden auto; }
+#prefs .xt__face > * { flex: none; }
+#prefs .xt__face h3 { font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em; outline: none; }
+#prefs .xt__face p { margin: 0; font-size: 14px; line-height: 20px; color: var(--text-muted); }
+#prefs .xt__face p.xt__warn { color: #f2b45c; }
+:root[data-theme='white'] #prefs .xt__face p.xt__warn { color: #8a5300; }
+#prefs .xt__face p.xt__said { font-size: 13px; word-break: break-word; }
+#prefs .xt__face p.xt__said.is-bad { color: var(--fail); }
+#prefs .xt__said:empty { display: none; }
+/* Twelve of them are taller than the window: they give way first, and scroll
+   on their own, so the name and the button stay where they are. */
+#prefs .xt__picks { flex: 0 1 auto; min-height: 126px; overflow: hidden auto; margin: -4px -10px 0 0; padding-right: 10px; }
+#prefs .xt__picks:not(:has(> :nth-child(4))) { flex: none; min-height: 0; }
+#prefs .xt__pick { display: flex; align-items: center; gap: 10px; height: 42px; border-bottom: 1px solid var(--set-line); }
+#prefs .xt .xt__pick .xp__flag { width: 24px; height: 17px; margin-right: 4px; }
+#prefs .xt__pick b { flex: none; max-width: 55%; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#prefs .xt__pick span:not(.xt__ms) { flex: 1; min-width: 0; color: var(--text-off); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#prefs .xt__pick button { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--text-off); }
+#prefs .xt__pick button .ico { width: 14px; height: 14px; }
+#prefs .xt__pick button:hover { color: var(--fail); background: var(--set-card2); }
+#prefs .xt__name label { display: block; margin-bottom: 6px; font-size: 13px; color: var(--text-off); }
+#prefs .xt__name > div { display: flex; align-items: center; height: 44px; padding: 0 14px; border-radius: 12px; background: var(--set-card2); }
+#prefs .xt__name > div:focus-within { outline: 1.5px solid var(--set-teal); outline-offset: -1.5px; }
+#prefs .xt__name input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; outline: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 500; }
+#prefs .xt__name span { color: var(--text-off); font-size: 15px; }
+#prefs .xt__opt { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+#prefs .xt__opt[hidden] { display: none; }
+#prefs .xt__opt b { display: block; font-size: 14px; font-weight: 600; }
+#prefs .xt__opt small { display: block; font-size: 12.5px; line-height: 17px; color: var(--text-off); }
+#prefs .xt__opt .toggle:disabled { opacity: 0.4; cursor: default; }
+#prefs .xt__ok { display: grid; place-items: center; width: 40px; height: 40px; margin-top: 8px; border-radius: 50%; background: var(--set-teal); color: var(--set-ink); }
+#prefs .xt__ok .ico { width: 22px; height: 22px; }
+#prefs #xpDone h3 { font-size: 24px; line-height: 30px; }
+#prefs .xt__file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-height: 640px) {
+  #prefs .xt__head { height: 52px; }
+  #prefs .xt__face { gap: 11px; }
+}
+
+/* ==== The list of servers to add from (Multi connection) ====
+   The rows are lighter than the picker's: this is choosing, not
    connecting, so there is no state to show beyond the time it answered in. */
 #prefs .xp__lede { margin: 2px 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--text-off); }
 #prefs .xp__lede b { color: inherit; font-weight: 700; }
-#prefs [data-screen='export'] .setcap,
 #prefs [data-screen='multi'] .setcap { display: flex; justify-content: space-between; align-items: baseline; }
 #prefs .xp__count { letter-spacing: 0.04em; color: var(--text-off); }
 #prefs .xp__count[data-full='true'] { color: #f2b45c; }
@@ -8602,12 +8752,6 @@ canvas.blob__body {
   flex: 1; min-width: 0; height: 28px; border: 0; background: none; color: inherit;
   font: inherit; font-size: 13px; outline: none;
 }
-#prefs .xp__only {
-  flex: none; border: 1px solid var(--set-line, rgb(var(--wash) / 0.14)); background: none;
-  color: var(--text-off); font: inherit; font-size: 11.5px; font-weight: 600;
-  padding: 3px 9px; border-radius: 999px; cursor: pointer;
-}
-#prefs .xp__only[aria-pressed='true'] { color: var(--set-teal); border-color: var(--set-teal); }
 #prefs .xp__list { max-height: 296px; overflow-y: auto; overscroll-behavior: contain; }
 #prefs .xp__row {
   display: grid; grid-template-columns: 18px 20px minmax(0, 1fr) auto;
@@ -8658,42 +8802,11 @@ canvas.blob__body {
 #prefs .xp__n { font-size: 10.5px; font-weight: 500; color: var(--text-off); }
 #prefs .xp__empty { padding: 14px 12px; margin: 0; }
 #prefs .xp__why { margin: 8px 0 14px; font-size: 11.5px; line-height: 1.45; color: var(--text-off); }
-#prefs .xp--file { padding: 12px; display: grid; gap: 8px; }
-#prefs .xp__cap { font-size: 12px; font-weight: 600; color: var(--text-off); }
-#prefs .xp__name {
-  display: flex; align-items: center; height: 36px; padding: 0 12px; gap: 2px;
-  border-radius: 10px; border: 1px solid var(--set-line, rgb(var(--wash) / 0.12));
-  background: rgba(0, 0, 0, 0.22);
-}
-#prefs .xp__name:focus-within { border-color: rgba(74, 229, 195, 0.6); }
-:root[data-theme='white'] #prefs .xp__name { background: rgba(0, 0, 0, 0.03); }
-#prefs .xp__name input { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font-size: 13px; outline: none; }
-#prefs .xp__name span { color: var(--text-off); font-size: 13px; }
-#prefs .xp__warn { margin: 0; font-size: 11.5px; line-height: 1.45; color: #f2b45c; }
-#prefs .xp--file .sacts { justify-content: flex-end; align-items: center; gap: 14px; }
 #prefs .xp__clear {
   border: 0; background: none; padding: 6px 2px; cursor: pointer;
   font: inherit; font-size: 13px; font-weight: 600; color: var(--text-off);
 }
 #prefs .xp__clear:hover { color: inherit; }
-#prefs #xpSaid { margin: 0; word-break: break-all; }
-#prefs #xpSaid:empty { display: none; }
-#prefs #xpShow { justify-self: start; }
-#prefs #xpShow[hidden] { display: none; }
-/* Straight or through the relay: the strip, then the path a phone's
-   traffic will take, with the relay's hop in the accent. */
-#prefs .xp__via { display: grid; gap: 7px; padding-top: 2px; }
-#prefs .xp__via[hidden] { display: none; }
-#xpNamedSeg[data-named='sent'] .seg__slide,
-#xpViaSeg[data-via='relay'] .seg__slide { transform: translateX(calc(100% + 2px)); }
-#prefs .xp__path {
-  display: flex; align-items: center; gap: 6px; margin: 0; min-width: 0;
-  font-size: 11px; line-height: 16px; color: var(--text-off);
-}
-#prefs .xp__path i { flex: 0 0 12px; height: 1px; background: currentColor; opacity: 0.45; }
-#prefs .xp__path b { font-weight: 500; color: var(--set-teal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#prefs .xp__vianote { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--text-off); }
-#prefs .xp__vianote[hidden] { display: none; }
 
 /* ---- Multi connection ----------------------------------------------------
    Each row two lines: what it is and its switch, then where it listens and
