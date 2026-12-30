@@ -400,7 +400,7 @@ class Pin:
                          'answer': 'none',
                          'say': f'Nothing is listening on 127.0.0.1:{port}. '
                                 f'Start your proxy - v2rayN, Clash, Nekoray, '
-                                f'sing-box, Hiddify - or resolve directly.'})
+                                f'sing-box, Hiddify - or choose Direct.'})
         elif answer == 'auth':
             said.append({'kind': 'no-proxy', 'where': f'127.0.0.1:{port}',
                          'answer': 'auth',
@@ -409,7 +409,7 @@ class Pin:
                                 + ('a port without one, ' if kind == 'socks5'
                                    else 'your proxy\'s HTTP port - often the '
                                         'next number up - ')
-                                + 'or resolve directly.'})
+                                + 'or choose Direct.'})
         elif answer in ('is-socks5', 'is-http'):
             speaks, not_this = (('SOCKS5', 'HTTP') if answer == 'is-socks5'
                                 else ('HTTP', 'SOCKS5'))
@@ -426,7 +426,7 @@ class Pin:
                                 + ('Check that it is connected'
                                    if kind == 'socks5'
                                    else 'Use your proxy\'s HTTP port')
-                                + ', or resolve directly.'})
+                                + ', or choose Direct.'})
         return said
 
     def plan(self, folder=None, out=None, route='system', port=DEFAULT_PORT,
