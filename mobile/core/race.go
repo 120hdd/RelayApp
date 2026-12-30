@@ -183,6 +183,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 	refusedBy := map[string]int{}
 	kinds := map[string]int{}
 	var refusers []Server
+	var lost []string
 
 	var wg sync.WaitGroup
 	for i := 0; i < width; i++ {
@@ -221,6 +222,9 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 					keepFailure(s, err)
 					tally.Lock()
 					kinds[FailureKind(err)]++
+					if exitsOwnFault(err.Error()) {
+						lost = append(lost, s.File)
+					}
 					if strings.Contains(err.Error(), REFUSED) {
 						refusedBy[exitProviderOf(s)]++
 						refusers = append(refusers, s)
@@ -278,6 +282,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 			// Every worker has stopped: nothing else writes to these.
 			asked := int(atomic.LoadInt64(&done))
 			resting.refused(refusers, logins)
+			keepLost(lost)
 			if verdict := refusedVerdict(asked, refusedBy); verdict != nil {
 				return Winner{}, verdict
 			}

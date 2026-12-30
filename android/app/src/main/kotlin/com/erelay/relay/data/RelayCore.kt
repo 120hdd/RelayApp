@@ -2364,20 +2364,20 @@ class RelayCore(private val app: Application) {
 
     /**
      * Proton's fleet for the account in use, each server written already
-     * pinned. A server Proton no longer lists is taken away.
+     * pinned. The ones that work stay and the others are changed for new
+     * ones, but never the one connected to, the one chosen or a starred one.
      */
     suspend fun protonServers(): Said = withContext(io) {
-        val o = Providers.proton(app, _protonPerCity.value)
+        val stay = (favouriteSet() + _picked.value).filter { it.startsWith("file:") }.map { it.removePrefix("file:") } +
+            RelayVpnService.exitFile.substringAfterLast('/')
+        val o = Providers.proton(app, _protonPerCity.value, stay.filter { it.isNotEmpty() })
         if (o.optBoolean("over")) refreshAccounts()
         if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "Proton did not answer."))
         refreshList()
         refreshPinPlan()
-        val written = o.optInt("written")
-        val removed = o.optInt("removed")
         val lost = o.optInt("unresolved")
         Said(true, "${o.optInt("total")} servers in ${o.optInt("countries")} countries ready" +
-            (if (written > 0) ", $written new" else "") +
-            (if (removed > 0) "; $removed that are not among them were taken away" else "") +
+            changedSaid(o.optInt("kept"), o.optInt("written"), o.optInt("removed")) +
             (if (lost > 0) "; $lost could not be looked up from here" else "") + "." +
             (if (Accounts.isFree(o.optJSONObject("plan"))) " A free account opens only Proton's free servers." else ""))
     }

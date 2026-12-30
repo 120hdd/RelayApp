@@ -513,10 +513,203 @@ type ProtonServer struct {
 	Port                                    int
 
 	order [sha1.Size]byte
-	again int
 }
 
 var twoLetters = regexp.MustCompile(`^[a-z]{2}$`)
+
+// ProtonMemory is what a fetch goes by to keep the exits that work and change
+// the rest. Empty, the same few of each city are taken every time.
+type ProtonMemory struct {
+	// Known is each exit's rank, by protonExitKey; one left out is one nothing
+	// is known of.
+	Known map[string]ProtonRank
+	// Offered is when each exit was last written into the folder, in Unix
+	// seconds.
+	Offered map[string]int64
+}
+
+// ProtonRank is what is known of an exit, lowest kept first: the desktop's
+// (0, 0) must stay, (1, ms) answered lately, (2, 0) nothing known, (4, 0)
+// failed.
+type ProtonRank struct{ Level, Ms int }
+
+const (
+	protonStays    = 0
+	protonAnswered = 1
+	protonUnknown  = 2
+	protonFailed   = 4
+
+	// protonFailuresFor is how long a failure is believed, the desktop's
+	// FORGET_FAILURES_AFTER; protonOfferedFor how long an exit is remembered
+	// to have been here.
+	protonFailuresFor = 7 * 24 * time.Hour
+	protonOfferedFor  = 30 * 24 * time.Hour
+)
+
+// protonExitKey is which exit a config is, whatever has been put in front of
+// its name: "4445.node-nl-01.protonvpn.net_1.2.3.4". "" when it is not
+// Proton's.
+func protonExitKey(name string) string {
+	_, key, _ := strings.Cut(name, protonMark)
+	return strings.TrimSuffix(key, ".ovpn")
+}
+
+// protonKnown is app/proton.py's known: the ranks out of what the tests found.
+// stay is the files the person chose, starred or is connected to; lost the ones
+// that failed the last connect when all of them did, whose earlier answer to a
+// test counts for nothing.
+//
+// An answer is believed for AliveFor and no longer. Free servers are filtered
+// within the day, and one that answered yesterday is what people press Update
+// servers to be rid of.
+func protonKnown(reach map[string]ReachRec, stay, lost []string, now time.Time) map[string]ProtonRank {
+	newest := map[string]ReachRec{}
+	for name, rec := range reach {
+		key := protonExitKey(name)
+		if key == "" || rec.OK == nil {
+			continue
+		}
+		if was, ok := newest[key]; !ok || rec.At > was.At {
+			newest[key] = rec
+		}
+	}
+	gone := map[string]bool{}
+	for _, name := range lost {
+		gone[protonExitKey(name)] = true
+	}
+	out := map[string]ProtonRank{}
+	for key, rec := range newest {
+		age := now.Sub(time.Unix(rec.At, 0))
+		switch {
+		case !rec.Answered():
+			if age <= protonFailuresFor && exitsOwnFault(rec.Why) {
+				out[key] = ProtonRank{Level: protonFailed}
+			}
+		case !gone[key] && age < AliveFor:
+			ms := 9999
+			if rec.Ms != nil && *rec.Ms > 0 {
+				ms = *rec.Ms
+			}
+			out[key] = ProtonRank{protonAnswered, ms}
+		}
+	}
+	for _, name := range stay {
+		if key := protonExitKey(name); key != "" {
+			out[key] = ProtonRank{Level: protonStays}
+		}
+	}
+	return out
+}
+
+func protonOfferedPath() string { return filepath.Join(StateDir(), "proton-offered.json") }
+
+// ProtonRemembers is what is known now of Proton's exits, for a fetch into
+// dest. stay is the files it may not swap for others.
+func ProtonRemembers(dest string, stay []string) ProtonMemory {
+	now := time.Now()
+	offered := map[string]int64{}
+	if b, err := os.ReadFile(protonOfferedPath()); err == nil {
+		if json.Unmarshal(b, &offered) != nil || offered == nil {
+			offered = map[string]int64{}
+		}
+	}
+	for key, at := range offered {
+		if now.Sub(time.Unix(at, 0)) >= protonOfferedFor {
+			delete(offered, key)
+		}
+	}
+	// Ones in the folder that nothing was noted of were written before this
+	// was kept.
+	entries, _ := os.ReadDir(dest)
+	for _, e := range entries {
+		if key := protonExitKey(e.Name()); key != "" && offered[key] == 0 {
+			offered[key] = 1
+		}
+	}
+	return ProtonMemory{Known: protonKnown(LoadReach(), stay, lostExits(), now), Offered: offered}
+}
+
+// protonChoose is the exits of one city to have, out of all Proton lists there:
+// group, in the order of their hash. app/proton.py, _choose, is the same rule:
+// change both together.
+//
+// What must stay and what answered lately is kept. The rest of the places go to
+// exits that were not here lately, so each fetch goes further down Proton's
+// list. Those that failed are last and not left out: a city may have no others.
+func protonChoose(group []ProtonServer, perCity int, mem ProtonMemory) []ProtonServer {
+	type exit struct {
+		ProtonServer
+		rank    ProtonRank
+		offered int64
+		again   int
+	}
+	var good, rest []*exit
+	must := 0
+	answered, failed := map[string]bool{}, map[string]bool{}
+	machine := map[string]int64{}
+	for _, s := range group {
+		key := protonExitKey(protonConfigName(s))
+		e := &exit{ProtonServer: s, rank: ProtonRank{Level: protonUnknown}, offered: mem.Offered[key]}
+		if r, ok := mem.Known[key]; ok {
+			e.rank = r
+		}
+		if e.offered > machine[s.Host] {
+			machine[s.Host] = e.offered
+		}
+		switch e.rank.Level {
+		case protonStays:
+			must++
+		case protonAnswered:
+			answered[s.IP] = true
+		case protonFailed:
+			failed[s.IP] = s.IP != ""
+		}
+		if e.rank.Level < protonUnknown {
+			good = append(good, e)
+		} else {
+			rest = append(rest, e)
+		}
+	}
+	sort.SliceStable(good, func(i, j int) bool {
+		a, b := good[i].rank, good[j].rank
+		return a.Level < b.Level || a.Level == b.Level && a.Ms < b.Ms
+	})
+	if perCity > 0 && len(good) > max(must, perCity) {
+		good = good[:max(must, perCity)]
+	}
+
+	// A filtered address is filtered at every port, so another exit of a
+	// machine that failed is no fresh one - unless some exit of it answered.
+	bad := func(e *exit) bool {
+		return e.rank.Level == protonFailed || failed[e.IP] && !answered[e.IP]
+	}
+	// Different machines before a second exit of the same one.
+	nth := map[string]int{}
+	sort.SliceStable(rest, func(i, j int) bool { return rest[i].offered < rest[j].offered })
+	for _, e := range append(append([]*exit(nil), good...), rest...) {
+		e.again = nth[e.Host]
+		nth[e.Host]++
+	}
+	// Equal ones stay in the order of their hash.
+	sort.SliceStable(rest, func(i, j int) bool {
+		a, b := rest[i], rest[j]
+		if bad(a) != bad(b) {
+			return bad(b)
+		}
+		if a.again != b.again {
+			return a.again < b.again
+		}
+		return machine[a.Host] < machine[b.Host]
+	})
+	if perCity > 0 {
+		rest = rest[:min(len(rest), max(0, perCity-len(good)))]
+	}
+	out := make([]ProtonServer, 0, len(good)+len(rest))
+	for _, e := range append(good, rest...) {
+		out = append(out, e.ProtonServer)
+	}
+	return out
+}
 
 // protonPick is the exits worth writing for an account of this tier. Proton's
 // free and paid lists share no server: a free account opens tier 0 and nothing
@@ -526,7 +719,9 @@ var twoLetters = regexp.MustCompile(`^[a-z]{2}$`)
 // is decided by a hash salted with the account: the same ones every time for
 // one person, and not the same ones for everybody. Different machines before a
 // second exit of the same one.
-func protonPick(logicals []protonLogical, tier, perCity int, salt string) []ProtonServer {
+//
+// That is with nothing known. mem changes which are taken: see protonChoose.
+func protonPick(logicals []protonLogical, tier, perCity int, salt string, mem ProtonMemory) []ProtonServer {
 	if tier > protonMaxTier {
 		tier = protonMaxTier
 	}
@@ -577,21 +772,14 @@ func protonPick(logicals []protonLogical, tier, perCity int, salt string) []Prot
 	codes := cityCodes(places)
 	sort.Slice(all, func(i, j int) bool { return string(all[i].order[:]) < string(all[j].order[:]) })
 	byCity := map[[2]string][]ProtonServer{}
-	nth := map[string]int{}
 	for _, s := range all {
 		place := [2]string{s.Country, s.City}
 		s.CityCode = codes[place]
-		s.again = nth[s.Country+s.City+s.Host]
-		nth[s.Country+s.City+s.Host]++
 		byCity[place] = append(byCity[place], s)
 	}
 	var out []ProtonServer
 	for _, group := range byCity {
-		sort.SliceStable(group, func(i, j int) bool { return group[i].again < group[j].again })
-		if perCity > 0 && len(group) > perCity {
-			group = group[:perCity]
-		}
-		out = append(out, group...)
+		out = append(out, protonChoose(group, perCity, mem)...)
 	}
 	sort.Slice(out, func(i, j int) bool { return protonConfigName(out[i]) < protonConfigName(out[j]) })
 	return out
@@ -609,13 +797,15 @@ func CleanProtonPerCity(n int) int {
 	return n
 }
 
-// ProtonServers is what Proton lists for this account, perCity to a city.
-func ProtonServers(ctx context.Context, s ProtonSession, perCity int, timeout time.Duration) ([]ProtonServer, error) {
+// ProtonServers is what Proton lists for this account, perCity to a city, and
+// which of them by what is remembered (ProtonRemembers).
+func ProtonServers(ctx context.Context, s ProtonSession, perCity int, timeout time.Duration,
+	mem ProtonMemory) ([]ProtonServer, error) {
 	var got struct{ LogicalServers []protonLogical }
 	if err := protonCall(ctx, "GET", "vpn/v2/logicals", nil, s.headers(), timeout, &got); err != nil {
 		return nil, err
 	}
-	out := protonPick(got.LogicalServers, s.Tier, perCity, s.UID)
+	out := protonPick(got.LogicalServers, s.Tier, perCity, s.UID, mem)
 	if len(out) == 0 {
 		return nil, &ProtonError{Message: "Proton listed no servers this account can use."}
 	}
@@ -653,6 +843,23 @@ func ProtonFleetTier() string {
 	return TierPro
 }
 
+// NoteProtonOffered records that these exits are in the folder now, over what
+// was remembered of the ones before.
+func NoteProtonOffered(mem ProtonMemory, dest string) {
+	now := time.Now().Unix()
+	out := map[string]int64{}
+	for key, at := range mem.Offered {
+		out[key] = at
+	}
+	entries, _ := os.ReadDir(dest)
+	for _, e := range entries {
+		if key := protonExitKey(e.Name()); key != "" {
+			out[key] = now
+		}
+	}
+	_ = writeJSON(protonOfferedPath(), out)
+}
+
 // NoteProtonFleet records it, once the configs are written.
 func NoteProtonFleet(tier int) {
 	name := TierPro
@@ -668,6 +875,7 @@ type ProtonWritten struct {
 	Total      int    `json:"total"`
 	Countries  int    `json:"countries"`
 	Written    int    `json:"written"`
+	Kept       int    `json:"kept"`
 	Removed    int    `json:"removed"`
 	Unresolved int    `json:"unresolved"`
 }
@@ -762,6 +970,7 @@ func WriteProtonConfigs(ctx context.Context, dest string, fleet []ProtonServer,
 		}
 		out.Written++
 	}
+	out.Kept = out.Total - out.Written
 	if b, err := json.Marshal(notes); err == nil {
 		_ = os.MkdirAll(StateDir(), 0o755)
 		tmp := ProtonMetaPath() + ".tmp"

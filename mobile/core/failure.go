@@ -97,12 +97,40 @@ var lastFailures struct {
 	sync.Mutex
 	said []string
 	more int
+	// The files of the exits that failed a race nobody won.
+	lost []string
 }
 
 func forgetFailures() {
 	lastFailures.Lock()
 	defer lastFailures.Unlock()
-	lastFailures.said, lastFailures.more = nil, 0
+	lastFailures.said, lastFailures.more, lastFailures.lost = nil, 0, nil
+}
+
+// keepLost is the exits that failed, once the race is known to have had no
+// winner: a race that is won has timeouts of its own, which say nothing.
+func keepLost(files []string) {
+	lastFailures.Lock()
+	defer lastFailures.Unlock()
+	lastFailures.lost = files
+}
+
+func lostExits() []string {
+	lastFailures.Lock()
+	defer lastFailures.Unlock()
+	return append([]string(nil), lastFailures.lost...)
+}
+
+// exitsOwnFault is whether a failure, in the words that were kept of it, says
+// something about the exit: not a refused account, nor this phone's network.
+func exitsOwnFault(why string) bool {
+	for _, not := range []string{REFUSED, "unreachable", "no route to host", "network is down",
+		"permission denied", "operation not permitted"} {
+		if strings.Contains(why, not) {
+			return false
+		}
+	}
+	return true
 }
 
 func keepFailure(s Server, err error) {

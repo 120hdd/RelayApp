@@ -631,6 +631,14 @@ fun parseCountries(json: String): List<Country> = try {
     emptyList()
 }
 
+/** What a fetch of Proton's list did to the servers there were, after how many there are now. */
+fun changedSaid(kept: Int, new: Int, gone: Int): String = when {
+    kept > 0 && new > 0 -> ": $kept kept, $new new"
+    new > 0 -> if (gone > 0) ", all of them new" else ""
+    gone > 0 -> "; $gone over that number were taken away"
+    else -> ", the same ones as before"
+}
+
 /**
  * What to take when the chosen server's file is gone from [exits], its
  * country's: the same server at its new address, or else the quickest of the
