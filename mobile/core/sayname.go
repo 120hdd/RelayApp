@@ -235,7 +235,9 @@ func roadOf(via Way) string {
 	if via != nil {
 		return "by the server"
 	}
-	if u := CurrentUpstream(); u != nil {
+	if u := CurrentUpstream(); u != nil && u.hop {
+		return "by the first hop" // its port is another one each time
+	} else if u != nil {
 		return "by the proxy " + u.kind + " " + u.addr
 	}
 	return ""

@@ -427,7 +427,9 @@ def test_a_relayed_switch_in_tunnel_mode_keeps_the_adapter():
             return True
 
         def same_config(self, port, **want):
-            calls.append(('same', want['keep'], want['carriers']))
+            # The first hop is let out beside whatever carries this one.
+            calls.append(('same', want['keep'], [
+                c for c in want['carriers'] if c != main.paths.first_hop_exe()]))
             return True
 
         def rewatch(self, pid):

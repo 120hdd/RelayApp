@@ -319,6 +319,9 @@ func pinRun(o PinOptions, p PinProgress, stop chan struct{}) {
 	}()
 
 	_ = os.MkdirAll(o.Out, 0o755)
+	if LiveWay() == nil {
+		_ = NeedHop() // without it the names are looked up another way
+	}
 
 	sources := unpinned(o.Inbox)
 	say(pinEvent{Phase: "starting", Total: len(sources), Out: o.Out,

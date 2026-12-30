@@ -44,10 +44,11 @@ func ClearUpstream() { core.SetUpstream(nil) }
 func UpstreamOn() bool { return core.CurrentUpstream() != nil }
 
 // UpstreamHere is whether an app on this device runs it: that app's own
-// connections must then stay out of the tunnel.
+// connections must then stay out of the tunnel. Not the first hop: Relay runs
+// that one, and is out of its own tunnel already (core/hop.go).
 func UpstreamHere() bool {
 	u := core.CurrentUpstream()
-	return u != nil && u.OnThisDevice()
+	return u != nil && !u.Hop() && u.OnThisDevice()
 }
 
 // CheckUpstream is whether the proxy in use is there and takes us, asked of

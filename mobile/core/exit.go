@@ -199,8 +199,8 @@ func (e *Exit) shake(raw net.Conn, deadline time.Time, name string) (*tls.Conn, 
 // nowhere. A proxy often says yes before it has tried, so an exit it cannot
 // reach shows only then. A bad certificate is the exit's own answer.
 func (e *Exit) throughWhat(err error) error {
-	if e.Via == nil && UpstreamWay() != nil && !said(err, "certificate") {
-		return fmt.Errorf("%w: %w", ErrUpstreamNoWay, err)
+	if u := CurrentUpstream(); e.Via == nil && u != nil && !said(err, "certificate") {
+		return fmt.Errorf("%w: %w", u.noWay(), err)
 	}
 	return err
 }
@@ -229,7 +229,10 @@ func (e *Exit) reach(timeout time.Duration) (net.Conn, error) {
 		if errors.Is(err, ErrUpstream) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: %w", ErrUpstreamNoWay, err)
+		if u, ok := via.(*Upstream); ok {
+			err = fmt.Errorf("%w: %w", u.noWay(), err)
+		}
+		return nil, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("your relay server did not open the way to %s: %w", e.Addr, err)

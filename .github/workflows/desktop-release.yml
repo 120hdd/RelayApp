@@ -17,6 +17,7 @@ on:
       - 'linux/**'
       - 'lists/**'
       - 'mobile/core/**'
+      - 'tunnel/first_hop.py'
       - 'requirements-desktop-build.txt'
       - '.github/workflows/desktop-release.yml'
   workflow_dispatch:
@@ -69,6 +70,10 @@ jobs:
           $license = Get-ChildItem -LiteralPath $unpacked -Recurse -File -Filter LICENSE | Select-Object -First 1
           if (-not $license) { throw 'sing-box LICENSE was not present in the verified archive' }
           Copy-Item -LiteralPath $license.FullName -Destination tunnel/sing-box-LICENSE.txt
+
+      # Pinned by digest in the script, which takes the one program out of it.
+      - name: Fetch the first hop
+        run: python tunnel/first_hop.py windows
 
       # The relay client: Relay's own, built from the Android core, rather
       # than gost - which Defender quarantines as a trojan.
@@ -126,6 +131,7 @@ jobs:
           $required = @(
             'Relay.exe', 'README.md', 'relay-tunnel.exe', 'install-server.sh',
             'sing-box.exe', 'sing-box-LICENSE.txt',
+            'first-hop.exe', 'first-hop-LICENSE.txt', 'first-hop-NOTICES.txt',
             'ovpn.cmd', 'tunnel/xray.exe', 'tunnel/patt-xray.exe',
             'core/ovpn-diagnose.py', 'core/patt_ab.py',
             'docs/patt-diagnostic.md', 'docs/patt-reference-ab.md',

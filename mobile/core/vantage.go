@@ -87,6 +87,10 @@ func LoadReachHere() map[string]ReachRec { return loadReachAt(ReachHerePath()) }
 // dialled through the proxy already.
 const ProxyVantage = "own-proxy"
 
+// HopVantage is the same for the first hop: a store the desktop's
+// engine.FIRST_HOP has the name of.
+const HopVantage = "first-hop"
+
 // FromServer is whether the vantage is the user's server.
 func FromServer() bool { return reachVia() != nil }
 

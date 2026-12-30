@@ -23,6 +23,7 @@ class RelayApp : Application() {
         Device.read(this)
         Journal.open(this)
         AppFiles.announce(this)
+        Hop.open(this)
         core = RelayCore(this)
         Providers.lendAccounts(this, core::providerOn)
         followLine()
@@ -38,7 +39,10 @@ class RelayApp : Application() {
      * Relay's own tunnel is not one of them.
      */
     private fun followLine() {
-        val moved = { try { Relay.lineChanged() } catch (e: Throwable) { Log.w("line", "${e.message}") } }
+        val moved = {
+            try { Relay.lineChanged() } catch (e: Throwable) { Log.w("line", "${e.message}") }
+            Hop.moved()
+        }
         try {
             getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
                 NetworkRequest.Builder()

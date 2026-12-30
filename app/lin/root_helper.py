@@ -94,10 +94,19 @@ def run(argv, text=None, timeout=20):
 
 # -- the kill switch's block -------------------------------------------------
 
-def hold_rules(exits=()):
+# Where Cloudflare takes WARP's tunnels in: what the first hop (app/hop.py)
+# dials. Ours to say, never the request's. No site's name leads to the first
+# range. Sites do sit behind the second, on 443, so there it is UDP on any other
+# port, which only WARP answers.
+WARP = '162.159.192.0/21'
+WARP_AMONG_SITES = '188.114.96.0/22'
+
+
+def hold_rules(exits=(), hop=False):
     """The nftables text of the block: everything out is dropped but the
     loopback, the adapter, the local network without its DNS, and TCP to the
-    exits - which is what a reconnect needs. Replaces any block there."""
+    exits - which is what a reconnect needs. With `hop`, WARP's own range as
+    well: the exits are then reached through it. Replaces any block there."""
     good = []
     for value in exits:
         try:
@@ -120,11 +129,14 @@ def hold_rules(exits=()):
     if good:
         lines.append(f'    ip daddr {{ {", ".join(good[:4000])} }} '
                      'meta l4proto tcp accept')
+    if hop:
+        lines += [f'    ip daddr {WARP} meta l4proto {{ tcp, udp }} accept',
+                  f'    ip daddr {WARP_AMONG_SITES} udp dport != 443 accept']
     return '\n'.join(lines + ['  }', '}', ''])
 
 
-def hold(exits):
-    code, said = run(['nft', '-f', '-'], hold_rules(exits))
+def hold(exits, hop=False):
+    code, said = run(['nft', '-f', '-'], hold_rules(exits, hop))
     if code:
         return f'the firewall would not hold traffic ({said[:160]})'
     with open(HELD, 'w', encoding='ascii') as f:
@@ -161,6 +173,18 @@ def lan_rules():
         out.append(['ip', '-4', 'rule', 'add', 'priority', '9081', 'to', net,
                     'lookup', 'main'])
     return out
+
+
+def hop_rules():
+    """The first hop's own way round the adapter. sing-box would let it out
+    too, by its program file, but only connections made after the adapter came
+    up: the one it already had was cut there, and nothing passed until it had
+    made another. No site is left out of the tunnel by this (see WARP). `ip`
+    refuses a range that ends in 65535."""
+    rule = ['ip', '-4', 'rule', 'add', 'priority', '9082', 'to']
+    return [[*rule, WARP, 'lookup', 'main']] + [
+        [*rule, WARP_AMONG_SITES, 'ipproto', 'udp', 'dport', ports,
+         'lookup', 'main'] for ports in ('54-442', '444-65534')]
 
 
 # -- what an adapter leaves --------------------------------------------------
@@ -294,6 +318,7 @@ class Watch:
         self.watch = int(request.get('watch') or 0)
         self.ui = int(request.get('ui') or 0)
         self.exits = [str(e) for e in request.get('exits') or ()][:4000]
+        self.hop = request.get('hop') is True
         self.asked, self.box, self.code = False, 0, None
 
     def path(self, name):
@@ -366,6 +391,10 @@ class Watch:
                 if code:
                     raise RuntimeError(f'the local network could not be kept '
                                        f'reachable ({said[:160]})')
+            for argv in hop_rules() if self.hop else ():
+                code, said = run(argv)
+                if code:                 # sing-box still lets it out, later
+                    print('first hop:', said[:160], file=sys.stderr)
         self.box = start_box(self.asker, config_path, work,
                              self.path('sing-box.out'),
                              self.path('sing-box.err'))
@@ -407,7 +436,7 @@ class Watch:
             why = f'sing-box stopped by itself (exit {self.code})'
             if up and self.there('hold') and not self.there('stop'):
                 with Root(self.asker):
-                    said = hold(self.exits)
+                    said = hold(self.exits, self.hop)
                 if said:
                     why += '; ' + said
         self.stop_box()

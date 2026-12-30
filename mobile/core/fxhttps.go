@@ -56,6 +56,7 @@ func fxFetch(ctx context.Context, host, url, method string, headers map[string]s
 		}
 		return status, got, err
 	}
+	wakeHop()
 	// The person's own proxy first, and the line if it does not carry it.
 	if up := UpstreamWay(); up != nil {
 		if status, got, err := fxAskBy(ctx, do, up, host, method, url, headers, body, timeout); err == nil {

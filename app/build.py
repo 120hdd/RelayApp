@@ -175,8 +175,9 @@ def app_is_running():
 
 
 # What the app starts from its own folder and leaves running on purpose or
-# by accident: the relay's client, and sing-box for the Tunnel adapter.
-HELPERS = ('sing-box.exe', 'relay-tunnel.exe', 'gost.exe')
+# by accident: the relay's client, sing-box for the Tunnel adapter, and the
+# first hop.
+HELPERS = ('sing-box.exe', 'relay-tunnel.exe', 'first-hop.exe', 'gost.exe')
 
 
 def helpers_in_use():
@@ -641,6 +642,7 @@ def main():
         '--hidden-import', 'sweep',
         '--hidden-import', 'pin',
         '--hidden-import', 'tunnel',
+        '--hidden-import', 'hop',
         '--hidden-import', 'demo',
         # The kill switch's filters below the firewall, and the About
         # screen's update check (imported inside the function that asks).
@@ -767,6 +769,18 @@ def main():
         print('tun: MISSING - the proxy setting works, but "Tunnel (TUN)" '
               'will be greyed out. Put sing-box.exe in tunnel/ and build '
               'again.')
+
+    # The first hop (hop.py): somebody else's program under the AGPL, so its
+    # licence and notices travel with it, by the name it has here.
+    first = [os.path.join(ROOT, 'tunnel', name) for name in (
+        'first-hop.exe', 'first-hop-LICENSE.txt', 'first-hop-NOTICES.txt')]
+    if all(os.path.isfile(path) for path in first):
+        for path in first:
+            shutil.copy2(path, out)
+        print('first hop: copied, with its licence')
+    else:
+        print('first hop: MISSING - "Through Cloudflare" will not be offered. '
+              'Run  python tunnel/first_hop.py windows  and build again.')
 
     # The upstream relay's client, and the script that sets up the far end
     # of it. Beside the exe for the same reason as sing-box: the paths

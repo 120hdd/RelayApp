@@ -171,6 +171,40 @@ of an account that already works (`helper.go`).
   scripts speak only HTTP, so for a SOCKS5 one they get `app/socksbridge.py`.
   The connection itself must not go by the bridge: it ends with the window.
 
+## Through Cloudflare (the first hop, in front of the exits)
+
+`app/hop.py` is the desktop's and says what was measured and why. The phone's
+is `HopEngine.kt` (the process), `Hop.kt` (Android) and `mobile/core/hop.go`.
+Keep `hop.py` and `HopEngine.kt` alike.
+
+- The program is Aether's release, unmodified, under AGPL-3.0: a process of its
+  own, never linked in. `tunnel/first_hop.py` fetches it by digest. Its licence
+  and notices go wherever it goes, and its source goes on the release page. Its
+  name is said only there and in About: the window says "Through Cloudflare".
+- One process a key, always. Two on one key put each other out within a
+  minute, so the next is started only once the last is gone.
+- Its port is open from the first moment. Up means an answer from outside
+  Cloudflare (`OUTSIDE`, `hopOutside`): a session's way out can stall while
+  Cloudflare's own addresses go on answering, and it is then replaced. Do not
+  ask a Cloudflare address whether it works.
+- Its faults are its own ("first-hop...", "not reached past Cloudflare"). A
+  quiet hop is never a server's fault: it is looked at before one is changed.
+- Android: `UpstreamHere()` is false for it. True, Relay looks for the app that
+  runs the proxy, finds itself, and ends up leaving out every other VPN app.
+- "Block connections without VPN" does not cut it off, as it does a proxy of
+  the person's own: Android exempts the VPN app's uid (tried on Android 15).
+- `useLegacyPackaging` stays on: Android runs a program only from where an
+  app's libraries are unpacked. An APK built without `app/first-hop` hides the
+  setting.
+- Linux: the adapter coming up moves connections that are open already, so
+  `hop_rules` in `root_helper.py` keeps the hop's on the line, and the block
+  lets the same addresses out. `ip rule` takes no port range that ends in
+  65535. Either key means it is in use (`hop_used` in `lin/tunnel.py`).
+- The keys are the device's own: never in an export, a log, a report or what
+  goes to a TV.
+- Phones only, not a TV, and off until turned on or accepted. The offer comes
+  once a network: the user's choice.
+
 ## The tunnel on Android
 
 - sing-tun never tells its reader to stop, so the VPN stayed up after

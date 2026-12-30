@@ -51,22 +51,44 @@ var (
 	// ErrUpstreamNoWay is the proxy working and the exit not reached through
 	// it. That is about the exit, or about what is behind the proxy.
 	ErrUpstreamNoWay = errors.New("not reached through your proxy")
+
+	// errHopNoWay is that one when the hop is what is in front (hop.go).
+	errHopNoWay error = hopNoWay{}
 )
 
 type upstreamError struct{ said string }
 
-func (e *upstreamError) Error() string        { return upstreamPrefix + e.said }
+func (e *upstreamError) Error() string        { return e.said }
 func (e *upstreamError) Is(target error) bool { return target == ErrUpstream }
 
-func upstreamFault(format string, args ...any) error {
-	return &upstreamError{fmt.Sprintf(format, args...)}
+// fault is one of them, about this proxy.
+func (u *Upstream) fault(format string, args ...any) error {
+	prefix := upstreamPrefix
+	if u.hop {
+		prefix = hopPrefix
+	}
+	return &upstreamError{prefix + fmt.Sprintf(format, args...)}
+}
+
+type hopNoWay struct{}
+
+func (hopNoWay) Error() string { return "not reached past Cloudflare" }
+func (hopNoWay) Unwrap() error { return ErrUpstreamNoWay }
+
+// noWay is the proxy working and the exit not reached through it.
+func (u *Upstream) noWay() error {
+	if u.hop {
+		return errHopNoWay
+	}
+	return ErrUpstreamNoWay
 }
 
 // Upstream is one such proxy.
 type Upstream struct {
 	kind           string
-	addr           string // host:port
+	addr           string // host:port; "" for a hop that is not up
 	user, password string
+	hop            bool // it is the first hop: see hop.go
 }
 
 var _ Way = (*Upstream)(nil)
@@ -115,12 +137,17 @@ func SetUpstream(u *Upstream) {
 }
 
 // CurrentUpstream is the one in use, or nil.
-func CurrentUpstream() *Upstream { return upstream.Load() }
+func CurrentUpstream() *Upstream {
+	if u := upstream.Load(); u != nil && !(u.hop && hopAside.Load() > 0) {
+		return u
+	}
+	return nil
+}
 
 // UpstreamWay is the same as a Way: nil, and not a nil pointer in one, when
 // there is none.
 func UpstreamWay() Way {
-	if u := upstream.Load(); u != nil {
+	if u := CurrentUpstream(); u != nil {
 		return u
 	}
 	return nil
@@ -139,6 +166,9 @@ func UpstreamHolds(port int) bool {
 
 // connect opens the socket to the proxy, kept out of our own tunnel.
 func (u *Upstream) connect(timeout time.Duration) (net.Conn, error) {
+	if u.addr == "" {
+		return nil, u.fault("it is not up")
+	}
 	d := net.Dialer{Timeout: timeout, Control: dialControl}
 	conn, err := d.Dial("tcp", u.addr)
 	if err == nil {
@@ -149,12 +179,12 @@ func (u *Upstream) connect(timeout time.Duration) (net.Conn, error) {
 		return conn, nil
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) || said(err, "connection refused", "actively refused") {
-		return nil, upstreamFault("nothing is listening at %s", u.addr)
+		return nil, u.fault("nothing is listening at %s", u.addr)
 	}
 	if slow(err) {
-		return nil, upstreamFault("%s does not answer", u.addr)
+		return nil, u.fault("%s does not answer", u.addr)
 	}
-	return nil, upstreamFault("%s could not be reached (%v)", u.addr, err)
+	return nil, u.fault("%s could not be reached (%v)", u.addr, err)
 }
 
 func slow(err error) bool {
@@ -192,32 +222,32 @@ func (u *Upstream) greet(conn net.Conn) error {
 		methods = append(methods, socks5.AuthTypeUsernamePassword)
 	}
 	if err := socks5.WriteAuthRequest(conn, socks5.AuthRequest{Methods: methods}); err != nil {
-		return upstreamFault("%s hung up", u.addr)
+		return u.fault("%s hung up", u.addr)
 	}
 	in := varbin.StubReader(conn)
 	picked, err := socks5.ReadAuthResponse(in)
 	if err != nil {
 		// An HTTP proxy says nothing: it is still waiting for a line's end.
-		return upstreamFault("%s does not speak SOCKS5", u.addr)
+		return u.fault("%s does not speak SOCKS5", u.addr)
 	}
 	switch picked.Method {
 	case socks5.AuthTypeNotRequired:
 		return nil
 	case socks5.AuthTypeUsernamePassword:
 		if len(methods) == 1 {
-			return upstreamFault("%s wants a username and a password", u.addr)
+			return u.fault("%s wants a username and a password", u.addr)
 		}
 		if err := socks5.WriteUsernamePasswordAuthRequest(conn, socks5.UsernamePasswordAuthRequest{
 			Username: u.user, Password: u.password}); err != nil {
-			return upstreamFault("%s hung up", u.addr)
+			return u.fault("%s hung up", u.addr)
 		}
 		if got, err := socks5.ReadUsernamePasswordAuthResponse(in); err != nil ||
 			got.Status != socks5.UsernamePasswordStatusSuccess {
-			return upstreamFault("%s refused the username or the password", u.addr)
+			return u.fault("%s refused the username or the password", u.addr)
 		}
 		return nil
 	}
-	return upstreamFault("%s wants a username and a password", u.addr)
+	return u.fault("%s wants a username and a password", u.addr)
 }
 
 // askSocks is the question after it, whose "no" is about the target.
@@ -258,7 +288,7 @@ func (u *Upstream) askHTTP(conn net.Conn, target string) ([]byte, error) {
 			base64.StdEncoding.EncodeToString([]byte(u.user+":"+u.password)) + "\r\n"
 	}
 	if _, err := conn.Write([]byte(req + "\r\n")); err != nil {
-		return nil, upstreamFault("%s hung up", u.addr)
+		return nil, u.fault("%s hung up", u.addr)
 	}
 	var head []byte
 	buf := make([]byte, 2048)
@@ -266,13 +296,13 @@ func (u *Upstream) askHTTP(conn net.Conn, target string) ([]byte, error) {
 		n, err := conn.Read(buf)
 		head = append(head, buf[:n]...)
 		if len(head) >= 5 && !bytes.HasPrefix(head, []byte("HTTP/")) || len(head) > 32768 {
-			return nil, upstreamFault("%s does not speak HTTP", u.addr)
+			return nil, u.fault("%s does not speak HTTP", u.addr)
 		}
 		if err != nil {
 			// A proxy that says nothing for a while is asking on our behalf;
 			// one that hangs up without a word never understood the question.
 			if len(head) == 0 && !slow(err) {
-				return nil, upstreamFault("%s does not speak HTTP", u.addr)
+				return nil, u.fault("%s does not speak HTTP", u.addr)
 			}
 			return nil, fmt.Errorf("the proxy gave no answer about it: %w", err)
 		}
@@ -285,9 +315,9 @@ func (u *Upstream) askHTTP(conn net.Conn, target string) ([]byte, error) {
 	}
 	switch {
 	case code == "407" && u.user == "" && u.password == "":
-		return nil, upstreamFault("%s wants a username and a password", u.addr)
+		return nil, u.fault("%s wants a username and a password", u.addr)
 	case code == "407":
-		return nil, upstreamFault("%s refused the username or the password", u.addr)
+		return nil, u.fault("%s refused the username or the password", u.addr)
 	case !strings.HasPrefix(code, "2"):
 		return nil, fmt.Errorf("the proxy answered %s", line)
 	}
@@ -313,7 +343,7 @@ func (u *Upstream) Check(timeout time.Duration) error {
 	}
 	// Wanting a password is speaking it.
 	if e := other.check(timeout / 2); e == nil || said(e, "password") {
-		return upstreamFault("%s speaks %s, not %s", u.addr, kindTitle(other.kind), kindTitle(u.kind))
+		return u.fault("%s speaks %s, not %s", u.addr, kindTitle(other.kind), kindTitle(u.kind))
 	}
 	return err
 }

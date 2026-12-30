@@ -284,6 +284,30 @@ enum class SplitMode(val key: String, val label: String) {
     }
 }
 
+/** Settings → Through Cloudflare, as it is kept (Hop.kt). */
+data class HopPlan(
+    /** Whether this copy, on this device, can do it at all. */
+    val available: Boolean = false,
+    val on: Boolean = false,
+    /** "auto", "udp" or "tcp". */
+    val mode: String = "auto",
+    /** This phone has a key already, so the terms have been said yes to. */
+    val registered: Boolean = false,
+)
+
+/**
+ * Whether a failed connect is one that going through Cloudflare may get past:
+ * the line kept the servers from answering. An account or an exit that said no
+ * is not the line's doing. The desktop's _hop_offer.
+ */
+fun lineShut(why: String): Boolean {
+    if (!why.startsWith("all-refused")) return false
+    val counted = Regex("(\\d+) ([a-z][a-z ]*)").findAll(why.substringAfter(':', ""))
+        .associate { it.groupValues[2].trim() to it.groupValues[1].toInt() }
+    val shut = listOf("filtered", "timed out", "hung up").sumOf { counted[it] ?: 0 }
+    return ((counted["filtered"] ?: 0) > 0 || shut >= 3) && shut * 2 >= counted.values.sum()
+}
+
 /** Settings → Your own proxy, as it is kept (OwnProxy.kt). Its password is in Secrets. */
 data class ProxyPlan(
     val on: Boolean = false,

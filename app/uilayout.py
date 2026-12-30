@@ -1016,6 +1016,39 @@ def _no_own_proxy(p):
     _shut_prefs(p)
 
 
+_HOP = ("{has: true, on: true, mode: 'auto', registered: false, relay: false, "
+        "carrying: false, carrier: ''}")
+
+
+def _hop(p):
+    """Settings -> Proxy with Through Cloudflare on, before the first time."""
+    _prefs(p)
+    p.click('.menu__row[data-goto="proxy"]', 0.6)
+    p.do(f"paintHop({_HOP}, true);"
+         "document.getElementById('prefHop').scrollIntoView()", 0.5)
+
+
+def _no_hop(p):
+    p.do('window.pywebview.api.hopInfo().then((h) => paintHop(h))', 0.4)
+    p.click('#prefsBack')
+    _shut_prefs(p)
+
+
+def _hop_offer(p):
+    p.do("onFailed({kind: 'all-refused', port: 8877, hopOffer: true, "
+         "detail: 'all-refused: 6 timed out, 2 filtered'})", 0.5)
+
+
+def _hop_failed(p):
+    p.do("onFailed({kind: 'first-hop-register', port: 8877, "
+         "detail: 'first-hop-register: nobody answered'})", 0.5)
+
+
+def _hop_done(p):
+    p.do('proxyAskGone()', 0.1)
+    _idle(p)
+
+
 SCENES = [
     ('main', None, None),
     ('main-dead', _dead_mark, _no_dead_mark),
@@ -1044,6 +1077,12 @@ SCENES = [
     ('prefs', _prefs, _shut_prefs),
     ('prefs-working', _prefs_working, _shut_prefs_working),
     ('prefs-own-proxy', _own_proxy, _no_own_proxy),
+    ('prefs-hop', _hop, _no_hop),
+    ('main-hop-offer', _hop_offer, _hop_done),
+    ('main-hop-failed', _hop_failed, _hop_done),
+    ('main-hop-upload', lambda p: (_connected(p), p.do(
+        "state.mode = 'on'; render(); onHopOffer({})", 0.4)),
+     _hop_done),
     ('log', _log, _shut_log),
     ('ask-close', lambda p: p.do("askClose()", 0.6),
      lambda p: p.do("document.getElementById('askClose').close()")),

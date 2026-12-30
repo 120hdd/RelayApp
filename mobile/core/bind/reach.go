@@ -93,6 +93,9 @@ func (c *Client) TestReach(code string, timeoutMs, width int, check string, p Re
 			return refused("Your relay did not answer, so nothing could be tested through it: " +
 				err.Error())
 		}
+	} else if err := core.NeedHop(); err != nil {
+		// The window has its own sentence for each of these.
+		return refused(err.Error())
 	} else if err := CheckUpstream(5000); err != nil {
 		// The person's own proxy, the same: closed, it is not the servers.
 		return refused("Your proxy could not be used, so nothing was tested: " +

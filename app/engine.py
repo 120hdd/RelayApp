@@ -321,6 +321,10 @@ def port_holder(port, host='127.0.0.1'):
         sock.close()
 
 
+# Engine.vantage while the exits are reached through the first hop (hop.py).
+FIRST_HOP = 'first-hop'
+
+
 def program_on(port):
     """The full path of the program listening on this local port, or None.
 
@@ -1716,6 +1720,7 @@ class Engine:
                         rec['throttled'] = True
                         rec['why'] = (
                             'throttled ' + ('at your server' if self.vantage
+                                            and self.vantage != FIRST_HOP
                                             else 'on this line')
                             + f': answers, carried {int(rate // 1024)} KB/s up')
                 except Exception as e:
@@ -1791,7 +1796,9 @@ class Engine:
         about wherever the exit was dialled from, and through the relay
         that is the server, not this line."""
         text = str(e).strip()
-        if self.vantage:
+        if self.vantage == FIRST_HOP:
+            text = text.replace('filtered here', 'filtered past Cloudflare')
+        elif self.vantage:
             text = text.replace('filtered here', 'filtered at your server')
         return text[:60] or 'no answer'
 
@@ -2864,6 +2871,12 @@ class Engine:
                 # server: its own connections have to stay off the adapter
                 # or they would loop back into it.
                 carrier = self.relay_carrier
+            # The first hop always, in use or not: it has to be able to come
+            # up under an adapter that is already holding the line, and an
+            # adapter that is the same either way is not made again.
+            carriers = [c for c in (carrier, paths.first_hop_exe()) if c]
+            carriers = list({os.path.normcase(os.path.normpath(c)): c
+                             for c in carriers}.values())
             rules = split.rules(self.split)
             # Without a split, UDP is refused for everything already.
             if rules and self.webrtc_guard:
@@ -2871,7 +2884,7 @@ class Engine:
             keeps = (list(keep) if isinstance(keep, (list, tuple))
                      else [keep] if keep else [])
             want = dict(keep=keeps, own=[sys.executable],
-                        carriers=[carrier] if carrier else [],
+                        carriers=carriers,
                         split_rules=rules)
             # The adapter that held the line through a switch is kept as it
             # is, when it is the adapter this connection would have started
@@ -3137,6 +3150,32 @@ class Engine:
         return {'ip': seen.get('ip'),
                 'country': (seen.get('loc') or '').lower(),
                 'colo': seen.get('colo')}
+
+    def carries_upload(self, timeout=8, size=128 << 10):
+        """Whether an upload of that size gets all the way through the
+        connection that is up. Some lines let a connection to an exit open,
+        answer small requests and bring pages down, and swallow what is sent
+        up it: everything says Connected, and nothing can be sent.
+
+        Answered only once every byte has arrived. Marked as ours, like
+        verify()."""
+        proxy = f'http://127.0.0.1:{self.port}'
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        req = urllib.request.Request(
+            'https://cp.cloudflare.com/generate_204', method='POST',
+            data=os.urandom(size),
+            headers={'User-Agent': px.UA_BROWSER,
+                     'Content-Type': 'application/octet-stream',
+                     'Proxy-Authorization': px.OWN_CHECK})
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                r.read(64)
+            return True
+        except urllib.error.HTTPError:
+            return True              # an answer, whatever it says
+        except Exception:
+            return False
 
     def current_ip(self, timeout=8):
         """The address you present right now, asked without the proxy.

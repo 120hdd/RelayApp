@@ -181,6 +181,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     }
     val notes by core.notes.collectAsStateWithLifecycle()
     val notesSeen by core.notesSeen.collectAsStateWithLifecycle()
+    val hopOffer by core.hopOffer.collectAsStateWithLifecycle()
+    val hop by core.hop.collectAsStateWithLifecycle()
     // The camera, for the code on a television's screen.
     var scanTv by rememberSaveable { mutableStateOf(false) }
     var relaySheet by rememberSaveable { mutableStateOf(false) }
@@ -260,7 +262,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
                 deadCount = dead.dead, hint = hint, hintBad = hintBad, feel = feel,
                 retryAt = if (connector.said == null && conn.mode == Mode.FAIL)
                     turnedAwayUntil(conn.failure.orEmpty()) else 0,
-                relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen,
+                relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen, hopOffer = hopOffer,
+                hopRegistered = hop.registered,
             ),
             orbPaused = over != Over.NONE || over2 != Over2.NONE || !foreground || showWelcome,
             onLog = { over = Over.LOG },
@@ -278,6 +281,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             onNotesClear = { core.clearNotes() },
             update = update,
             onUpdate = { core.installUpdate() },
+            onHop = { yes ->
+                if (!yes) core.hopNotNow()
+                else scope.launch { if (core.setHop(on = true).ok) connect(picked) }
+            },
             onWay = { core.setWay(it) },
             onPick = { over = Over.PICKER },
             onAct = {
@@ -539,11 +546,23 @@ fun refusalSaid(why: String): String {
             "server: try another one, or another place."
         "not reached through your proxy" -> "Your proxy is on, but no server answered through it. Check that " +
             "the app running it is connected, or try another place."
+        "not reached past Cloudflare" -> "Cloudflare was reached, but no server answered through it. Try " +
+            "another place, or turn off Through Cloudflare in Settings."
         "not listening" -> "That server is not taking connections. Try another one."
         "bad certificate" -> "The server showed a certificate Relay cannot verify, so it did not connect. " +
             "Try another server, and check for a newer Relay."
         else -> ""
     }
+}
+
+/** What is wrong with the way through Cloudflare, and what to do about it. The desktop's sentences. */
+fun hopSaid(why: String): String = when {
+    why.startsWith("first-hop-register") -> "This network would not let this phone register with Cloudflare. " +
+        "Connect once on another network, or without it, and turn Through Cloudflare on there."
+    why.startsWith("first-hop-missing") -> "This copy of Relay is missing the program Through Cloudflare needs. " +
+        "Turn it off in Settings, or download Relay again."
+    else -> "Nothing got through to Cloudflare on this network. Try again, or turn off Through Cloudflare in " +
+        "Settings."
 }
 
 /** What is wrong with the person's own proxy, and what to do about it. */
@@ -556,6 +575,7 @@ else "Your own proxy: ${why.removePrefix(com.erelay.relay.OwnProxy.FAULT).trimSt
 /** The core's word for why, turned into what to do about it. */
 fun failureSaid(why: String, picked: String, names: Map<String, String>): String = when {
     why.startsWith(com.erelay.relay.OwnProxy.FAULT) || why.startsWith("proxy-lockdown") -> ownProxySaid(why)
+    why.startsWith(com.erelay.relay.Hop.FAULT) -> hopSaid(why)
     why.startsWith("all-refused") -> refusalSaid(why).ifEmpty {
         val counted = why.removePrefix("all-refused").trimStart(':', ' ')
             .let { if (it.isEmpty()) "" else " ($it)" }

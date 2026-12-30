@@ -119,6 +119,7 @@ On an Android phone there is a log as well: the pulse icon at the top, then **Lo
 - With Surfshark, if you pasted the login, make sure it was the Service credentials and not your email.
 - If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), choose **Proxy** under **Settings → Proxy → Your own proxy**, pick its type (HTTP or SOCKS5) and enter its port.
 - If the servers themselves are blocked but your other proxy works, set **Use it for** to **Everything** in the same place. Relay then reaches the servers through it.
+- No other proxy? Turn on **Settings → Proxy → Through Cloudflare**. Relay then reaches the servers through Cloudflare's WARP, and your line sees only Cloudflare. It also helps some lines that connect but upload nothing. Relay offers it by itself when a network seems to block the servers. The first time, it registers your PC with Cloudflare, so if your line blocks that too, connect with it once while another VPN is on. Leave it off where connecting already works: it adds a second tunnel.
 
 ### If your whole internet is stuck off
 
@@ -151,6 +152,7 @@ Tap **Change** to pick another country.
 - **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Geo spoof:** moves your phone's location to the country you are connected to. You have to select Relay once as the mock location app in Developer options; the app walks you there.
 - **Your own proxy:** if your line blocks the servers but another app gets through (PattNG or v2rayNG, for example), Relay can go through that app. Set it to proxy only, not VPN. Then in **Settings → Your own proxy** pick its type (SOCKS5 or HTTP), enter its port, press **Test** and turn it on. Relay finds that app and keeps it out of its own tunnel by itself. It does not work together with Android's **Block connections without VPN**.
+- **Through Cloudflare** (off by default): if your line blocks the servers, Relay can reach them through Cloudflare's WARP, with no other app. Relay offers it by itself when a network seems to block the servers, or connects but uploads nothing. The first time, it registers your phone with Cloudflare. It is not there on a TV.
 - **Widget:** add Relay's widget to your home screen and press the flag to connect or disconnect.
 
 When a new version is out, an **Update** button appears on the home screen.
@@ -328,5 +330,6 @@ From the Linux terminal, see [the proxy and your own tunnel](linux/README.md#the
 - [Desktop app internals and building it](app/README.md)
 - [Linux from the terminal](linux/README.md)
 - [Privacy](PRIVACY.md)
+- **Through Cloudflare** runs [Aether](https://github.com/CluvexStudio/Aether), a separate program by CluvexStudio under the AGPL-3.0, unmodified. Its licence comes with Relay, and its source is attached to each release.
 - [Cloudflare / Patt diagnostic](docs/patt-diagnostic.md), an isolated Xray experiment
 - [PattN reference A/B diagnostic](docs/patt-reference-ab.md), which compares the PattN Xray engine with official Xray

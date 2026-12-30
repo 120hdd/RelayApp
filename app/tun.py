@@ -1023,7 +1023,7 @@ def carriers_of_a_reconnect():
                     and name.lower() != other:
                 out.append(os.path.join(folder, other))
     # gost and Xray only where this copy has them (it ships sing-box alone).
-    for found in (paths.singbox_exe(),
+    for found in (paths.singbox_exe(), paths.first_hop_exe(),
                   *(getattr(paths, n)() for n in ('gost_exe', 'xray_exe')
                     if hasattr(paths, n))):
         if found:

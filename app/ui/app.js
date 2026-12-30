@@ -981,6 +981,8 @@ const STAGES = {
   relay: 'Reaching your relay',
   relayCheck: 'Asking which servers your relay reaches',
   stalled: 'The server stopped answering. Looking for another',
+  hop: 'Reaching Cloudflare',
+  hopRegister: 'Registering with Cloudflare',
 };
 
 window.onProgress = (p) => {
@@ -1220,6 +1222,17 @@ window.onFailed = (err) => {
     'upstream-proxy': `Could not connect: ${(err.detail || '')
       .replace(/^upstream-proxy:\s*/, '')}. Start it, or set the proxy to `
       + 'lookups only in Settings → Proxy.',
+    // The first hop: nothing got as far as a server.
+    'first-hop': 'Nothing got through to Cloudflare on this network. Try '
+      + 'again, or turn off Through Cloudflare in Settings → Proxy.',
+    'first-hop-register': 'This network would not let this PC register with '
+      + 'Cloudflare. Connect once on another network, or without it, and '
+      + 'turn Through Cloudflare on there.',
+    'first-hop-missing': 'This copy of Relay is missing the program Through '
+      + 'Cloudflare needs. Turn it off in Settings → Proxy, or download Relay '
+      + 'again.',
+    'first-hop-blocked': 'An antivirus blocked the program Through Cloudflare '
+      + 'needs. Allow first-hop in it, or turn it off in Settings → Proxy.',
     // The upstream relay: the server itself, or its API choosing the exit.
     'relay-down': `Your relay did not answer: ${(err.detail || '')
       .replace(/^relay-down:\s*/, '')}. Turn the relay off to connect `
@@ -1268,6 +1281,15 @@ window.onFailed = (err) => {
   if (err.kind === 'upstream-proxy' && !err.blocked) {
     const where = ((err.detail || '').match(/\(([^()]+:\d+)\)\s*$/) || [])[1] || '';
     proxyAsk($('act'), where, 'Connect', connectDirectOnce, onAct);
+  } else if (/^first-hop/.test(err.kind) && !err.blocked) {
+    askBox($('act'), 'Cloudflare not reached',
+      'Connect without it this time? Your setting stays as it is.', [
+        ['Connect without it', connectDirectOnce],
+        ['Retry', onAct],
+        ['Settings', () => openPrefsAt('proxy')]]);
+  } else if (err.hopOffer && !err.blocked) {
+    hopAsk('This network may be blocking the servers',
+      'Relay can reach them through Cloudflare instead.');
   } else if (reset) {
     resetAsk($('act'), onAct);
   }
@@ -3925,6 +3947,7 @@ function paintPrefs(info) {
   $('connectOnOpen').setAttribute('aria-checked', String(!!info.connectOnOpen));
   if (info.port) state.port = info.port;
   paintPort();
+  paintHop(info.hop);
   $('folderPath').textContent = info.folder || '—';
   $('folderCount').textContent =
     `${info.serverCount || 0} servers · ${state.countries.length} countries`;
@@ -4467,6 +4490,34 @@ function paintProxyUse(plan) {
           + 'Change it in Settings → Proxy.'
         : 'Windows has no proxy set, so names are looked up directly. '
           + 'Change it in Settings → Proxy.');
+}
+
+/* Through Cloudflare: the switch, what carries it, and one sentence - about
+   what stands in its way, or when it takes effect. */
+function paintHop(hop, reconnect) {
+  if (!hop) return;
+  $('prefHop').hidden = !hop.has;
+  $('firstHop').setAttribute('aria-checked', String(!!hop.on));
+  $('hopMode').dataset.mode = hop.mode;
+  for (const b of $('hopMode').querySelectorAll('.seg__opt')) {
+    b.setAttribute('aria-pressed', String(b.dataset.mode === hop.mode));
+  }
+  $('hopModeStep').hidden = !hop.on;
+  state.hopKey = $('hopTerms').hidden = !!hop.registered;
+  $('hopNote').textContent = hop.carrying
+    ? `in use now, over ${hop.carrier === 'h2' ? 'TCP' : 'UDP'}`
+    : 'reach the servers another way';
+  said($('hopSaid'), hop.on && hop.relay
+    ? 'Not used while your relay is on: it reaches the servers itself.'
+    : reconnect ? 'Used from the next connection on.' : '');
+}
+
+function hopSet(r) {
+  if (!r) return;
+  paintHop(r, r.reconnect);
+  if (r.pin) paintPinPlan(r.pin);
+  // The times on the list are judged from wherever the servers are reached.
+  refreshPrefs().catch(() => {});
 }
 
 async function refreshPin(check) {
@@ -5725,12 +5776,30 @@ $('pinKind').addEventListener('click', async (e) => {
   checkPinProxy();
 });
 
+$('firstHop').addEventListener('click', async () => {
+  const on = $('firstHop').getAttribute('aria-checked') !== 'true';
+  $('firstHop').setAttribute('aria-checked', String(on));
+  hopSet(await window.pywebview.api.setFirstHop(on));
+});
+
+$('hopMode').addEventListener('click', async (e) => {
+  const opt = e.target.closest('.seg__opt');
+  if (!opt || opt.disabled) return;
+  $('hopMode').dataset.mode = opt.dataset.mode;
+  hopSet(await window.pywebview.api.setFirstHop(null, opt.dataset.mode));
+});
+
+$('hopTermsOpen').addEventListener('click', () => {
+  window.pywebview.api.openHopTerms();
+});
+
 $('proxyUse').addEventListener('click', async (e) => {
   const opt = e.target.closest('.seg__opt');
   if (!opt || opt.disabled) return;
   $('proxyUse').dataset.use = opt.dataset.use;
   paintPinPlan(await window.pywebview.api.setPinRoute(
     null, null, null, null, opt.dataset.use));
+  paintHop(await window.pywebview.api.hopInfo());
 });
 
 $('pinPort').addEventListener('input', commitPinPort);
@@ -10412,6 +10481,53 @@ function proxyAsk(anchor, where, verb, onDirect, onRetry) {
   anchor.after(box);
   return box;
 }
+
+/* The same box with other words: a title, a sentence, and what can be done,
+   the first of them the button. */
+function askBox(anchor, title, say, actions) {
+  proxyAskGone();
+  const box = document.createElement('div');
+  box.className = 'proxyask';
+  box.id = 'proxyAsk';
+  box.setAttribute('role', 'alert');
+  const row = document.createElement('div');
+  row.className = 'proxyask__row';
+  actions.forEach(([text, act], i) => {
+    const b = Object.assign(document.createElement('button'),
+      { type: 'button', className: i ? 'linkbtn' : 'pillbtn', textContent: text });
+    b.addEventListener('click', () => { proxyAskGone(); act(); });
+    row.append(b);
+  });
+  box.append(
+    Object.assign(document.createElement('p'), { className: 'proxyask__t', textContent: title }),
+    Object.assign(document.createElement('p'), { className: 'proxyask__s', textContent: say }),
+    row);
+  anchor.after(box);
+  return box;
+}
+
+/* Offered once on a network that looks like it blocks the servers. A no is
+   kept for that network. */
+function hopAsk(title, say) {
+  const first = !state.hopKey;
+  askBox($('act'), title, say + (first
+    ? ' The first time, this PC is registered with Cloudflare WARP.' : ''), [
+      ['Go through Cloudflare', async () => {
+        const r = await window.pywebview.api.setFirstHop(true);
+        paintHop(r);
+        if (r && r.ok && state.picked) choose(state.picked);
+      }],
+      ['Not now', () => window.pywebview.api.hopNotNow()],
+      ...(first ? [['Terms', () => window.pywebview.api.openHopTerms()]] : [])]);
+}
+
+/* Connected, and the server takes nothing in: pages open, nothing sends. */
+window.onHopOffer = () => {
+  if (state.mode !== 'on') return;
+  hopAsk('Connected, but nothing can be sent',
+    'This network lets the server answer and drops what you upload. Relay '
+    + 'can reach it through Cloudflare instead.');
+};
 
 /* A connection cut on this PC - Windows' own 10053 and 10013, a handshake
    ended halfway - or the relay not reachable to set the exit. Most often

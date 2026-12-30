@@ -977,6 +977,18 @@ class RelayVpnService : VpnService() {
             // The person's own proxy, before anything goes by it. Closed, it is
             // said as itself: every server would fail, and none of them is why.
             OwnProxy.apply(applicationContext)
+            if (Hop.inFront.value) {
+                say("reaching Cloudflare")
+                try {
+                    Hop.ensure({ say(if (it == "register") "registering with Cloudflare" else "reaching Cloudflare") }) {
+                        ask != asks.get()
+                    }
+                } catch (e: HopCancelled) {
+                    return
+                }
+                if (ask != asks.get()) return
+                Hop.hold("tunnel")
+            }
             if (OwnProxy.applied.value != null) {
                 say("asking your proxy")
                 Relay.checkUpstream(PROXY_TIMEOUT_MS)
@@ -1051,7 +1063,18 @@ class RelayVpnService : VpnService() {
 
             total = c.count().toInt()
             say("racing ${c.count()} exits")
-            val winner = race(c, pool)
+            val winner = try {
+                race(c, pool)
+            } catch (e: Exception) {
+                // The hop's own way out can stall with nothing wrong at any
+                // server. Asked now, as it may have begun meanwhile; a new one
+                // is worth one more look.
+                if (!Hop.inFront.value || ask != asks.get() || !e.message.orEmpty().startsWith("all-refused") ||
+                    Hop.answers()) throw e
+                say("reaching Cloudflare")
+                Hop.ensure(cancelled = { ask != asks.get() })
+                race(c, pool)
+            }
             if (ask != asks.get()) return
 
             say("opening the tunnel via ${winner.name}")
@@ -1151,6 +1174,31 @@ class RelayVpnService : VpnService() {
         }
         if (waited == 0) return false
         // It listens before it has a way out itself, so more than one look.
+        return carriesAgain(c)
+    }
+
+    /** The same for the first hop: it is started again, on the port it had, until it answers. */
+    private suspend fun awaitHop(c: Client): Boolean {
+        if (Hop.answers()) return false
+        // Not waited for: it looks for another gateway by itself, and a new
+        // one does that as fast, and has another way out as well.
+        Hop.stop()
+        var tries = 0
+        while (client === c) {
+            say("reconnecting: the way through Cloudflare went quiet")
+            try {
+                Hop.ensure(cancelled = { client !== c })
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "the hop did not come back: ${e.message}")
+            }
+            Hop.pause(if (tries++ < 3) 5_000L else 30_000L)
+        }
+        return client === c && carriesAgain(c)
+    }
+
+    /** What the exits are reached through is back; whether this one is, too. */
+    private suspend fun carriesAgain(c: Client): Boolean {
         repeat(3) {
             try {
                 c.check(CHECK_TIMEOUT_MS)
@@ -1307,7 +1355,9 @@ class RelayVpnService : VpnService() {
                     continue
                 }
                 misses++
-                if (misses < MISSES_BEFORE_SWITCH) continue
+                // One miss is enough when it is the first hop that is quiet:
+                // no other server would do better, and it can be asked.
+                if (misses < MISSES_BEFORE_SWITCH && (!Hop.inFront.value || Hop.answers())) continue
 
                 stalled = true
                 val fixed = try {
@@ -1349,6 +1399,10 @@ class RelayVpnService : VpnService() {
     private suspend fun switchExit(c: Client, country: String): Boolean {
         if (OwnProxy.applied.value != null) {
             if (awaitProxy(c)) return true
+            if (client !== c) return false
+        }
+        if (Hop.inFront.value) {
+            if (awaitHop(c)) return true
             if (client !== c) return false
         }
         val dead = exitAddress
@@ -1411,6 +1465,7 @@ class RelayVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        Hop.release("tunnel")
         watcher?.cancel()
         watcher = null
         keeper?.cancel()
@@ -1634,6 +1689,7 @@ class RelayVpnService : VpnService() {
             FailureLog.add(this, text, said)
             said.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20).forEach { Log.w(TAG, it) }
         }
+        Hop.release("tunnel")
         say("failed: $text")
     }
 
@@ -1658,6 +1714,8 @@ class RelayVpnService : VpnService() {
                 com.erelay.relay.ui.turnedAwaySaid(text.removePrefix("failed: "))
             text.startsWith("failed: ${OwnProxy.FAULT}") || text.startsWith("failed: proxy-lockdown") ->
                 "Could not connect" to com.erelay.relay.ui.ownProxySaid(text.removePrefix("failed: "))
+            text.startsWith("failed: ${Hop.FAULT}") ->
+                "Could not connect" to com.erelay.relay.ui.hopSaid(text.removePrefix("failed: "))
             text.startsWith("failed: all-refused") -> "Could not connect" to
                 com.erelay.relay.ui.refusalSaid(text.removePrefix("failed: "))
                     .ifEmpty { "No server accepted just now. Try again, or pick another place." }
@@ -1666,7 +1724,8 @@ class RelayVpnService : VpnService() {
             text.startsWith("asked") -> "Connecting…" to "Asked ${asked} of $total exits"
             text.startsWith("racing") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
             text.startsWith("opening") || text.startsWith("finding") ||
-                text.startsWith("checking") || text.startsWith("asking") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
+                text.startsWith("checking") || text.startsWith("asking") ||
+                text.startsWith("reaching") || text.startsWith("registering") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
             else -> "Relay" to text.replaceFirstChar { it.uppercase() }
         }
     }

@@ -248,6 +248,16 @@ EXIT_TARGETS = 3         # to this many different places
 # while the line is down would only be noise on a line that has none to spare.
 EXIT_BACKOFF = (60, 180, 600)
 
+# The first hop (hop.py). Up with nothing using it - after a test, or a
+# connect that failed - this long, and it is stopped.
+HOP_IDLE = 180
+# How often in a row a quiet exit may turn out to be a quiet hop, which looks
+# for another gateway by itself, before the hop is started again.
+HOP_PATIENCE = 2
+# After it would not come up for a sign-in or a list, how long those go
+# without it.
+HOP_REST = 120
+
 # Connecting through the upstream relay (Api._through_relay). Of a country's
 # candidates, at most RELAY_CHECK_MOST are asked for a handshake from the
 # server, RELAY_CHECK_WIDTH at once with RELAY_CHECK_WAIT seconds each, until
@@ -421,6 +431,7 @@ def run_selftest():
            'pinOut': pin.out_dir(),
            # What would bring up the adapter in tunnel mode.
            'tunEngine': paths.singbox_exe(),
+           'firstHop': paths.first_hop_exe(),
            # The Iran preset split tunnelling reads; zeros mean lists/ was
            # not bundled.
            'splitLists': split.iran_counts()}
@@ -616,6 +627,7 @@ import engine                                                # noqa: E402
 import guard                                                 # noqa: E402
 import pin                                                   # noqa: E402
 import tunnel                                                # noqa: E402
+import hop                                                   # noqa: E402
 import sweep                                                 # noqa: E402
 import tun                                                   # noqa: E402
 import split                                                 # noqa: E402
@@ -646,6 +658,22 @@ from engine import Engine                                    # noqa: E402
 
 # Why the proxy the exits are reached through cannot be used, by
 # pin.proxy_answer's word for it.
+HOP_TERMS = 'https://www.cloudflare.com/application/terms/'
+
+# The first hop's failures (hop.HopError), for where a sentence is wanted.
+HOP_SAYS = {
+    'first-hop': 'Nothing got through to Cloudflare on this network, so the '
+                 'servers could not be asked through it.',
+    'first-hop-register': 'This network would not let this device be '
+                          'registered with Cloudflare. Turn Through Cloudflare '
+                          'on once on another network, or while connected '
+                          'without it.',
+    'first-hop-missing': 'The program Through Cloudflare needs is not in this '
+                         'copy of Relay.',
+    'first-hop-blocked': 'Security software on this PC blocked the program '
+                         'Through Cloudflare needs.',
+}
+
 UPSTREAM_SAYS = {
     'none': 'nothing is listening on the proxy set in Settings → Proxy',
     'auth': 'the proxy set in Settings → Proxy wants a password',
@@ -797,6 +825,13 @@ class Api:
             threading.Thread(target=self._watch_updates, daemon=True).start()
         self._sweep = sweep.Sweep()
         self._pin = pin.Pin()
+        # The tunnel to Cloudflare the exits can be reached through, one for
+        # the whole app. Nothing of it runs until it is turned on.
+        self._hop = hop.Hop()
+        self._hop_free = None        # since when nothing has used it
+        self._hop_misses = 0
+        self._hop_rest = 0.0
+        self._mending = False
         self._apply_upstream()
         self._sync_vantage()
         self._apply_sources()
@@ -1092,6 +1127,7 @@ class Api:
                 # through Relay" - with what the lock cannot hold, if any.
                 'killSwitch': self._engine.kill_switch,
                 'lock': self._lock_state(),
+                'hop': self.hopInfo(),
                 'privacy': self._privacy(),
                 'update': self._update_view(),
                 'demo': paths.DEMO}
@@ -1514,6 +1550,10 @@ class Api:
         Off with the setting exitWatch: false."""
         while not self._stop.wait(3.0):
             try:
+                self._tend_hop()
+            except Exception as e:
+                _log_line('exit-watch.log', f'the hop: {e!r}')
+            try:
                 self._check_exit()
             except Exception as e:
                 _log_line('exit-watch.log', f'look failed: {e!r}')
@@ -1547,10 +1587,20 @@ class Api:
             time.sleep(1.5)       # the worker writes its reading once a second
             answered = not exit_stalled(eng.exit_health())
         if answered:
-            self._exit_tries = 0
+            self._exit_tries = self._hop_misses = 0
             return 'answered'
         if eng.exit_info is not info or not eng.expected_up or self._busy:
             return 'idle'          # something else moved it meanwhile
+        if info.get('hop') and not self._hop.answering():
+            # Not the exit at all: what it is reached through went quiet, and
+            # no other exit would answer either. It finds another gateway by
+            # itself; what does not is started again.
+            self._hop_misses += 1
+            if self._hop_misses <= HOP_PATIENCE:
+                self._exit_wait = time.monotonic() + 10
+                return 'hop'
+            self._hop_misses = 0
+            return 'hop' if self._mend_hop(info) else 'stayed'
         if self._switch_exit(info):
             self._exit_tries = 0
             self._exit_wait = time.monotonic() + EXIT_BACKOFF[0]
@@ -2375,7 +2425,8 @@ class Api:
                 'runtimebroker.exe', 'dllhost.exe', 'tasklist.exe',
                 'searchindexer.exe', 'spoolsv.exe', 'memory compression',
                 'secure system', 'lsaiso.exe', 'wmiprvse.exe', 'audiodg.exe',
-                os.path.basename(sys.executable).lower(), 'sing-box.exe'}
+                os.path.basename(sys.executable).lower(), 'sing-box.exe',
+                'first-hop.exe'}
         names = set()
         for line in out.splitlines():
             name = line.split('","', 1)[0].strip('"').lower()
@@ -4026,6 +4077,7 @@ class Api:
                         pin.clean_kind(self._settings.get('pinKind')))
         # And through Relay itself first, whenever it is connected.
         upstream.relay_through(self._relay_port)
+        upstream.first_hop(self._hop_for_fetch)
         info = self._engine.exit_info or {}
         if info.get('relayed') and self._engine.running():
             # A connection up through the relay by this PC's worker: its
@@ -4043,7 +4095,13 @@ class Api:
         while that is this app itself, from the connection before: dialling
         the exit through our own worker is a loop, so the setting Windows
         had before we moved it is the one meant.
+
+        The first hop, while that is on: whoever is about to dial has had it
+        brought up (_hop_up), and down it is nowhere to go through.
         """
+        if self._hop_on():
+            port = self._hop.port()
+            return ('127.0.0.1', port, 'socks5') if port else None
         if self._settings.get('proxyUse') != 'all':
             return None
         route = self._settings.get('pinRoute', 'system')
@@ -4151,6 +4209,10 @@ class Api:
             self._settings['pinTest'] = bool(test)
         if use in ('lookups', 'all'):
             self._settings['proxyUse'] = use
+            if use == 'all':
+                # One thing in front of the exits, not two.
+                self._settings['firstHop'] = False
+                self._sync_vantage()
         save_settings(self._settings)
         self._apply_upstream()
         return self.pinPlan(quick=True)
@@ -4497,6 +4559,11 @@ class Api:
                 else:
                     # The way connecting would go, asked fresh for the same
                     # reason connect() asks it.
+                    if self._hop_on():
+                        try:
+                            self._hop_up()
+                        except hop.HopError as e:
+                            raise RuntimeError(HOP_SAYS[e.kind]) from e
                     self._engine.via = self._upstream_via()
                 out = self._engine.test_reach(
                     tell, only=only,
@@ -4766,6 +4833,12 @@ class Api:
 
     def multiStart(self, port):
         try:
+            if self._hop_on():
+                # Its worker dials the way the main connection does.
+                try:
+                    self._engine.via = self._hop_up()
+                except hop.HopError as e:
+                    raise multi.Refused(HOP_SAYS[e.kind]) from e
             self._multi.start(port)
         except multi.Refused as e:
             return {**self._multi_refused(e), 'slots': self._multi.status()}
@@ -5411,13 +5484,225 @@ class Api:
         """Point the engine's reach file at where the exits are judged from:
         the relay's own while it is on, this line's otherwise."""
         host = self._settings.get('relayHost')
-        self._engine.vantage = f'relay-{host}' if self._relay_on() and host else None
+        self._engine.vantage = (
+            f'relay-{host}' if self._relay_on() and host
+            else engine.FIRST_HOP if self._hop_on() else None)
 
     def _quick_key(self):
         """When Testing servers last ran from where the exits are judged
         now: a run from this line says nothing about how stale the relay's
         times are, and the list would not time them on its own."""
-        return 'quickAtRelay' if self._relay_on() else 'quickAt'
+        return ('quickAtRelay' if self._relay_on()
+                else 'quickAtHop' if self._hop_on() else 'quickAt')
+
+    # -- the first hop: Cloudflare between this line and the exits -----------
+    #
+    # hop.py runs it; this decides when. On, every exit is dialled through
+    # it: connecting, Testing servers, the exit watch's race, and the app's
+    # own requests to the providers. Never with the relay on, which reaches
+    # the exits from its own side, nor with the person's own proxy in front
+    # of them: turning one of those two on turns the other off.
+
+    def _hop_on(self):
+        return bool(self._settings.get('firstHop') and self._hop.exe
+                    and not self._relay_on() and not paths.DEMO)
+
+    def _hop_mode(self):
+        return hop.clean_mode(self._settings.get('hopMode'))
+
+    def _hop_ways(self):
+        """What may already get out, for fetching a key where the line will
+        not let that be asked straight: a connection that is up, and the
+        proxy Settings names for lookups."""
+        out = []
+        port = self._relay_port()
+        if port:
+            out.append(f'http://127.0.0.1:{port}')
+        route = self._settings.get('pinRoute', 'system')
+        if route == 'proxy':
+            kind = pin.clean_kind(self._settings.get('pinKind'))
+            out.append(f'{kind}://127.0.0.1:'
+                       f'{pin.clean_port(self._settings.get("pinPort"))}')
+        elif route == 'system':
+            found = pin.system_proxy()
+            if found and not self._own_proxy(found):
+                out.append(f'http://{found[0]}:{found[1]}')
+        return out
+
+    def _hop_up(self, say=None, cancelled=None):
+        """The hop up and carrying, as what Engine.via takes."""
+        self._hop_free = None
+        port = self._hop.ensure(self._hop_mode(), self._hop_ways(), say,
+                                cancelled)
+        self._hop_misses = 0
+        return ('127.0.0.1', port, 'socks5')
+
+    def _hop_for_fetch(self):
+        """For upstream.openers: its port, brought up for the asking unless
+        a connection is there to carry the request instead."""
+        if not self._hop_on():
+            return None
+        port = self._hop.port()
+        if port or self._relay_port() or time.monotonic() < self._hop_rest:
+            return port
+        try:
+            return self._hop_up()[1]
+        except Exception as e:
+            self._hop_rest = time.monotonic() + HOP_REST
+            _log_line('setup.log', f'the first hop: {e}')
+            return None
+
+    def _hop_needed(self):
+        if self._busy or self._testing or self._engine.expected_up:
+            return True
+        try:
+            return bool(self._engine.running() or any(
+                s['state'] in ('on', 'starting')
+                for s in self._multi.status()))
+        except Exception:
+            return True
+
+    def _tend_hop(self):
+        """Started again at once when its process is gone from under a
+        connection; stopped once nothing has used it for a while."""
+        if paths.DEMO or self._busy:
+            return
+        info = self._engine.exit_info or {}
+        if self._engine.expected_up and info.get('hop'):
+            self._hop_free = None
+            if (not self._hop.record()
+                    and time.monotonic() >= self._exit_wait):
+                self._mend_hop(info)
+            return
+        if self._hop_needed() or not self._hop.record():
+            self._hop_free = None
+        elif self._hop_free is None:
+            self._hop_free = time.monotonic()
+        elif time.monotonic() - self._hop_free > HOP_IDLE:
+            self._hop_free = None
+            self._hop.stop()
+
+    def _mend_hop(self, info):
+        """Bring it back under the connection that is up. On the port it had,
+        the worker goes on as it is; on another, the same exit is connected
+        to again. False when it would not come."""
+        eng = self._engine
+        had = info.get('hopPort')
+        _log_line('exit-watch.log', 'the first hop went; starting it again')
+        self._busy = self._mending = True
+        eng.cancelled.clear()
+        try:
+            self._emit('Progress', {'phase': 'hop'})
+            port = self._hop_up(cancelled=eng.cancelled)[1]
+        except Exception as e:
+            _log_line('exit-watch.log', f'it did not come back: {e}')
+            port = None
+        finally:
+            self._busy = self._mending = False
+            eng.cancelled.clear()
+        if eng.exit_info is not info or not eng.expected_up:
+            if not self._hop_needed():
+                self._hop.stop()
+            return False
+        if not port:
+            self._exit_wait = time.monotonic() + EXIT_BACKOFF[0]
+            self._emit('Connected', eng.status())
+            self._emit('ExitStalled', {'host': 'Cloudflare', 'minutes': 1})
+            return False
+        if port == had:
+            self._emit('Connected', eng.status())
+            return True
+        return bool(self.connect('file:' + info['file']).get('ok')
+                    if info.get('file') else False)
+
+    def _hop_offer(self, kind, detail=''):
+        """Whether a failure is one the hop may get past, and is worth
+        saying so: once on each network, and never after a no there."""
+        if (paths.DEMO or self._hop_on() or self._relay_on()
+                or self._settings.get('proxyUse') == 'all'
+                or not self._hop.exe):
+            return False
+        if kind == 'all-refused':
+            # Answered, and turned away or broken, is not the line's doing.
+            counted = {k: int(n) for n, k in re.findall(
+                r'(\d+) ([a-z][a-z ]*)', detail.split(':', 1)[-1])}
+            shut = sum(counted.get(k, 0)
+                       for k in ('filtered', 'timed out', 'hung up'))
+            if not (counted.get('filtered') or shut >= 3) \
+                    or shut * 2 < sum(counted.values()):
+                return False
+        elif kind != 'upload':
+            return False
+        return hop.line() not in (self._settings.get('hopNo') or [])
+
+    def _look_at_upload(self, info):
+        """A connection straight to its exit that answers and takes nothing
+        in: said once, with the way round it."""
+        if (info.get('hop') or info.get('relayed') or info.get('tunnel')
+                or not self._hop_offer('upload')):
+            return
+        for _ in range(2):
+            if self._engine.carries_upload():
+                return
+            if self._engine.exit_info is not info:
+                return
+        _log_line('exit-watch.log',
+                  f'{info.get("host")} answers and carries no upload')
+        self._emit('HopOffer', {'why': 'upload'})
+
+    def hopInfo(self):
+        """What Settings draws."""
+        info = self._engine.exit_info or {}
+        return {'has': bool(self._hop.exe) or paths.DEMO,
+                'on': bool(self._settings.get('firstHop')),
+                'mode': self._hop_mode(),
+                'registered': self._hop.state()['registered'],
+                'relay': self._relay_on(),
+                'carrying': bool(info.get('hop') and self._engine.running()),
+                'carrier': info.get('hop') or ''}
+
+    def setFirstHop(self, on=None, mode=None):
+        """The switch, and which way it goes. A connection that is up stays
+        as it was made: `reconnect` is the page's to act on."""
+        was = self._hop_on(), self._hop_mode()
+        if mode is not None:
+            self._settings['hopMode'] = hop.clean_mode(mode)
+        if on is not None:
+            self._settings['firstHop'] = bool(on)
+            if on and self._settings.get('proxyUse') == 'all':
+                self._settings['proxyUse'] = 'lookups'
+        save_settings(self._settings)
+        self._hop_rest = 0.0
+        self._sync_vantage()
+        self._apply_upstream()
+        up = bool(self._engine.running() and not self._busy)
+        if self._hop_on() and up:
+            # The keys now, by the connection that is there: the network this
+            # is wanted for next may be one that blocks asking for them.
+            threading.Thread(target=self._hop_register, daemon=True).start()
+        return {'ok': True, 'pin': self.pinPlan(quick=True), **self.hopInfo(),
+                'reconnect': up and (self._hop_on(), self._hop_mode()) != was}
+
+    def openHopTerms(self):
+        try:
+            os.startfile(HOP_TERMS)
+        except (OSError, AttributeError) as e:
+            return {'ok': False, 'error': f'Could not open the browser: {e}'}
+        return {'ok': True}
+
+    def _hop_register(self):
+        try:
+            self._hop.register(self._hop_ways())
+        except Exception as e:
+            _log_line('setup.log', f'the first hop: {e}')
+
+    def hopNotNow(self):
+        """No to the offer, on this network."""
+        here = hop.line()
+        no = [n for n in self._settings.get('hopNo') or [] if n != here]
+        self._settings['hopNo'] = (no + [here])[-50:]
+        save_settings(self._settings)
+        return {'ok': True}
 
     def _relay_via(self):
         """The relay client's port that leaves at the server, up, as
@@ -5913,6 +6198,33 @@ class Api:
                 self._engine.via = None
                 return self._through_relay(where, provider=want, only=only,
                                            city=city)
+            if self._hop_on() and route != 'direct':
+                self._engine.cancelled.clear()
+                self._engine.via = self._hop_up(
+                    lambda p: self._emit('Progress', p),
+                    self._engine.cancelled)
+                try:
+                    self._engine.connect(
+                        where, lambda p: self._emit('Progress', p),
+                        provider=want, only=only, city=city)
+                except Exception as e:
+                    # The hop's own way out can stall with nothing wrong at
+                    # any server. Asked now, as it may have begun meanwhile;
+                    # a new one is worth one more look.
+                    if (not str(e).startswith('all-refused')
+                            or self._engine.cancelled.is_set()
+                            or self._hop.answering(4)):
+                        raise
+                    self._engine.via = self._hop_up(
+                        lambda p: self._emit('Progress', p),
+                        self._engine.cancelled)
+                    self._engine.connect(
+                        where, lambda p: self._emit('Progress', p),
+                        provider=want, only=only, city=city)
+                self._engine.exit_info.update(
+                    hop=self._hop.record().get('carrier') or 'wg',
+                    hopPort=self._engine.via[1])
+                return self._engine.status()
             # Asked again on every connect rather than kept: "System" is
             # whatever Windows says right now, and a proxy that was up an
             # hour ago is not a promise.
@@ -6062,6 +6374,7 @@ class Api:
                                       'detail': tun.explain(e) or str(e),
                                       'port': self._engine.port,
                                       'refusedBy': by,
+                                      'hopOffer': self._hop_offer(kind, str(e)),
                                       'blocked': blocked, 'locked': locked})
             finally:
                 self._busy = False
@@ -6091,6 +6404,8 @@ class Api:
             if self._engine.exit_info is info:
                 self._emit('Connected', self._engine.status())
                 self._retray()
+                if info.get('seen_as'):
+                    self._look_at_upload(info)
         threading.Thread(target=work, daemon=True).start()
 
     def cancel(self):
@@ -6102,12 +6417,17 @@ class Api:
         if self._since:
             minutes = max(1, int((time.time() - self._since) / 60))
         self._since = None
+        # A hop on its way back up (_mend_hop) lets go of its lock at this.
+        if self._mending:
+            self._engine.cancelled.set()
         try:
             # Never held: Disconnect is the one way out of the kill switch,
             # and it puts the machine back whatever state it was in.
             self._engine.disconnect()
         except Exception as e:
             return {'ok': False, 'error': str(e)}
+        if not self._hop_needed():
+            self._hop.stop()
         self._holding = False
         self._retray('off')
         self._geo.nudge()
@@ -6269,6 +6589,10 @@ def install_safety(api):
             try:
                 if api._settings.get('relayHost'):
                     api._relay_client().stop()
+            except Exception:
+                pass
+            try:
+                api._hop.stop()
             except Exception:
                 pass
             # The time zone and location back as they were: the connection

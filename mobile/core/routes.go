@@ -253,6 +253,7 @@ func fetchAll(
 	headers map[string]string, body []byte, timeout time.Duration,
 ) (status int, answered http.Header, text []byte, err error) {
 
+	wakeHop()
 	var last, viaTunnel error
 	lineFailed := false
 	next := Routes(ctx, host, timeout)

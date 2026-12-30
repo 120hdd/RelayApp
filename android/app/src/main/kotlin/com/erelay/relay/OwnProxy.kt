@@ -78,10 +78,16 @@ object OwnProxy {
     /**
      * Gives the core what is saved. Throws when it is on and the core will not
      * have it: a caller about to connect must stop there, and not go to the
-     * servers from this line.
+     * servers from this line. The first hop ([Hop]) takes its place when that
+     * is what is on: there is one thing in front of the servers, not two.
      */
     @Synchronized
     fun apply(ctx: Context) {
+        Hop.putInFront(Hop.on)
+        if (Hop.on) {
+            _applied.value = null
+            return
+        }
         val plan = read(ctx)
         if (!plan.on) {
             Relay.clearUpstream()

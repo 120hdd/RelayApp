@@ -15,6 +15,19 @@ and its configured CDN. Connection checks may contact Cloudflare's trace and
 DNS-over-HTTPS services. Pinning, server refresh, address-owner lookup, and site
 tests contact the providers and lookup/test services named by those actions.
 
+"Through Cloudflare" is off until the user turns it on or accepts it when Relay
+offers it. The first time, it registers the device with Cloudflare WARP, under
+Cloudflare's terms: Cloudflare receives a public key and random identifiers made
+on the device for this, and sees the address the request comes from. Relay's
+developer receives nothing. From then on the connection to the chosen server
+goes through Cloudflare, which sees the user's address, the server's address and
+how much is sent, but not the sites or the provider's credentials. To know
+whether it works, Relay uploads 128 KB of random bytes to cp.cloudflare.com
+through it, and opens connections to 8.8.8.8 and 9.9.9.9 on which it sends
+nothing. While it is off, the same upload is tried through the server after a
+connect, to know whether to offer it. The key stays in Relay's own folder on the device and is not part of
+exports, logs, problem reports or what is sent to a TV.
+
 Account records are protected for the current Windows user. Provider proxy
 credentials are also written locally beside the app in credential files with
 Windows access controls restricted to that user. Logs, settings, sessions, and

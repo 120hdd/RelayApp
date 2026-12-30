@@ -44,6 +44,23 @@ def relay_through(port_of):
     _relay['port_of'] = port_of
 
 
+# The first hop's SOCKS5 port (hop.py), while Settings has it on: a callable
+# like the one above, set by main.py. It may take the seconds the hop needs
+# to come up.
+_hop = {'port_of': None}
+
+
+def first_hop(port_of):
+    _hop['port_of'] = port_of
+
+
+def _hop_port():
+    try:
+        return _hop['port_of']() if _hop['port_of'] else None
+    except Exception:
+        return None
+
+
 def _relay_port():
     try:
         return _relay['port_of']() if _relay['port_of'] else None
@@ -96,6 +113,14 @@ def openers():
         # The same proxy twice is the same failure twice.
         if same_as(port):
             system = []
+
+    # Then the first hop: a line it is on for is a line that blocks the
+    # providers, their sign-ins as much as their servers.
+    hop = _hop_port()
+    if hop:
+        relay.append(('through Cloudflare (127.0.0.1:'
+                      f'{socksbridge.port_for(hop)})',
+                      _through(socksbridge.port_for(hop))))
 
     chosen = []
     if _choice['route'] == 'proxy' and _choice['port'] \

@@ -134,6 +134,19 @@ def relay_tunnel_exe():
     return None
 
 
+def first_hop_exe():
+    """The tunnel to Cloudflare the exits can be reached through (hop.py), or
+    None: Aether's release binary under a name of ours, beside the exe or in
+    tunnel/. Not from PATH - whatever is there is not the one this was
+    written against."""
+    name = 'first-hop.exe' if os.name == 'nt' else 'first-hop'
+    for folder in (DATA_DIR, TUNNEL_DIR):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def singbox_exe():
     """What brings up the adapter in tunnel mode, or None: beside the exe,
     or in tunnel/."""

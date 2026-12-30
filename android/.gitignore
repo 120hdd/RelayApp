@@ -11,3 +11,6 @@ local.properties
 
 # The Go core, built by mobile/build-android.sh. Any checkout rebuilds it.
 app/libs/relay.aar
+
+# The first hop's program and its licence: python tunnel/first_hop.py android
+app/first-hop/

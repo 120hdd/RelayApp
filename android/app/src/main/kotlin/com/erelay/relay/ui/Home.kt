@@ -102,6 +102,9 @@ data class HomeState(
     val known: Set<String> = emptySet(),
     /** Your relay server's address, when a key is saved. */
     val relayHost: String = "",
+    /** "failed" or "upload" when going through Cloudflare is worth offering, else "". */
+    val hopOffer: String = "",
+    val hopRegistered: Boolean = false,
     /** What the app has said, oldest first, and how many of those the bell has shown. */
     val notes: List<com.erelay.relay.data.Note> = emptyList(),
     val notesSeen: Int = 0,
@@ -137,6 +140,7 @@ fun Home(
     onReconnect: () -> Unit = {},
     update: com.erelay.relay.data.RelayCore.UpdateState? = null,
     onUpdate: () -> Unit = {},
+    onHop: (Boolean) -> Unit = {},
 ) {
     Backdrop {
         // The flag, faint and large behind the top half: .home-wash.
@@ -178,6 +182,7 @@ fun Home(
                     ConnCard(s, onWay, onPick, onCopy, onRelay)
                     GoButton(s.conn.mode, enabled = s.conn.mode == Mode.BUSY || s.conn.mode == Mode.ON || s.canStart,
                         onAct)
+                    if (s.hopOffer.isNotEmpty()) HopAsk(s.hopOffer, s.hopRegistered, onHop)
                     Hint(s.hint, s.hintBad, s.retryAt)
                 }
             }
@@ -386,6 +391,8 @@ private fun Meter(s: HomeState) {
 private data class Status(val where: String, val host: String)
 
 private val STAGES = mapOf(
+    "reaching" to "Reaching Cloudflare",
+    "registering" to "Registering with Cloudflare",
     "finding" to "Finding a way in",
     "racing" to "Looking for a server",
     "asked" to "Looking for a server",

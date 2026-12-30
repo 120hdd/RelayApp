@@ -63,6 +63,7 @@ private enum class Screen(val title: String, val note: String) {
     CONNECTION("Your own server", "your own tunnel, and what it leaves alone"),
     ROUTING("Routing", "split tunnel, always-on, the local network"),
     RELAY("Upstream relay server", "your server between you and the exit"),
+    HOP("Through Cloudflare", "for a network that blocks the servers"),
     PROXY("Your own proxy", "another app's proxy, on the way to the servers"),
     APPS("Apps", ""),
     SITES("Sites", ""),
@@ -148,6 +149,7 @@ fun Prefs(
             }
             Screen.CONNECTION -> Connection(core, tunnel, allowLan)
             Screen.RELAY -> RelayScreen(core, tunnel)
+            Screen.HOP -> HopScreen(core)
             Screen.PROXY -> OwnProxyScreen(core)
             Screen.ROUTING -> RoutingScreen(core, allowLan, onApps = { screen = Screen.APPS },
                 onSites = { screen = Screen.SITES }, onIran = { screen = Screen.IRAN })
@@ -196,6 +198,12 @@ private fun Menu(
         SRow(Screen.RELAY.title, if (tunnel.ready) tunnel.domain else Screen.RELAY.note, Glyph.tower,
             tag = if (tunnel.ready) "key" else null, tagTeal = true) { go(Screen.RELAY) }
         RowLine()
+        val hop by core.hop.collectAsStateWithLifecycle()
+        if (hop.available) {
+            SRow(Screen.HOP.title, Screen.HOP.note, Glyph.route,
+                tag = if (hop.on) "on" else null, tagTeal = true) { go(Screen.HOP) }
+            RowLine()
+        }
         val proxy by core.ownProxy.collectAsStateWithLifecycle()
         SRow(Screen.PROXY.title, if (proxy.on) "${proxy.label} at ${proxy.host}:${proxy.port}" else Screen.PROXY.note,
             Glyph.port, tag = if (proxy.on) "on" else null, tagTeal = true) { go(Screen.PROXY) }
@@ -1147,6 +1155,29 @@ private fun About(core: RelayCore) {
     }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    // Its licence asks to be shown wherever it goes.
+    if (com.erelay.relay.Hop.available) Pane(icon = Glyph.route, title = "Through Cloudflare") {
+        Text("The program behind it is Aether, by CluvexStudio: a program of its own, unmodified, under the GNU " +
+            "Affero General Public License 3. Relay's page on GitHub has its source beside each release.",
+            style = Type.small.copy(color = Tone.textMuted))
+        var licence by rememberSaveable { mutableStateOf(false) }
+        ButtonRow {
+            Btn(if (licence) "Hide the licence" else "Read the licence", { licence = !licence })
+            Btn("Its source", {
+                try {
+                    ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://github.com/CluvexStudio/Aether")))
+                } catch (e: Exception) {
+                    core.copy("https://github.com/CluvexStudio/Aether")
+                }
+            })
+        }
+        if (licence) {
+            val text = remember { ctx.assets.open("licences/first-hop-LICENSE.txt").bufferedReader().use { it.readText() } }
+            Text(text, style = Type.small.copy(color = Tone.textMuted), modifier = Modifier.padding(top = 10.dp))
+        }
+    }
+
     val scope = rememberCoroutineScope()
     var asking by remember { mutableStateOf(false) }
     var answer by remember { mutableStateOf<com.erelay.relay.Updates.Answer?>(null) }

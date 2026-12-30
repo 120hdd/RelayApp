@@ -222,6 +222,12 @@ class RelayCore(private val app: Application) {
     private val _ownProxy = MutableStateFlow(com.erelay.relay.OwnProxy.read(app))
     /** Settings → Your own proxy, as saved. What the core goes by is OwnProxy.applied. */
     val ownProxy: StateFlow<ProxyPlan> = _ownProxy.asStateFlow()
+    private val _hop = MutableStateFlow(readHop())
+    /** Settings → Through Cloudflare, as saved. What the core goes by is Hop.inFront. */
+    val hop: StateFlow<HopPlan> = _hop.asStateFlow()
+    private val _hopOffer = MutableStateFlow("")
+    /** Why it is offered on the home screen: "failed", "upload", or "" for not. */
+    val hopOffer: StateFlow<String> = _hopOffer.asStateFlow()
     private val _splitPending = MutableStateFlow(false)
     /**
      * The split tunnel was changed while a tunnel was up, which was built with
@@ -543,12 +549,14 @@ class RelayCore(private val app: Application) {
         // Server + exit and the key, watched together: whenever either
         // changes, where the exits are judged from follows.
         scope.launch {
-            combine(_way, _tunnel, com.erelay.relay.OwnProxy.applied) { _, _, _ -> }.collect { syncVantage() }
+            combine(_way, _tunnel, com.erelay.relay.OwnProxy.applied, com.erelay.relay.Hop.inFront) { _, _, _, _ -> }
+                .collect { syncVantage() }
         }
         // The person's own proxy, for the tests and the sign-ins too. Never
         // under a tunnel: it was built without knowing whose app that is, so
         // there a change waits for the next connect (RelayVpnService).
-        scope.launch { combine(_ownProxy, _conn) { _, c -> c.mode }.collect { useOwnProxy() } }
+        // The first hop waits the same way.
+        scope.launch { combine(_ownProxy, _hop, _conn) { _, _, c -> c.mode }.collect { useOwnProxy() } }
         whoami()
     }
 
@@ -570,13 +578,16 @@ class RelayCore(private val app: Application) {
         // Through the person's own proxy the exits are judged by it, with a
         // store of their own.
         val proxied = _way.value == Way.PROVIDER && com.erelay.relay.OwnProxy.applied.value != null
-        val want = cfg?.let { "${it.domain}|${it.transport}|${it.pin}|${it.port}" } ?: if (proxied) "own proxy" else ""
+        val hopped = _way.value == Way.PROVIDER && com.erelay.relay.Hop.inFront.value
+        val want = cfg?.let { "${it.domain}|${it.transport}|${it.pin}|${it.port}" }
+            ?: if (proxied) "own proxy" else if (hopped) "first hop" else ""
         if (want == vantageSet) return@withContext
         vantageSet = want
         try { Relay.setRelayVantage(cfg) } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "vantage: ${e.message}")
         }
         if (proxied) Relay.setProxyVantage(true)
+        if (hopped) Relay.setHopVantage(true)
         _quickAt.value = prefs.getLong(quickKey(), 0L)
         refreshList()
         refreshDead()
@@ -592,6 +603,7 @@ class RelayCore(private val app: Application) {
     private fun quickKey() = when {
         relayed() -> "quickAtRelay"
         vantageSet == "own proxy" -> "quickAtProxy"
+        vantageSet == "first hop" -> "quickAtHop"
         else -> "quickAt"
     }
 
@@ -601,7 +613,8 @@ class RelayCore(private val app: Application) {
     private fun useOwnProxy(changed: Boolean = false): String {
         val mode = _conn.value.mode
         if (mode == Mode.ON || mode == Mode.BUSY) return ""
-        if (!changed && com.erelay.relay.OwnProxy.applied.value == _ownProxy.value.takeIf { it.on }) return ""
+        if (!changed && com.erelay.relay.Hop.inFront.value == _hop.value.on &&
+            com.erelay.relay.OwnProxy.applied.value == _ownProxy.value.takeIf { it.on && !_hop.value.on }) return ""
         return try {
             com.erelay.relay.OwnProxy.apply(app)
             ""
@@ -616,7 +629,61 @@ class RelayCore(private val app: Application) {
 
     fun ownProxyPassword() = com.erelay.relay.OwnProxy.password(app)
 
+    // -- through Cloudflare ---------------------------------------------------------
+
+    private fun readHop() = com.erelay.relay.Hop.run { HopPlan(available, on, mode, registered) }
+
+    /**
+     * The switch, and which way it goes. A tunnel that is up stays as it was
+     * made, and the change waits for the next connect; the keys are fetched
+     * through it meanwhile, as the next network may block asking for them.
+     */
+    suspend fun setHop(on: Boolean = _hop.value.on, mode: String = _hop.value.mode): Said = withContext(io) {
+        val hop = com.erelay.relay.Hop
+        hop.mode = mode
+        hop.on = on
+        // One thing in front of the servers, not two.
+        if (on && _ownProxy.value.on) {
+            val plan = _ownProxy.value.copy(on = false)
+            com.erelay.relay.OwnProxy.save(app, plan, ownProxyPassword())
+            _ownProxy.value = plan
+        }
+        _hop.value = readHop()
+        _hopOffer.value = ""
+        if (on && _conn.value.mode == Mode.ON) hop.registerSoon(::refreshHop)
+        val why = useOwnProxy(changed = true)
+        if (why.isEmpty()) Said.OK else Said.no(why)
+    }
+
+    /** A key was fetched since it was last looked at. */
+    fun refreshHop() { _hop.value = readHop() }
+
+    /** No to the offer, for as long as the phone is on this network. */
+    fun hopNotNow() {
+        _hopOffer.value = ""
+        com.erelay.relay.Hop.notHere()
+    }
+
+    /** Whether going through Cloudflare is worth offering here: not in use, not said no to on this network. */
+    private fun mayOfferHop() = _hop.value.available && !_hop.value.on && !_ownProxy.value.on &&
+        _way.value == Way.PROVIDER && !com.erelay.relay.Hop.toldNo()
+
+    /**
+     * A server that answers and takes nothing in: pages open, and nothing can
+     * be sent. Said once, with the way round it.
+     */
+    private fun lookAtUpload(addr: String) {
+        if (com.erelay.relay.Hop.inFront.value || !mayOfferHop() || Relay.liveCarriesUpload(8000L)) return
+        if (RelayVpnService.exitAddress != addr || _conn.value.mode != Mode.ON) return
+        Log.w(RelayVpnService.TAG, "the server answers and carries no upload")
+        _hopOffer.value = "upload"
+    }
+
     suspend fun setOwnProxy(plan: ProxyPlan, password: String): Said = withContext(io) {
+        if (plan.on && _hop.value.on) {
+            com.erelay.relay.Hop.on = false
+            _hop.value = readHop()
+        }
         val kept = com.erelay.relay.OwnProxy.save(app, plan, password)
         _ownProxy.value = plan
         val why = useOwnProxy(changed = true)
@@ -664,7 +731,7 @@ class RelayCore(private val app: Application) {
         val busy = !up && (swapping || (!failed && !note.startsWith("failed") && (RelayVpnService.total > 0 ||
             note.startsWith("racing") || note.startsWith("asked") ||
             note.startsWith("opening") || note.startsWith("finding") ||
-            note.startsWith("checking"))))
+            note.startsWith("checking") || note.startsWith("reaching") || note.startsWith("registering"))))
         val mode = when {
             // Up, but its exit stopped carrying and another is being found.
             // Shown as working rather than as on: "connected" here is the
@@ -693,6 +760,11 @@ class RelayCore(private val app: Application) {
             since = RelayVpnService.since,
             failure = if (failed) whyFailed(note.removePrefix("failed: ").removePrefix("failed")) else null,
         )
+        // Offered with the failure it is about, and gone with it.
+        if (_conn.value.mode != was.mode || _conn.value.failure != was.failure) {
+            _hopOffer.value = if (failed && lineShut(_conn.value.failure.orEmpty()) && mayOfferHop()) "failed" else ""
+            refreshHop()
+        }
         if (up && was.exitAddress != RelayVpnService.exitAddress) startSeenAs()
         if (!up) {
             seenFor = ""
@@ -895,6 +967,7 @@ class RelayCore(private val app: Application) {
                     // The notification keeps the claimed country; nothing else depends on it.
                     Log.w(RelayVpnService.TAG, "seen: ${e.message}")
                 }
+                lookAtUpload(addr)
             }
         }
     }
@@ -1300,11 +1373,14 @@ class RelayCore(private val app: Application) {
                             null
                         }
                     } else {
+                        // Its connections go by the hop, like every other.
+                        Relay.needHop()
                         Relay.startPortProxy(port.toLong(), server.provider, server.file, server.ip, server.host, login.first, login.second)
                         null
                     }
                 } catch (e: Exception) {
-                    e.message ?: "It did not start."
+                    e.message?.let { if (it.startsWith(com.erelay.relay.Hop.FAULT)) com.erelay.relay.ui.hopSaid(it) else it }
+                        ?: "It did not start."
                 }
             }
         }
@@ -1348,6 +1424,7 @@ class RelayCore(private val app: Application) {
             keptFor = open.size
             com.erelay.relay.PortsService.keep(app, open.size)
         }
+        com.erelay.relay.Hop.run { if (open.isNotEmpty() && inFront.value) hold("ports") else release("ports") }
         keepPortLogins()
     }
 
@@ -1755,7 +1832,7 @@ class RelayCore(private val app: Application) {
         val check = if (code == QUICK) "tls" else "login"
         // From the server, each exit has the Shadowsocks leg in front of it,
         // so the waits are a little longer - as on the desktop.
-        val relayed = relayed() || vantageSet == "own proxy"
+        val relayed = relayed() || vantageSet == "own proxy" || vantageSet == "first hop"
         val wait = if (relayed) maxOf(timeoutMs, if (code == QUICK) 6000L else 8000L) else timeoutMs
         if (_reach.value.running) return Said.no("A test is already running.")
         if (otherVpn()) {
@@ -1814,7 +1891,8 @@ class RelayCore(private val app: Application) {
             val said = when {
                 !answer.optBoolean("ok") -> answer.optString("error", "The test did not run.").let {
                     if (it.startsWith("no credentials for ")) "No ${Accounts.title(it.removePrefix("no credentials for "))} account to test with - add one under " +
-                        "Settings → Accounts." else it
+                        "Settings → Accounts." else if (it.startsWith(com.erelay.relay.Hop.FAULT))
+                        com.erelay.relay.ui.hopSaid(it) else it
                 }
                 answer.optBoolean("cancelled") -> stoppedSaid(answer.optInt("tested"), answer.optInt("answered"))
                 code == QUICK -> "${answer.optInt("answered")} of ${answer.optInt("total")} servers alive" +

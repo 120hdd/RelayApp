@@ -35,7 +35,7 @@ EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv)\.'
 # The settings a report carries: each is a switch or a word out of a list.
 # Nothing a person typed is here, and nothing gets here without being added.
 SETTINGS = ('routeWith', 'systemProxy', 'killSwitch', 'webrtcGuard',
-            'geoSpoof', 'proxyUse', 'relayOn', 'lanShare', 'source')
+            'geoSpoof', 'proxyUse', 'firstHop', 'hopMode', 'relayOn', 'lanShare', 'source')
 
 _SECRET_KEY = re.compile(r'pass|key|host|pin$|user|domain|token|secret|label',
                          re.I)

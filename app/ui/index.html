@@ -1438,6 +1438,44 @@
         in the clear.</p>
     </section>
 
+    <!-- The first hop (hop.py): the servers reached through Cloudflare, for
+         a line that blocks their addresses or swallows what is sent to them.
+         Hidden in a copy without the program it runs. -->
+    <div id="prefHop" hidden>
+    <p class="setcap"><span id="hopCap">BLOCKED SERVERS</span></p>
+    <section class="pane scard sv">
+      <p class="help" data-help-at="hopCap">For a network that blocks the VPN
+        servers, or lets you connect and then sends nothing. Your line sees
+        Cloudflare and not the server. Websites still see the server you
+        picked, and Cloudflare sees which server that is, never the sites or
+        your account. Leave it off where connecting already works: every byte
+        crosses two tunnels.</p>
+      <div class="srow">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-route"/></svg>
+        <span class="srow__copy"><b id="hopName">Through Cloudflare</b><small id="hopNote">reach the servers another way</small></span>
+        <button class="toggle" id="firstHop" type="button" role="switch"
+                aria-checked="false" aria-labelledby="hopName"><span></span></button>
+      </div>
+      <div class="srow" id="hopModeStep">
+        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-swap"/></svg>
+        <span class="srow__copy"><b>Carried over</b><small>Auto tries both</small></span>
+        <div class="seg seg--mini seg--three" id="hopMode" data-mode="auto">
+          <i class="seg__slide" aria-hidden="true"></i>
+          <button class="seg__opt" type="button" data-mode="auto"
+                  aria-pressed="true">Auto</button>
+          <button class="seg__opt" type="button" data-mode="udp"
+                  aria-pressed="false">UDP</button>
+          <button class="seg__opt" type="button" data-mode="tcp"
+                  aria-pressed="false">TCP</button>
+        </div>
+      </div>
+      <p class="note snote" id="hopSaid" role="status" aria-live="polite"></p>
+      <p class="note snote" id="hopTerms">The first time, this PC is registered
+        with Cloudflare WARP, under <button class="linkbtn linkbtn--in" type="button"
+        id="hopTermsOpen">its terms</button>.</p>
+    </section>
+    </div>
+
     <!-- Your own proxy, upstream of this app: what pinning looks names up
          through, what the server lists and sign-ins are fetched through,
          and - when asked - what the servers themselves are reached through,
