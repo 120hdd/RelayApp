@@ -7419,29 +7419,42 @@ canvas.blob__body {
 #prefs [data-act='off'] { --dot: transparent; }
 #prefs [data-act='off']::before { box-shadow: inset 0 0 0 1.5px var(--text-off); }
 #prefs .actbtn[data-act='off'] { color: var(--text-muted); }
+/* As black as the page, a step under the cards it lies on: its edge sets it
+   apart, not a lighter fill. */
 .actmenu {
-  position: absolute; z-index: 6; width: 236px; padding: 5px; border-radius: 12px;
-  background: color-mix(in srgb, var(--surface), rgb(var(--wash)) 11%);
-  border: 1px solid rgb(var(--wash) / 0.17);
+  position: absolute; z-index: 6; width: 232px; padding: 4px; border-radius: 13px;
+  background: var(--bg);
+  border: 1px solid rgb(var(--wash) / 0.16);
   transform-origin: calc(100% - 24px) 0;
   animation: actmenu 190ms var(--settle);
 }
 .actmenu[data-over='1'] { transform-origin: calc(100% - 24px) 100%; }
-/* The sheet is flat. This lies on it, and without an edge and a shadow it
-   could not be told from the rows under it. */
-#prefs .actmenu { box-shadow: 0 18px 40px rgb(0 0 0 / calc(0.75 * var(--shade))) !important; }
+:root[data-theme='white'] .actmenu { background: var(--surface); }
+/* The sheet is flat, and this lies on it. */
+#prefs .actmenu { box-shadow: 0 16px 36px rgb(0 0 0 / calc(0.8 * var(--shade))) !important; }
 @keyframes actmenu { from { opacity: 0; transform: scale(0.94) translateY(-6px); } }
 .actmenu[hidden] { display: none; }
-.actmenu__opt {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px;
-  border: 0; border-radius: 8px; background: none; color: var(--text);
-  font: inherit; text-align: left; cursor: pointer;
+/* One fill for all of them. It starts on the choice in force and goes to the
+   one pointed at. */
+.actmenu__at {
+  position: absolute; left: 4px; right: 4px; top: 0; border-radius: 9px;
+  background: rgb(var(--wash) / 0.1); pointer-events: none;
+  transition: transform 220ms var(--settle), height 220ms var(--settle);
 }
-.actmenu__opt:hover, .actmenu__opt:focus-visible { outline: 0; background: rgb(var(--wash) / 0.08); }
+.actmenu__opt {
+  position: relative;
+  display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 11px;
+  border: 0; border-radius: 9px; background: none; color: var(--text-muted);
+  font: inherit; text-align: left; cursor: pointer;
+  transition: color 150ms var(--ease);
+}
+.actmenu__opt.is-at, .actmenu__opt[aria-checked='true'] { color: var(--text); }
+.actmenu__opt:focus-visible { outline: 0; }
 .actmenu__opt span { flex: 1; min-width: 0; }
 .actmenu__opt b { display: block; font-size: 12.5px; line-height: 17px; font-weight: 600; }
-.actmenu__opt small { display: block; font-size: 10.5px; line-height: 14px; color: var(--text-muted); }
-.actmenu__opt .ico { flex: none; width: 13px; height: 13px; color: var(--ok); visibility: hidden; }
+.actmenu__opt small { display: block; font-size: 10.5px; line-height: 14px; color: var(--text-off); }
+.actmenu__opt .ico { flex: none; width: 13px; height: 13px; color: var(--dot); visibility: hidden; }
+.actmenu__opt[data-act='off'] .ico { color: var(--text-muted); }
 .actmenu__opt[aria-checked='true'] .ico { visibility: visible; }
 
 /* ---- rules: a row, what it can do, and where it is listed */
@@ -7645,7 +7658,7 @@ canvas.blob__body {
 @keyframes undone { to { transform: scaleX(0); } }
 
 @media (prefers-reduced-motion: reduce) {
-  #prefs :is(.rule, .rule *, .rgroup *, .runtile, .runtile *, .rfind, .rfind *, .lanes *, .actbtn, .actbtn *), .undo, .actmenu { transition: none; animation: none; }
+  #prefs :is(.rule, .rule *, .rgroup *, .runtile, .runtile *, .rfind, .rfind *, .lanes *, .actbtn, .actbtn *), .undo, .actmenu, .actmenu * { transition: none; animation: none; }
 }
 
 /* appearance */

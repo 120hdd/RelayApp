@@ -2440,8 +2440,17 @@ function travel(root, change) {
 
 const actMenu = (() => {
   const el = $('actMenu');
+  const at = document.createElement('i');
+  at.className = 'actmenu__at';
+  at.setAttribute('aria-hidden', 'true');
+  const options = () => [...el.querySelectorAll('.actmenu__opt')];
   let from = null;
 
+  function point(b) {
+    at.style.height = `${b.offsetHeight}px`;
+    at.style.transform = `translateY(${b.offsetTop}px)`;
+    for (const o of options()) o.classList.toggle('is-at', o === b);
+  }
   function hide(refocus) {
     if (!from) return;
     const was = from;
@@ -2458,7 +2467,7 @@ const actMenu = (() => {
     if (from === btn) { hide(true); return; }
     hide(false);
     from = btn;
-    el.replaceChildren(...acts.map((act) => {
+    el.replaceChildren(at, ...acts.map((act) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'actmenu__opt';
@@ -2473,25 +2482,32 @@ const actMenu = (() => {
       copy.append(name, hint);
       b.append(copy, icon('#i-check', 'ico'));
       b.addEventListener('click', () => { hide(true); pick(act); });
+      b.addEventListener('pointerenter', () => point(b));
+      b.addEventListener('focus', () => point(b));
       return b;
     }));
     el.hidden = false;
     btn.setAttribute('aria-expanded', 'true');
     // Under its button, or over it where there is no room under.
     const sheet = $('prefs').getBoundingClientRect();
-    const at = btn.getBoundingClientRect();
+    const by = btn.getBoundingClientRect();
     const tall = el.offsetHeight;
-    const under = at.bottom + 6 + tall <= sheet.bottom - 8;
-    el.style.top = `${(under ? at.bottom + 6 : at.top - 6 - tall) - sheet.top}px`;
-    el.style.right = `${sheet.right - at.right}px`;
+    const under = by.bottom + 6 + tall <= sheet.bottom - 8;
+    el.style.top = `${(under ? by.bottom + 6 : by.top - 6 - tall) - sheet.top}px`;
+    el.style.right = `${sheet.right - by.right}px`;
     el.dataset.over = under ? '0' : '1';
-    (el.querySelector('[aria-checked="true"]') || el.firstElementChild)
-      .focus({ preventScroll: true });
+    const now = el.querySelector('[aria-checked="true"]') || options()[0];
+    // There as the menu opens, and only moving after that.
+    at.style.transition = 'none';
+    point(now);
+    void at.offsetWidth;
+    at.style.transition = '';
+    now.focus({ preventScroll: true });
     document.addEventListener('pointerdown', outside, true);
   }
   el.addEventListener('keydown', (e) => {
-    const all = [...el.children];
-    const at = all.indexOf(document.activeElement);
+    const all = options();
+    const i = all.indexOf(document.activeElement);
     if (e.key === 'Escape') {
       // Puts the menu away, not the screen behind it.
       e.preventDefault();
@@ -2499,7 +2515,7 @@ const actMenu = (() => {
       hide(true);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      all[(at + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
+      all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
     }
   });
   el.addEventListener('focusout', (e) => {

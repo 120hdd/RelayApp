@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -108,7 +109,7 @@ fun ActButton(label: String, act: Act?, acts: List<Act?>, hints: Map<Act, String
             val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
             Popup(remember(gap) { UnderOrOver(gap) }, onDismissRequest = { shown = false },
                 properties = PopupProperties(focusable = true)) {
-                val card = RoundedCornerShape(12.dp)
+                val card = RoundedCornerShape(16.dp)
                 // Out of the button it came from, which is at its upper right.
                 val out = remember { Animatable(0f) }
                 LaunchedEffect(Unit) { out.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 700f)) }
@@ -118,20 +119,25 @@ fun ActButton(label: String, act: Act?, acts: List<Act?>, hints: Map<Act, String
                     scaleY = scaleX
                     transformOrigin = TransformOrigin(0.9f, 0f)
                 }.padding(bottom = 10.dp).width(264.dp).shadow(18.dp, card).clip(card)
-                    .background(Tone.controlActive).border(1.dp, Tone.line, card).padding(5.dp)) {
+                    // As black as the page: its edge sets it apart from the cards under it, not a lighter fill.
+                    .background(if (Tone.light) Tone.surface else Tone.bg)
+                    .border(1.dp, Tone.wash.copy(alpha = 0.16f), card).padding(5.dp)) {
                     for (o in acts) Row(
-                        Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                            .press(shape = RoundedCornerShape(8.dp)) { shown = false; if (o != act) onPick(o) }
-                            .clip(RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                            .press(shape = RoundedCornerShape(11.dp)) { shown = false; if (o != act) onPick(o) }
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (o == act) Tone.wash.copy(alpha = 0.1f) else Color.Transparent)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ActDot(o)
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(o?.label ?: NO_RULE, style = Type.rowName.copy(fontSize = 14.sp))
+                            Text(o?.label ?: NO_RULE, style = Type.rowName.copy(fontSize = 14.sp,
+                                color = if (o == act) Tone.text else Tone.textMuted))
                             Text(if (o == null) "goes where everything else goes" else hints[o] ?: o.hint, style = Type.rowNote)
                         }
-                        if (o == act) Icon(Glyph.check, null, Modifier.size(16.dp), tint = Tone.teal)
+                        if (o == act) Icon(Glyph.check, null, Modifier.size(16.dp), tint = if (o == null || o == Act.OFF) Tone.textMuted else actColor(o))
                     }
                 }
             }
