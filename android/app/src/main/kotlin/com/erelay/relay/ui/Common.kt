@@ -498,9 +498,12 @@ fun Btn(
  */
 @Composable
 fun <T> Segment(options: List<T>, chosen: T, label: (T) -> String, onPick: (T) -> Unit,
-                modifier: Modifier = Modifier, enabled: Boolean = true) {
+                modifier: Modifier = Modifier, enabled: Boolean = true,
+                /** The thumb's colour on each, and that of the word on it. */
+                thumb: (T) -> Color = { Tone.teal }, ink: (T) -> Color = { Tone.tealInk }) {
     val at by animateFloatAsState(options.indexOf(chosen).coerceAtLeast(0).toFloat(),
-        tween(300, easing = Shape.swing), label = "seg")
+        spring(dampingRatio = 0.72f, stiffness = 420f), label = "seg")
+    val tone by androidx.compose.animation.animateColorAsState(thumb(chosen), tween(200), label = "segTone")
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -522,7 +525,7 @@ fun <T> Segment(options: List<T>, chosen: T, label: (T) -> String, onPick: (T) -
                 .heightIn(min = 36.dp)
                 .drawBehind {
                     val w = size.width / options.size
-                    drawRoundRect(Tone.teal, topLeft = androidx.compose.ui.geometry.Offset(w * at, 0f),
+                    drawRoundRect(tone, topLeft = androidx.compose.ui.geometry.Offset(w * at, 0f),
                         size = androidx.compose.ui.geometry.Size(w, size.height),
                         cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
                 },
@@ -538,7 +541,7 @@ fun <T> Segment(options: List<T>, chosen: T, label: (T) -> String, onPick: (T) -
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(labels[i], style = base.copy(fontSize = fit.size, lineHeight = 1.15.em,
-                        color = if (o == chosen) Tone.tealInk else Tone.textMuted),
+                        color = if (o == chosen) ink(o) else Tone.textMuted),
                         maxLines = fit.lines, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -646,6 +649,11 @@ fun Field(
     keyboard: KeyboardType = KeyboardType.Text,
     /** More than one makes it a box of that many lines, scrolled inside. */
     lines: Int = 1,
+    icon: ImageVector? = null,
+    /** At its end, inside it: a button for what is typed. */
+    end: (@Composable () -> Unit)? = null,
+    /** The keyboard's own Done. */
+    onDone: (() -> Unit)? = null,
 ) {
     var shown by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -660,6 +668,10 @@ fun Field(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val style = (if (mono) TextStyle(fontFamily = Mono) else Type.body).copy(color = Tone.text)
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(17.dp), tint = Tone.textOff)
+            Spacer(Modifier.width(11.dp))
+        }
         Box(Modifier.weight(1f).padding(vertical = 11.dp)
             .onFocusChanged { focused = it.hasFocus }) {
             if (value.isEmpty()) Text(placeholder, style = style.copy(color = Tone.textOff))
@@ -670,13 +682,18 @@ fun Field(
                 visualTransformation = if (secret && !shown) PasswordVisualTransformation()
                     else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType =
-                    if (secret) KeyboardType.Password else keyboard, autoCorrectEnabled = false),
+                    if (secret) KeyboardType.Password else keyboard, autoCorrectEnabled = false,
+                    imeAction = if (onDone == null) androidx.compose.ui.text.input.ImeAction.Unspecified
+                        else androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = onDone?.let { { it() } }),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         if (secret) {
             IconButton(if (shown) Glyph.eyeOff else Glyph.eye, if (shown) "Hide" else "Show",
                 { shown = !shown }, quiet = true, size = 36.dp)
+        } else if (end != null) {
+            end()
         } else {
             Spacer(Modifier.width(8.dp))
         }

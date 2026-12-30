@@ -97,7 +97,7 @@ func (*linePage) Open(string, time.Duration) (net.Conn, []byte, error) {
 	return nil, nil, errors.New("nothing is connected")
 }
 
-func (*linePage) Straight(string) bool { return true }
+func (*linePage) Decide(string) (Act, string) { return ToLine, "" }
 
 func (*linePage) Hosts() *Hosts { return nil }
 

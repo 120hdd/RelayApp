@@ -101,7 +101,7 @@ func (b wayBackend) Open(target string, timeout time.Duration) (net.Conn, []byte
 	return b.w.Open(target, timeout)
 }
 
-func (wayBackend) Straight(string) bool { return false }
+func (wayBackend) Decide(string) (Act, string) { return ToExit, "" }
 
 func (wayBackend) DialStraight(context.Context, string, time.Duration) (net.Conn, error) {
 	return nil, errors.New("nothing goes around the way out here")

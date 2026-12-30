@@ -77,9 +77,9 @@ type Client struct {
 	// closing it is a no-op - but it is held the same way.)
 	server core.ServerWay
 
-	// Which connections go around the exit, as SetSplit last decided -
-	// applied to each tunnel as it starts. nil for none.
-	split *core.Split
+	// What goes around the exit and what goes nowhere, as SetRules last
+	// decided - applied to each tunnel as it starts. nil for neither.
+	rules *core.Rules
 
 	// The proxy sharing the way out with the LAN, nil when off. See
 	// lanproxy.go; stopped with the tunnel it borrows from.
@@ -519,7 +519,7 @@ func (c *Client) StartTunnel(fd int, mtu int, addr, name, provider, file string)
 	if err != nil {
 		return err
 	}
-	t.SetSplit(c.split)
+	t.SetRules(c.rules)
 	c.tunnel = t
 	// So that anything this app fetches for itself - a provider server list,
 	// a sign-in - goes through the tunnel rather than around it. It would
@@ -553,7 +553,7 @@ func (c *Client) StartServerTunnel(fd int, mtu int, cfg *ServerConfig) error {
 		srv.Close()
 		return err
 	}
-	t.SetSplit(c.split)
+	t.SetRules(c.rules)
 	c.tunnel = t
 	c.server = srv
 	core.SetLive(srv)

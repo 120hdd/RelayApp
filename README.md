@@ -100,7 +100,9 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 
 - **Block internet if it drops**, the kill switch (under Routing, on by default): if the connection drops, your internet is blocked so your real address doesn't leak.
 - **Internet only through Relay** (off by default): a stricter version. With it on, you have no internet at all unless Relay is connected, even after a restart. If you are not sure you need it, you don't.
-- **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Turning it on also turns on Leak protection, so your internet provider is not asked about the sites you open.
+- **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Setting it to **Direct** also turns on Leak protection, so your internet provider is not asked about the sites you open.
+- **A rule for each program or site** (**Settings → Routing**): each one is set to **Relay**, **Direct** (your own connection) or **Blocked**. **Everything else** says where the rest goes. Torrent programs have a rule of their own: set to Direct, the other people in a torrent see your real address.
+- **Block ads and trackers** (off by default, under **Settings → Routing**): blocks known ad and tracker addresses. Ads inside YouTube and Instagram stay, because they come from the same place as the videos. If a page breaks, open **What went where → Blocked** and press **Allow** next to the address it needs.
 - **Share this connection:** lets a phone or laptop on the same Wi-Fi use your computer's connection. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
 - **Connect when Relay opens** (off by default, in **Settings**, also on Android): Relay connects to the last place you picked as soon as you open it.
@@ -118,7 +120,7 @@ On an Android phone there is a log as well: the pulse icon at the top, then **Lo
 - Try another country.
 - With Surfshark, if you pasted the login, make sure it was the Service credentials and not your email.
 - If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), choose **Proxy** under **Settings → Proxy → Your own proxy**, pick its type (HTTP or SOCKS5) and enter its port.
-- If the servers themselves are blocked but your other proxy works, set **Use it for** to **Everything** in the same place. Relay then reaches the servers through it.
+- If the servers themselves are blocked but your other proxy works, set **Use it for** to **Servers too** in the same place. Relay then reaches the servers through it.
 
 ### If your whole internet is stuck off
 
@@ -146,7 +148,9 @@ Tap **Change** to pick another country.
 
 ### Useful settings
 
-- **Iranian apps direct:** under **Settings → Routing**, set Split tunnel to **Except these** and turn on **Iranian sites and apps**. Banking, ride-hailing and similar apps dislike VPNs, and this lets them use your normal connection. You can add any other app by hand.
+- **Iranian apps direct:** under **Settings → Routing**, set **Iranian sites and apps** to **Direct**. Banking, ride-hailing and similar apps dislike VPNs, and this lets them use your normal connection.
+- **A rule for each app or site**, in the same place: **Relay**, **Direct** or **Blocked**. Blocking an app takes Android 10 or newer.
+- **Block ads and trackers** (off by default), in the same place. It covers what goes through Relay, not an app set to Direct. Ads inside YouTube and Instagram stay. If a page breaks, open **What went where → Blocked** and press **Allow**.
 - **If the connection drops:** under **Routing**, the **If it drops** section takes you to Android's own VPN settings. Turn on **Always-on VPN** and **Block connections without VPN**, so the phone never goes online without Relay.
 - **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Geo spoof:** moves your phone's location to the country you are connected to. You have to select Relay once as the mock location app in Developer options; the app walks you there.
@@ -328,5 +332,6 @@ From the Linux terminal, see [the proxy and your own tunnel](linux/README.md#the
 - [Desktop app internals and building it](app/README.md)
 - [Linux from the terminal](linux/README.md)
 - [Privacy](PRIVACY.md)
+- The list of ads and trackers is [HaGeZi's Multi Light](https://github.com/hagezi/dns-blocklists), under the [GPL 3.0](lists/ads-LICENSE.txt)
 - [Cloudflare / Patt diagnostic](docs/patt-diagnostic.md), an isolated Xray experiment
 - [PattN reference A/B diagnostic](docs/patt-reference-ab.md), which compares the PattN Xray engine with official Xray

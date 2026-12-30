@@ -22,7 +22,9 @@ func TestListenLoopbackIsLoopbackOnly(t *testing.T) {
 // The backend is the exit and nothing else: nothing goes around it.
 func TestExitBackendSendsNothingStraight(t *testing.T) {
 	b := NewExitBackend(NewExit("192.0.2.1", "x.example", "u", "p"))
-	if b.Straight("aparat.com") || b.Straight("10.0.0.1") {
+	name, _ := b.Decide("aparat.com")
+	addr, _ := b.Decide("10.0.0.1")
+	if name != ToExit || addr != ToExit {
 		t.Fatal("an exit backend sent a destination around its exit")
 	}
 	if b.Hosts() != nil {

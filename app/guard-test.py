@@ -11,6 +11,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import guard  # noqa: E402
+import split  # noqa: E402
 import tun    # noqa: E402
 
 
@@ -80,15 +81,16 @@ def test_open_browsers():
 
 
 def test_tunnel_rule():
-    rules = {'mode': 'bypass', 'names': ['digikala.com'], 'nets': ['5.0.0.0/8'],
-             'apps': ['Brave.exe'], 'guardUdp': list(guard.BROWSERS)}
+    rules = dict(split.rules({'sites': {'digikala.com': 'line', '5.0.0.0/8': 'line'},
+                              'apps': {'Brave.exe': 'line'}}),
+                 guardUdp=list(guard.BROWSERS))
     route = tun.build_config(8877, split_rules=rules)['route']['rules']
     guarded = [r for r in route if r.get('network') == 'udp' and r.get('process_name')]
     assert len(guarded) == 1, route
     assert 'chrome.exe' in guarded[0]['process_name']
     assert 'brave.exe' not in guarded[0]['process_name'], 'a browser sent around on purpose'
     # Before the rule that sends the Iranian ranges straight out.
-    straight = next(i for i, r in enumerate(route) if r.get('ip_cidr'))
+    straight = next(i for i, r in enumerate(route) if 'ip_cidr' in json.dumps(r))
     assert route.index(guarded[0]) < straight
     no_guard = tun.build_config(8877, split_rules=dict(rules, guardUdp=[]))['route']['rules']
     assert not [r for r in no_guard if r.get('network') == 'udp' and r.get('process_name')]

@@ -52,12 +52,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.Device
 import com.erelay.relay.MainActivity
+import com.erelay.relay.data.Act
 import com.erelay.relay.data.InstalledApp
 import com.erelay.relay.data.PROVIDERS
 import com.erelay.relay.data.QUICK
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
-import com.erelay.relay.data.SplitMode
 import com.erelay.relay.link.LinkAddress
 import com.erelay.relay.link.LinkPayload
 import com.erelay.relay.link.LinkServer
@@ -75,7 +75,7 @@ import kotlinx.coroutines.withContext
 
 /** The pages of the television's settings, in the order they are listed. */
 enum class TvPage(val title: String) {
-    ACCOUNTS("Accounts"), SERVERS("Servers"), SPLIT("Split tunnel"), SHARE("Share"), TV("This TV"), ABOUT("About")
+    ACCOUNTS("Accounts"), SERVERS("Servers"), ROUTING("Routing"), SHARE("Share"), TV("This TV"), ABOUT("About")
 }
 
 /**
@@ -88,7 +88,7 @@ fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onSurfshark: 
                onClose: () -> Unit) {
     var page by remember { mutableStateOf(start) }
     var inside by remember { mutableStateOf(false) }
-    // A page of a page: a provider, the apps of the split tunnel, the problem report.
+    // A page of a page: a provider, the apps and their rules, the problem report.
     var deeper by remember { mutableStateOf("") }
     // The provider whose page was open last, for coming back to its row.
     var last by remember { mutableStateOf("") }
@@ -135,7 +135,7 @@ fun TvSettings(core: RelayCore, start: TvPage, onLink: () -> Unit, onSurfshark: 
             when (page) {
                 TvPage.ACCOUNTS -> AccountsPage(core, onLink, onSurfshark, last, opened) { last = it; deeper = it }
                 TvPage.SERVERS -> ServersPage(core)
-                TvPage.SPLIT -> SplitPage(core, opened) { deeper = "apps" }
+                TvPage.ROUTING -> RoutingPage(core, opened) { deeper = "apps" }
                 TvPage.SHARE -> SharePage(core)
                 TvPage.TV -> TvPageItself(core)
                 TvPage.ABOUT -> AboutPage(core, opened) { deeper = "report" }
@@ -212,40 +212,56 @@ private fun ServersPage(core: RelayCore) {
 }
 
 @Composable
-private fun SplitPage(core: RelayCore, opened: FocusRequester, onApps: () -> Unit) {
-    val plan by core.split.collectAsStateWithLifecycle()
+private fun RoutingPage(core: RelayCore, opened: FocusRequester, onApps: () -> Unit) {
+    val plan by core.rules.collectAsStateWithLifecycle()
     val guard by core.webrtcGuard.collectAsStateWithLifecycle()
-    val pending by core.splitPending.collectAsStateWithLifecycle()
-    val say = mapOf(SplitMode.OFF to ("Everything through Relay" to "no exceptions"),
-        SplitMode.BYPASS to ("Everything except the list" to "what is listed goes straight out"),
-        SplitMode.ONLY to ("Only the list" to "the rest goes straight out"))
-    SplitMode.entries.forEach { m ->
-        val on = plan.mode == m
-        TvRow(say.getValue(m).first, note = say.getValue(m).second, end = {
-            Box(Modifier.size(20.dp).clip(CircleShape).background(if (on) Tone.teal else Tone.wash.copy(alpha = 0.15f)),
-                contentAlignment = androidx.compose.ui.Alignment.Center) {
-                if (on) Icon(Glyph.check, "chosen", Modifier.size(13.dp), tint = Tone.tealInk)
-            }
-        }) { core.setSplitMode(m) }
-    }
+    val pending by core.rulesPending.collectAsStateWithLifecycle()
+    val conn by core.conn.collectAsStateWithLifecycle()
+    val traffic by core.traffic.collectAsStateWithLifecycle()
+    val names by produceState(0) { value = core.adsCount() }
+    TvAct("Everything else", "what no rule below is about", plan.rest, listOf(Act.RELAY, Act.LINE)) { core.setRest(it) }
+    TvSwitch("Ads and trackers", com.erelay.relay.ui.adsSaid(plan.ads, conn.mode == com.erelay.relay.data.Mode.ON,
+        traffic.blocks, names).let { if (plan.ads) it else "blocked, except inside YouTube" }, plan.ads) { core.setAds(it) }
     Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth().height(1.dp).background(Tone.line))
-    val use = plan.mode != SplitMode.OFF
-    TvSwitch("Iranian sites and apps", listOfNotNull("banks, shops and apps that refuse a foreign address",
+    TvAct("Iranian sites and apps", listOfNotNull("banks, shops and apps that refuse a foreign address",
         plan.iranOwn.size.takeIf { it > 0 }?.let { "$it added" },
-        plan.iranOff.size.takeIf { it > 0 }?.let { "$it taken out" }).joinToString(" · "), plan.iran, enabled = use) {
-        core.setSplitIran(it) }
-    TvRow("Apps", Modifier.focusRequester(opened), note = if (plan.apps.isEmpty()) "none chosen" else "${plan.apps.size} chosen", enabled = use, end = {
+        plan.iranOff.size.takeIf { it > 0 }?.let { "$it taken out" }).joinToString(" · "), plan.iran,
+        listOf(Act.RELAY, Act.LINE, Act.OFF)) { core.setIran(it) }
+    TvAct("Torrent apps", if (plan.torrents == Act.LINE) "others in the torrent see your address" else
+        "LibreTorrent, Flud and others", plan.torrents,
+        listOfNotNull(Act.LINE, Act.BLOCK.takeIf { appBlock }, Act.OFF)) { core.setTorrents(it) }
+    TvRow("Apps", Modifier.focusRequester(opened), note = when (plan.apps.size) {
+        0 -> "no rules yet"; 1 -> "1 rule"; else -> "${plan.apps.size} rules" }, end = {
         Icon(Glyph.chevRight, null, Modifier.size(18.dp), tint = Tone.textOff) }, onClick = onApps)
     TvSwitch("Leak protection", "no app's UDP goes around the exit", guard) { core.setWebrtcGuard(it) }
     TvSaid(when {
         pending -> "Changed while connected: used from the next connect."
-        !use -> "Choose one of the two lists to use what is dimmed here."
-        use && plan.empty -> "Nothing is listed, so everything still goes through Relay."
-        plan.iran && use -> leakSaid(guard, plan.mode).removeSuffix(" Turn it on in Settings.")
-        plan.domains.isNotEmpty() -> "${plan.domains.size} sites of your own came from the phone."
-        else -> "The sites themselves are edited on the phone and sent with Link."
+        plan.empty -> "No rule sends anything through Relay, so everything still goes through it."
+        plan.iran == Act.LINE -> leakSaid(guard, plan.rest).removeSuffix(" Turn it on in Settings.")
+        plan.sites.isNotEmpty() -> "${plan.sites.size} rules for sites came from the phone."
+        else -> "Rules for single sites are made on the phone and sent with Link."
     })
 }
+
+/**
+ * A rule on a row: OK goes to the next thing it can do. Not right as well: that
+ * is how the page is entered, and one press too many would change a rule.
+ */
+@Composable
+private fun TvAct(title: String, note: String, act: Act?, acts: List<Act>, modifier: Modifier = Modifier,
+                  none: Boolean = false, onPick: (Act) -> Unit) {
+    TvRow(title, modifier, note, end = {
+        com.erelay.relay.ui.ActDot(act.takeIf { !none || it != Act.OFF })
+        Spacer(Modifier.width(10.dp))
+        // As wide as the longest, so the dots stay under each other.
+        Text(if (none && (act == null || act == Act.OFF)) "No rule" else (act ?: Act.OFF).label,
+            style = TvType.note.copy(color = if (act == null || act == Act.OFF) Tone.textMuted else Tone.text),
+            maxLines = 1, modifier = Modifier.width(84.dp))
+    }) { onPick(acts[(acts.indexOf(act) + 1) % acts.size]) }
+}
+
+/** Whose app a connection is, Android says from 10 on: below it none can be blocked. */
+private val appBlock = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
 @Composable
 private fun TvPageItself(core: RelayCore) {
@@ -323,16 +339,16 @@ private fun AboutPage(core: RelayCore, opened: FocusRequester, onReport: () -> U
         "3DEP, SRTM and GMTED2010, NOAA ETOPO1, ArcticDEM (NSF), the EU's Copernicus EU-DEM, INEGI 2016, " +
         "\u00a9 Commonwealth of Australia (Geoscience Australia) 2017, \u00a9 offene Daten \u00d6sterreichs (DGM), " +
         "Open Government Licence Canada, \u00a9 Land Information New Zealand 2011, \u00a9 Kartverket and " +
-        "\u00a9 Environment Agency 2015.", style = TvType.note.copy(fontSize = 14.sp, lineHeight = 19.sp, color = Tone.textOff),
+        "\u00a9 Environment Agency 2015. The list of ads and trackers is HaGeZi's Multi Light, under the GPL 3.0.", style = TvType.note.copy(fontSize = 14.sp, lineHeight = 19.sp, color = Tone.textOff),
         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 26.dp))
 }
 
-/** The split tunnel's apps, the chosen ones first. Laid out once, so none jumps from under the remote. */
+/** The apps and their rules, those with one first. Laid out once, so none jumps from under the remote. */
 @Composable
 private fun TvApps(core: RelayCore) {
-    val plan by core.split.collectAsStateWithLifecycle()
+    val plan by core.rules.collectAsStateWithLifecycle()
     val apps by produceState<List<InstalledApp>?>(null) {
-        value = core.installedApps().let { all -> val on = core.split.value.apps
+        value = core.installedApps().let { all -> val on = core.rules.value.apps
             all.sortedWith(compareBy({ it.pkg !in on }, { it.label.lowercase() })) }
     }
     val first = remember { FocusRequester() }
@@ -341,17 +357,17 @@ private fun TvApps(core: RelayCore) {
         Column(Modifier.width(330.dp).padding(start = TV_SIDE, top = TV_TOP + 8.dp)) {
             Text("Apps", style = TvType.big)
             Spacer(Modifier.height(12.dp))
-            Text(if (plan.mode == SplitMode.ONLY) "The apps switched on go through Relay. The rest go straight out."
-                else "The apps switched on go straight out, not through Relay.", style = TvType.body)
+            Text("OK changes what an app does. One without a rule goes where everything else goes.",
+                style = TvType.body)
         }
         LazyColumn(Modifier.weight(1f).fillMaxHeight(),
             contentPadding = PaddingValues(start = 40.dp, end = TV_SIDE, top = TV_TOP, bottom = TV_TOP)) {
             if (apps == null) item { TvSaid("Reading the apps…") }
             items(apps.orEmpty(), key = { it.pkg }) { a ->
-                val on = a.pkg in plan.apps
-                TvSwitch(a.label, if (a.iranian && plan.iran) "on the Iranian list already" else "", on,
-                    if (a.pkg == apps?.firstOrNull()?.pkg) Modifier.focusRequester(first) else Modifier) {
-                    core.setSplitApp(a.pkg, it) }
+                TvAct(a.label, a.preset(plan), plan.apps[a.pkg] ?: Act.OFF,
+                    listOfNotNull(Act.OFF, Act.RELAY, Act.LINE, Act.BLOCK.takeIf { appBlock }),
+                    if (a.pkg == apps?.firstOrNull()?.pkg) Modifier.focusRequester(first) else Modifier, none = true) {
+                    core.setApp(a.pkg, it.takeIf { act -> act != Act.OFF }) }
             }
         }
     }

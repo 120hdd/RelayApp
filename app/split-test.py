@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Split tunnelling on Windows: the rules, the adapter's config built from
-them, and the worker deciding a connection by them.
+"""The rules on the desktop: what is kept of them, the adapter's config built
+from them, and the worker deciding a connection by them. What they have to
+answer is rules-test.py's. Some are written here the way they were kept
+before 0.6 (mode, domains), which has to go on being read.
 
     python app/split-test.py
 
-The phone's core (mobile/core/split.go) keeps the same rules; the entries
-below are the ones its test normalises, so the two cannot drift apart
+The phone's core (mobile/core/split.go) reads a typed entry the same way; the
+ones below are the ones its test normalises, so the two cannot drift apart
 without one of them failing.
 """
 import importlib.util
@@ -66,27 +68,43 @@ def test_programs_are_exe_names():
         raise AssertionError(bad)
 
 
+def straight(m, host, app=None):
+    return m.host(host, app) == 'line'
+
+
 def test_clean_keeps_what_it_can_and_says_what_it_could_not():
+    want = {'rest': 'relay', 'ads': False, 'iran': 'off', 'torrents': 'off',
+            'apps': {'telegram.exe': 'line'},
+            'sites': {'aparat.com': 'line', '1.0.0.0/8': 'line'},
+            'iranOff': [], 'iranAdd': []}
     cleaned, rejected = split.clean({
         'mode': 'bypass', 'iran': False,
         'apps': ['Telegram', 'telegram.exe'],
         'domains': ['https://Aparat.com/v', 'aparat.com', 'no such thing', '1.2.3.4/8']})
-    assert cleaned == {'mode': 'bypass', 'iran': False, 'apps': ['telegram.exe'],
-                       'domains': ['aparat.com', '1.0.0.0/8'], 'iranOff': [],
-                       'iranAdd': []}, cleaned
+    assert cleaned == want, cleaned
     assert rejected == ['no such thing'], rejected
-    assert split.clean({'mode': 'sometimes'})[0]['mode'] == 'off'
-    assert split.clean(None)[0] == {'mode': 'off', 'iran': True, 'apps': [], 'domains': [],
-                                    'iranOff': [], 'iranAdd': []}
+    cleaned, rejected = split.clean({
+        'rest': 'elsewhere', 'ads': 1, 'iran': 'block', 'torrents': 'relay',
+        'apps': {'Telegram': 'block', 'telegram.exe': 'line', 'x': 'whatever'},
+        'sites': {'https://Aparat.com/v': 'relay', 'no such thing': 'line'}})
+    assert cleaned == dict(want, ads=True, apps={'telegram.exe': 'block', 'x.exe': 'off'},
+                           sites={'aparat.com': 'relay'}), cleaned
+    assert rejected == ['no such thing'], rejected
+    assert split.clean({'mode': 'sometimes', 'domains': ['a.com']})[0]['sites'] == {'a.com': 'off'}
+    fresh = split.clean(None)[0]
+    assert fresh == dict(want, iran='line', apps={}, sites={}), fresh
+    assert split.clean(fresh) == (fresh, []), 'read again, it is the same'
 
 
 def test_nothing_to_decide_is_off():
     assert split.rules({'mode': 'off', 'iran': False}) is None
     # "Only" an empty list would carry nothing at all; it carries everything.
     assert split.rules({'mode': 'only', 'iran': False}) is None
+    assert split.rules({'rest': 'line', 'sites': {'a.com': 'off'}}) is None
     r = split.rules({'mode': 'only', 'iran': False, 'apps': ['a.exe']})
-    assert r == {'mode': 'only', 'names': [], 'nets': [], 'apps': ['a.exe'],
-                 'smart': False, 'iranNets': []}, r
+    assert r == {'rest': 'line', 'ads': False, 'names': {}, 'nets': [],
+                 'apps': {'a.exe': 'relay'}, 'iran': None, 'iranNames': [],
+                 'iranNets': [], 'smart': False}, r
 
 
 def test_leak_protection_asks_the_line_nothing():
@@ -94,9 +112,8 @@ def test_leak_protection_asks_the_line_nothing():
     # resolvers; with leak protection on it is gone, the lists stay.
     r = split.rules({'mode': 'off', 'iran': True})
     p = split.private(r)
-    assert r['smart'] and not p['smart'] and p['iranNets'] == []
-    assert p['names'] == r['names'] and p['nets'] == r['nets']
-    assert split.Matcher(p).straight('shaparak.ir')
+    assert r['smart'] and not p['smart'] and p == dict(r, smart=False)
+    assert straight(split.Matcher(p), 'shaparak.ir')
     assert split.private(None) is None
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, 'split.json')
@@ -115,22 +132,21 @@ def test_iran_direct_is_on_by_default():
     # on the list, the user's own list waiting, and the line's DNS asked.
     r = split.rules({'mode': 'off', 'iran': True, 'apps': ['a.exe'],
                      'domains': ['example.com']})
-    assert r['mode'] == 'bypass' and r['smart'], r
-    assert r['apps'] == [] and 'example.com' not in r['names'], r
-    assert 'ir' in r['names'] and r['iranNets'] and set(r['iranNets']) <= set(r['nets'])
+    assert r['rest'] == 'relay' and r['iran'] == 'line' and r['smart'], r
+    assert not r['apps'] and not r['names'], r
+    assert 'ir' in r['iranNames'] and r['iranNets']
     assert split.rules(split.clean(None)[0])['smart']
     m = split.Matcher(r)
-    assert m.straight('shaparak.ir') and m.straight('2.144.1.1')
-    assert not m.straight('google.com')
+    assert straight(m, 'shaparak.ir') and straight(m, '2.144.1.1')
+    assert not straight(m, 'google.com')
     # "Except these" adds the user's list to Iran's; still smart.
     r = split.rules({'mode': 'bypass', 'iran': True, 'domains': ['example.com']})
     assert r['smart'] and 'example.com' in r['names'] and r['iranNets']
     # "Only these" keeps the old meaning: Iran is listed, and goes through.
     r = split.rules({'mode': 'only', 'iran': True})
-    assert r['mode'] == 'only' and not r['smart'] and r['iranNets'] == []
-    assert split.iran_direct({'mode': 'off'}) and not split.iran_direct(
-        {'mode': 'only', 'iran': True}) and not split.iran_direct(
-        {'mode': 'bypass', 'iran': False})
+    assert r['rest'] == 'line' and r['iran'] == 'relay' and not r['smart']
+    # A switch nobody has seen counts as on, as it did.
+    assert split.clean({'mode': 'off'})[0]['iran'] == 'line'
 
 
 def test_own_lines_join_the_iran_list():
@@ -142,10 +158,10 @@ def test_own_lines_join_the_iran_list():
     r = split.rules(s)
     assert '9.9.9.0/24' in r['iranNets'], 'a range counts for the DNS answer too'
     m = split.Matcher(r)
-    assert m.straight('www.my-site.com') and m.straight('9.9.9.200')
-    assert not m.straight('9.9.8.1') and not m.straight('my-site.com.evil.net')
+    assert straight(m, 'www.my-site.com') and straight(m, '9.9.9.200')
+    assert not straight(m, '9.9.8.1') and not straight(m, 'my-site.com.evil.net')
     # "Only these" reads the same list the other way round.
-    assert not split.Matcher(split.rules(dict(s, mode='only'))).straight('my-site.com')
+    assert not straight(split.Matcher(split.rules(dict(s, mode='only'))), 'my-site.com')
     # With the switch off the whole list is out, theirs included.
     assert split.rules(dict(s, iran=False)) is None
 
@@ -172,9 +188,9 @@ def test_iran_preset():
     assert counts['domains'] >= 20 and counts['ranges'] >= 1000, counts
     m = split.Matcher(split.rules({'mode': 'bypass', 'iran': True}))
     for host in ('shaparak.ir', 'www.digikala.com', 'aparat.com', '2.144.1.1'):
-        assert m.straight(host), host
+        assert straight(m, host), host
     for host in ('google.com', 'telegram.org', 'irish.com', '1.1.1.1'):
-        assert not m.straight(host), host
+        assert not straight(m, host), host
 
 
 def test_direction():
@@ -182,10 +198,10 @@ def test_direction():
                                     'domains': ['a.com'], 'apps': ['x.exe']}))
     only = split.Matcher(split.rules({'mode': 'only', 'iran': False,
                                       'domains': ['a.com'], 'apps': ['x.exe']}))
-    assert by.straight('w.a.com') and not by.straight('b.com')
-    assert by.straight('b.com', 'X.exe')
-    assert not only.straight('w.a.com') and only.straight('b.com')
-    assert not only.straight('b.com', 'x.exe')
+    assert straight(by, 'w.a.com') and not straight(by, 'b.com')
+    assert straight(by, 'b.com', 'X.exe')
+    assert not straight(only, 'w.a.com') and straight(only, 'b.com')
+    assert not straight(only, 'b.com', 'x.exe')
 
 
 def rule_with(rules, key):
@@ -202,11 +218,13 @@ def test_adapter_bypass():
     assert rules[1]['action'] == 'hijack-dns'
     apps = rule_with(rules, 'process_name')[0]
     assert apps['process_name'] == ['telegram.exe'] and apps['outbound'] == 'direct'
-    dest = rule_with(rules, 'domain_suffix')[0]
-    assert 'example.org' in dest['domain_suffix'] and 'ir' in dest['domain_suffix']
-    assert len(dest['ip_cidr']) > 1000 and dest['outbound'] == 'direct'
+    own, iran = rule_with(rules, 'domain_suffix')
+    assert own['domain_suffix'] == ['example.org'] and 'ir' in iran['domain_suffix']
+    dest = rule_with(rules, 'ip_cidr')[0]
+    assert len(dest['ip_cidr']) > 1000
+    assert {own['outbound'], iran['outbound'], dest['outbound']} == {'direct'}
     # Listed UDP goes straight out; everything else UDP is still refused,
-    # and only after the split rules have had their say.
+    # and only after the rules have had their say.
     assert rules[-1] == {'network': 'udp', 'action': 'reject'}
     assert rules.index(dest) < len(rules) - 1
     assert c['route']['final'] == 'proxy'
@@ -238,6 +256,27 @@ def test_adapter_without_split_is_unchanged():
     assert c['route']['rules'][0] == {'port': 53, 'action': 'hijack-dns'}
     assert c['route']['final'] == 'proxy'
     assert [s['tag'] for s in c['dns']['servers']] == ['dns-remote', 'dns-direct']
+    assert 'rule_set' not in c['route']
+
+
+def test_adapter_refuses_what_is_blocked():
+    r = split.with_ads(split.rules({'ads': True, 'apps': {'a.exe': 'block'},
+                                    'sites': {'example.org': 'block'}}), 'C:/x/ads.json')
+    c = tun.build_config(9090, split_rules=r, line_resolver='192.168.1.1')
+    refused = [x for x in c['route']['rules'] if x.get('no_drop')]
+    # Without no_drop sing-box stops answering after fifty in half a minute,
+    # and a page full of ads would sit waiting for them.
+    assert [x.get('process_name') or x.get('domain_suffix') or x.get('rule_set')
+            for x in refused] == [['a.exe'], ['example.org'], 'ads'], refused
+    assert c['route']['rule_set'] == [{'type': 'local', 'tag': 'ads',
+                                       'format': 'source', 'path': 'C:/x/ads.json'}]
+    # Lookups for them go to the worker, on the loopback, which says no.
+    assert {x['server'] for x in c['dns']['rules']} == {'dns-blocked'}
+    assert [s for s in c['dns']['servers'] if s['tag'] == 'dns-blocked'] == [
+        {'type': 'udp', 'tag': 'dns-blocked', 'server': '127.0.0.1', 'server_port': 9090}]
+    # A list that could not be written is no list, not a config sing-box refuses.
+    c = tun.build_config(9090, split_rules=split.with_ads(r, None))
+    assert 'rule_set' not in c['route'] and 'rule_set' not in json.dumps(c['route']['rules'])
 
 
 def load_worker():
@@ -250,6 +289,7 @@ def load_worker():
 
 def test_worker_asks_the_line_only_with_the_iran_switch():
     px = load_worker()
+    straight = lambda rules, host: rules.decide(host) == 'line'
     answers = {'cdn-iran.example': '2.144.1.1', 'foreign.example': '8.8.8.8',
                'sink.example': '10.10.34.35'}
     asked = []
@@ -270,22 +310,22 @@ def test_worker_asks_the_line_only_with_the_iran_switch():
         rules._set(split.rules({'mode': 'off', 'iran': True}))
         assert rules.smart
         # An Iranian answer from the line goes straight; once asked, kept.
-        assert rules.straight('cdn-iran.example')
-        assert rules.straight('CDN-IRAN.example.')
+        assert straight(rules, 'cdn-iran.example')
+        assert straight(rules, 'CDN-IRAN.example.')
         assert asked.count('cdn-iran.example') == 1, asked
         # Foreign, Iran's filtering address, unknown, too slow: the exit.
         for host in ('foreign.example', 'sink.example', 'nope.example',
                      'slow.example'):
-            assert not rules.straight(host), host
+            assert not straight(rules, host), host
         # Listed things and addresses are decided without asking anybody.
         n = len(asked)
-        assert rules.straight('shaparak.ir') and rules.straight('2.144.9.9')
-        assert not rules.straight('1.1.1.1')
+        assert straight(rules, 'shaparak.ir') and straight(rules, '2.144.9.9')
+        assert not straight(rules, '1.1.1.1')
         assert len(asked) == n, asked
         # The switch off: nothing is looked up at all.
         rules._set(split.rules({'mode': 'bypass', 'iran': False,
                                 'domains': ['example.org']}))
-        assert not rules.smart and not rules.straight('cdn-iran.example2')
+        assert not rules.smart and not straight(rules, 'cdn-iran.example2')
         # "Only these" never asks either.
         rules._set(split.rules({'mode': 'only', 'iran': True}))
         assert not rules.smart
@@ -320,21 +360,22 @@ def test_adapter_asks_the_line_first_with_the_iran_switch():
 
 def test_worker_reads_the_file_and_rereads_it():
     px = load_worker()
+    straight = lambda rules, host: rules.decide(host) == 'line'
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, 'split.json')
         rules = px.SplitRules(path)
-        assert not rules.straight('aparat.com'), 'no file is off'
+        assert not straight(rules, 'aparat.com'), 'no file is off'
         split.write_worker_file({'mode': 'bypass', 'iran': True}, path)
         rules.checked = 0
-        assert rules.straight('www.aparat.com') and rules.straight('2.144.1.1')
-        assert not rules.straight('google.com')
+        assert straight(rules, 'www.aparat.com') and straight(rules, '2.144.1.1')
+        assert not straight(rules, 'google.com')
         split.write_worker_file(None, path)
         rules.checked = 0
-        assert not rules.straight('www.aparat.com'), 'the adapter is deciding'
+        assert not straight(rules, 'www.aparat.com'), 'the adapter is deciding'
         with open(path, 'w') as f:
             f.write('{half')
         rules.checked = 0
-        assert not rules.straight('www.aparat.com'), 'unreadable is off'
+        assert not straight(rules, 'www.aparat.com'), 'unreadable is off'
 
 
 def test_worker_names_every_program_in_a_burst():
@@ -446,7 +487,7 @@ def test_our_own_check_always_asks_the_exit():
         client.close()
     px.serve_straight = straight
     try:
-        px.SPLIT._set({'mode': 'only', 'names': ['example.com']})
+        px.SPLIT._set({'rest': 'line', 'names': {'example.com': 'relay'}})
 
         class Eng:
             port = server.getsockname()[1]
@@ -506,6 +547,77 @@ def test_meter_counts_the_exit_not_the_line():
     ka.going_to('example.org:443')
     ka.moved('up', 10)
     assert px.METER['up'] - up == 110, px.METER
+
+
+def test_what_is_blocked_goes_nowhere_and_is_counted():
+    """By each of the three ways a program asks, with an exit that fails the
+    test if it is asked. A request on a connection kept open counts too."""
+    px = load_worker()
+
+    class NoExit:
+        auth = ''
+
+        def take(self):
+            raise AssertionError('the exit was asked for a blocked site')
+
+    def said(first, rest, serve):
+        a, b = socket.socketpair()
+        b = px.Pushback(b, first) if serve is px.serve_socks else b
+        args = ((b, NoExit(), True, px.Carried(app='x.exe', pid=9)) if serve is px.serve_socks
+                else (b, NoExit(), True, first, px.Carried(app='x.exe', pid=9)))
+        t = threading.Thread(target=serve, args=args, daemon=True)
+        t.start()
+        a.settimeout(5)
+        a.sendall(rest)
+        got = b''
+        try:
+            while chunk := a.recv(4096):
+                got += chunk
+        except ConnectionError:
+            pass
+        a.close()
+        t.join(5)
+        return got
+
+    px.SPLIT._set({'names': {'ads.example': 'block'}})
+    assert said(b'C', b'ONNECT x.ads.example:443 HTTP/1.1\r\n\r\n',
+                px.serve_http).startswith(b'HTTP/1.1 403')
+    assert said(b'G', b'ET http://ads.example/a HTTP/1.1\r\nHost: ads.example\r\n\r\n',
+                px.serve_http).startswith(b'HTTP/1.1 403')
+    name = b'ads.example'
+    got = said(b'\x05', b'\x01\x00\x05\x01\x00\x03' + bytes([len(name)]) + name + b'\x01\xbb',
+               px.serve_socks)
+    assert got[:2] == b'\x05\x00' and got[2:4] == b'\x05\x02', got
+    rows, total = px.LEDGER.snapshot(100)
+    assert px.LEDGER.blocks == 3 and total == 2, rows
+    assert [(r['host'], r['app'], r['hits'], r['blocked']) for r in rows] == [
+        ('ads.example', 'x.exe', 2, True), ('x.ads.example', 'x.exe', 1, True)], rows
+
+    class Up:
+        sent = b''
+
+        def sendall(self, data):
+            Up.sent += data
+
+    class Exit:
+        auth, authz = 'x', staticmethod(lambda: 'x')
+    reqs = px.Requests(Up(), Exit(), px.Carried())
+    ask = b'GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n'
+    assert reqs.feed(ask % (b'fine.example', b'fine.example'))
+    assert reqs.feed(ask % (b'also.example', b'also.example'))
+    assert reqs.feed(ask % (b'ads.example', b'ads.example')) is False
+    assert b'also.example' in Up.sent and b'ads.example' not in Up.sent
+
+
+def test_no_such_name():
+    px = load_worker()
+    ask = b'\x12\x34\x01\0\0\1\0\0\0\0\0\1' + b'\3ads\7example\0' + b'\0\1\0\1'
+    name, said = px.BlockedNames.answer(ask + b'\0\0\x29\4\xd0\0\0\0\0\0\0')
+    assert name == 'ads.example'
+    assert said == b'\x12\x34\x81\x83\0\1' + bytes(6) + ask[12:], said
+    for bad in (b'', ask[:11], ask[:-3], b'\x12\x34\x81' + ask[3:],
+                ask[:12] + b'\xc0\x0c\0\1\0\1'):
+        assert px.BlockedNames.answer(bad) is None, bad
 
 
 def test_tells_an_iranian_server_address():

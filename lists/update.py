@@ -15,7 +15,11 @@ is no registry of which .com belongs to an Iranian company, and a wrong
 guess there sends somebody's traffic the wrong way, so each line is one a
 person put there.
 
-Both apps read the same three files. The desktop reads them from here; the
+torrent-apps.txt and torrent-programs.txt, for the Torrent apps rule, are
+written by hand too. The list of ad and tracker names has a script of its
+own, ads.py.
+
+Both apps read the same files. The desktop reads them from here; the
 Android core cannot - Go embeds only what is inside its own module - so
 this script also copies them to mobile/core/lists, and a Go test fails if
 the copies drift from these.
@@ -38,7 +42,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 GO_COPY = os.path.join(ROOT, 'mobile', 'core', 'lists')
-FILES = ('iran-ipv4.txt', 'iran-domains.txt', 'iran-apps.txt')
+FILES = ('iran-ipv4.txt', 'iran-domains.txt', 'iran-apps.txt',
+         'torrent-apps.txt')
 
 SOURCE = 'https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-latest'
 

@@ -1,0 +1,161 @@
+{
+  "about": "What Relay's rules have to answer. Read by mobile/core/rules_test.go, app/rules-test.py (split.py's own Matcher, the worker and a real sing-box) so the phone and the desktop cannot disagree. An app is a word here; each test gives it a uid or a program's name. 'torrent' is an app on the torrent list. A name is what the connection announces, an ip where it goes.",
+  "sets": [
+    {
+      "say": "nothing set: everything through Relay",
+      "rules": {"rest": "relay"},
+      "cases": [
+        {"name": "github.com", "want": "relay"},
+        {"name": "cdn.yektanet.com", "want": "relay"},
+        {"ip": "2.144.1.1", "want": "relay"},
+        {"app": "one", "name": "digikala.com", "want": "relay"}
+      ]
+    },
+    {
+      "say": "the closest rule wins, and a rule means everything under it",
+      "rules": {"rest": "relay", "sites": {
+        "example.com": "block", "a.example.com": "relay", "b.a.example.com": "block",
+        "example.org": "line", "in.example.org": "relay", "waits.example.net": "off",
+        "9.0.0.0/8": "line", "9.9.0.0/16": "block", "9.9.9.9": "relay", "named.example.info": "line"}},
+      "cases": [
+        {"name": "example.com", "want": "block"},
+        {"name": "x.y.example.com", "want": "block"},
+        {"name": "a.example.com", "want": "relay"},
+        {"name": "z.a.example.com", "want": "relay"},
+        {"name": "b.a.example.com", "want": "block"},
+        {"name": "w.b.a.example.com", "want": "block"},
+        {"name": "notexample.com", "want": "relay"},
+        {"name": "example.com.evil.net", "want": "relay"},
+        {"name": "www.example.org", "want": "line"},
+        {"name": "x.in.example.org", "want": "relay"},
+        {"name": "waits.example.net", "want": "relay"},
+        {"ip": "9.1.2.3", "want": "line"},
+        {"ip": "9.9.1.1", "want": "block"},
+        {"ip": "9.9.9.9", "want": "relay"},
+        {"ip": "11.9.9.9", "want": "relay"},
+        {"name": "named.example.info", "ip": "9.9.1.1", "want": "line"},
+        {"name": "other.example.info", "ip": "9.9.1.1", "want": "block"}
+      ]
+    },
+    {
+      "say": "ads: the list blocks, and a rule of one's own beats it",
+      "rules": {"rest": "relay", "ads": true, "iran": "line",
+        "sites": {"static.yektanet.com": "relay", "najva.com": "line", "8.8.4.0/24": "line"}},
+      "cases": [
+        {"name": "yektanet.com", "want": "block"},
+        {"name": "cdn.yektanet.com", "want": "block"},
+        {"name": "static.yektanet.com", "want": "relay"},
+        {"name": "app.najva.com", "want": "line"},
+        {"name": "tapsell.ir", "want": "block"},
+        {"name": "divar.ir", "want": "line"},
+        {"name": "github.com", "want": "relay"},
+        {"name": "app-measurement.com", "ip": "8.8.4.4", "want": "line"},
+        {"name": "app-measurement.com", "ip": "8.8.8.8", "want": "block"}
+      ]
+    },
+    {
+      "say": "an app's own rule comes before a site's, a block before either",
+      "rules": {"rest": "relay", "ads": true, "iran": "line",
+        "apps": {"one": "relay", "two": "line", "three": "block", "four": "off"},
+        "sites": {"example.com": "block", "example.org": "line", "example.net": "relay"}},
+      "cases": [
+        {"app": "one", "name": "example.com", "want": "block"},
+        {"app": "one", "name": "example.org", "want": "relay"},
+        {"app": "one", "name": "divar.ir", "want": "relay"},
+        {"app": "one", "name": "cdn.yektanet.com", "want": "block"},
+        {"app": "two", "name": "github.com", "want": "line"},
+        {"app": "two", "name": "example.net", "want": "line"},
+        {"app": "two", "name": "example.com", "want": "block"},
+        {"app": "three", "name": "example.net", "want": "block"},
+        {"app": "three", "ip": "1.1.1.1", "want": "block"},
+        {"app": "four", "name": "github.com", "want": "relay"},
+        {"app": "four", "name": "divar.ir", "want": "line"},
+        {"name": "example.org", "want": "line"}
+      ]
+    },
+    {
+      "say": "Iranian sites go straight, less what was taken out, with what was put in, and one of them through Relay",
+      "rules": {"rest": "relay", "iran": "line", "iranOff": ["digikala.com", "2.144.0.0/14"],
+        "iranAdd": ["my-shop.example", "9.9.9.0/24"], "sites": {"news.ir": "relay", "2.176.1.1": "relay"}},
+      "cases": [
+        {"name": "shaparak.ir", "want": "line"},
+        {"name": "news.ir", "want": "relay"},
+        {"name": "www.news.ir", "ip": "2.176.9.9", "want": "relay"},
+        {"name": "digikala.com", "want": "relay"},
+        {"name": "www.my-shop.example", "want": "line"},
+        {"ip": "9.9.9.7", "want": "line"},
+        {"ip": "2.144.1.1", "want": "relay"},
+        {"ip": "2.176.1.2", "want": "line"},
+        {"ip": "2.176.1.1", "want": "relay"},
+        {"name": "google.com", "want": "relay"}
+      ]
+    },
+    {
+      "say": "the rest goes straight: only what is set to goes through Relay",
+      "rules": {"rest": "line", "iran": "relay", "apps": {"one": "relay"},
+        "sites": {"example.com": "relay", "example.org": "block"}},
+      "cases": [
+        {"name": "www.example.com", "want": "relay"},
+        {"name": "github.com", "want": "line"},
+        {"name": "example.org", "want": "block"},
+        {"name": "divar.ir", "want": "relay"},
+        {"ip": "2.144.1.1", "want": "relay"},
+        {"app": "one", "name": "github.com", "want": "relay"},
+        {"app": "two", "name": "github.com", "want": "line"}
+      ]
+    },
+    {
+      "say": "the rest straight with nothing set to go through carries everything rather than nothing",
+      "rules": {"rest": "line", "sites": {"example.org": "block", "example.net": "line"}},
+      "cases": [
+        {"name": "github.com", "want": "relay"},
+        {"name": "example.org", "want": "block"},
+        {"name": "example.net", "want": "line"}
+      ]
+    },
+    {
+      "say": "torrent apps go straight, and one with a rule of its own keeps it",
+      "rules": {"rest": "relay", "torrents": "line", "apps": {"one": "relay"}},
+      "cases": [
+        {"app": "torrent", "ip": "203.0.113.9", "want": "line"},
+        {"app": "torrent", "name": "github.com", "want": "line"},
+        {"app": "one", "name": "github.com", "want": "relay"},
+        {"name": "github.com", "want": "relay"}
+      ]
+    },
+    {
+      "say": "torrent apps blocked, but not the one that was given a rule",
+      "rules": {"rest": "relay", "torrents": "block", "apps": {"torrent": "relay"}},
+      "cases": [
+        {"app": "torrent", "name": "github.com", "want": "relay"},
+        {"name": "github.com", "want": "relay"}
+      ]
+    }
+  ],
+  "before": [
+    {
+      "say": "Off, with a list that was waiting",
+      "split": {"mode": "off", "iran": true, "apps": ["one"], "domains": ["example.com"], "iranOff": ["digikala.com"], "iranAdd": ["my-shop.example"]},
+      "desktop": {"rest": "relay", "iran": "line", "apps": {"one": "off"}, "sites": {"example.com": "off"}},
+      "android": {"rest": "relay", "iran": "off", "apps": {"one": "off"}, "sites": {"example.com": "off"}}
+    },
+    {
+      "say": "Except these",
+      "split": {"mode": "bypass", "iran": true, "apps": ["one"], "domains": ["example.com", "9.9.0.0/16"], "iranOff": [], "iranAdd": []},
+      "desktop": {"rest": "relay", "iran": "line", "apps": {"one": "line"}, "sites": {"example.com": "line", "9.9.0.0/16": "line"}},
+      "android": {"rest": "relay", "iran": "line", "apps": {"one": "line"}, "sites": {"example.com": "line", "9.9.0.0/16": "line"}}
+    },
+    {
+      "say": "Only these, without the Iranian sites",
+      "split": {"mode": "only", "iran": false, "apps": ["one"], "domains": ["example.com"], "iranOff": [], "iranAdd": []},
+      "desktop": {"rest": "line", "iran": "off", "apps": {"one": "relay"}, "sites": {"example.com": "relay"}},
+      "android": {"rest": "line", "iran": "off", "apps": {"one": "relay"}, "sites": {"example.com": "relay"}}
+    },
+    {
+      "say": "Only these, with them",
+      "split": {"mode": "only", "iran": true, "apps": [], "domains": [], "iranOff": [], "iranAdd": []},
+      "desktop": {"rest": "line", "iran": "relay", "apps": {}, "sites": {}},
+      "android": {"rest": "line", "iran": "relay", "apps": {}, "sites": {}}
+    }
+  ]
+}

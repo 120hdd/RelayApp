@@ -5,8 +5,8 @@ telemetry. It does not transfer information to networked systems unless the
 user requests or enables a feature that needs that transfer. Two things happen
 without a click: the apps ask GitHub for the public list of releases a little
 after they open and every six hours, to show the Update button, and, with
-Iranian sites on and Leak protection off, names are asked of the line's DNS
-server as described under split tunnelling.
+Iranian sites set to Direct and Leak protection off, names are asked of
+the line's DNS server as described under routing rules.
 
 When the user connects, Relay sends network traffic and the chosen provider's
 service credentials to that provider's proxy endpoints. If the user configures
@@ -40,11 +40,11 @@ connection. The adapter, its routes and its firewall filters are removed on
 disconnect, exit, failed connection, or when the connection's proxy process
 stops.
 
-On the desktop, Iranian sites is on from the start, also while the split
-tunnel is set to Off: connections to Iranian sites leave by the user's own
-internet line and are visible to that line like any traffic without a VPN. It
-can be turned off in Settings, Routing. On Android it does nothing until the
-split tunnel is set to "Except these" or "Only these".
+Routing rules, in Settings, Routing, say what goes through Relay, what goes out
+directly and what is blocked. On the desktop, Iranian sites are set to Direct
+from the start: connections to them leave by the user's own internet line and
+are visible to that line like any traffic without a VPN. It can be changed
+there. On Android that rule is Off until the user turns it on.
 
 To recognise an Iranian site that is not on its list, the desktop app can ask
 the line's own DNS server about a name, which tells the internet provider the
@@ -54,11 +54,18 @@ off gets those lookups back. Leak protection also writes a WebRTC preference
 into the browsers' profiles on this PC, and takes it out again when it is
 turned off.
 
-The rest of the split tunnel is off unless the user turns it on. When it is
-on, the connections it lists (or, with "Only these", the ones it does not
-list) leave by the user's own line in the same way. The names sent that way
-are looked up from the line's own DNS server. The Iran lists are files shipped
-inside the app; nothing is downloaded to use them.
+Every other rule is the user's own. Apps and sites set to Direct, or everything
+without a rule when Everything else is set to Direct, leave by the user's own
+line in the same way. While everything else goes through Relay, the names set
+to Direct are looked up from the line's own DNS server. The lists of Iranian sites and of torrent apps are files shipped inside
+the app; nothing is downloaded to use them.
+
+Blocking ads and trackers is off until the user turns it on. Names are compared
+with a list on the device, and no name is sent anywhere for it. While it is on,
+the app downloads a newer copy of that list, one public file from Relay's
+repository on GitHub or from the jsDelivr copy of it, through the connection
+that is up. Nothing about the user is sent with that. What was blocked is shown
+in the app while connected, and is not kept.
 
 "Report a problem" puts together a text with Relay's version, the system's
 version, which switches are on, which providers have an account, and the last
@@ -69,7 +76,7 @@ submits it there, and an issue is public.
 
 Linking a TV sends, from the user's phone to their own television, the
 accounts and settings the user ticks: the providers' credentials, the relay
-server's key, the pinned servers and the split tunnel's sites. They go straight
+server's key, the pinned servers and the routing rules for sites. They go straight
 from one device to the other on the local network, encrypted with a key that is
 only in the code on the TV's screen, works once and lasts five minutes. Relay's
 developer receives none of it. Where the two share no network, the TV starts a

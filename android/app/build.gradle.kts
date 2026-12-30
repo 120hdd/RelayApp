@@ -20,6 +20,8 @@ val whatsNewList = rootProject.file("../whatsnew.json")
 val copyInstaller by tasks.registering(Copy::class) {
     from(serverInstaller)
     from(whatsNewList)
+    // Under the GPL, so its licence goes where the list does (in the core).
+    from(rootProject.file("../lists/ads-LICENSE.txt"))
     into(generatedAssets)
 }
 

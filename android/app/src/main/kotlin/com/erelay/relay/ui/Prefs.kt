@@ -61,7 +61,7 @@ private enum class Screen(val title: String, val note: String) {
     MENU("Settings", ""),
     ACCOUNTS("Accounts", "your providers, sign-ins and servers"),
     CONNECTION("Your own server", "your own tunnel, and what it leaves alone"),
-    ROUTING("Routing", "split tunnel, always-on, the local network"),
+    ROUTING("Routing", "ads, apps, sites, always-on"),
     RELAY("Upstream relay server", "your server between you and the exit"),
     PROXY("Your own proxy", "another app's proxy, on the way to the servers"),
     APPS("Apps", ""),
@@ -136,7 +136,7 @@ fun Prefs(
             else -> ({ screen = Screen.MENU })
         },
         // The apps and the Iranian sites are long lists of their own, scrolled lazily.
-        scroll = screen != Screen.APPS && screen != Screen.IRAN,
+        scroll = screen != Screen.APPS && screen != Screen.IRAN && screen != Screen.SITES,
     ) {
         when (screen) {
             Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel, onLinkTv) { screen = it }
@@ -151,8 +151,8 @@ fun Prefs(
             Screen.PROXY -> OwnProxyScreen(core)
             Screen.ROUTING -> RoutingScreen(core, allowLan, onApps = { screen = Screen.APPS },
                 onSites = { screen = Screen.SITES }, onIran = { screen = Screen.IRAN })
-            Screen.APPS -> SplitAppsScreen(core)
-            Screen.SITES -> SplitSitesScreen(core)
+            Screen.APPS -> RuleAppsScreen(core)
+            Screen.SITES -> RuleSitesScreen(core)
             Screen.IRAN -> IranSitesScreen(core)
             Screen.SERVERS -> Servers(core, serverCount, countryCount, pinPlan, pinRun,
                 deadCount, asideCount, onImport, onDrop)
@@ -179,12 +179,8 @@ private fun Menu(
     val ready = PROVIDERS.count { cards[it]?.usable == true }
     Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StatTile("ACCOUNTS", if (ready > 0) "$ready ready" else "none ready", ready > 0, Modifier.weight(1f))
-        val split by core.split.collectAsStateWithLifecycle()
-        StatTile("ROUTING", when (split.mode) {
-            com.erelay.relay.data.SplitMode.OFF -> "Everything"
-            com.erelay.relay.data.SplitMode.BYPASS -> "Split: except"
-            com.erelay.relay.data.SplitMode.ONLY -> "Split: only"
-        }, true, Modifier.weight(1f))
+        val rules by core.rules.collectAsStateWithLifecycle()
+        StatTile("ROUTING", rules.short, true, Modifier.weight(1f))
     }
     SetCap("Connection")
     SetGroup {
@@ -244,6 +240,8 @@ private fun PrivacyRows(core: RelayCore) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val guard by core.webrtcGuard.collectAsStateWithLifecycle()
     val geoOn by core.geoSpoof.collectAsStateWithLifecycle()
+    val pending by core.rulesPending.collectAsStateWithLifecycle()
+    var guardMoved by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf("") }
     var mockOk by remember { mutableStateOf(core.mockLocationAllowed()) }
     // Picked in another app's screen, so asked again until it is.
@@ -273,9 +271,7 @@ private fun PrivacyRows(core: RelayCore) {
 
     SRow("Leak protection", "no app's UDP goes around the exit", Glyph.shield,
         end = {
-            Toggle(guard, { on ->
-                said = if (core.setWebrtcGuard(on)) "Takes effect on the next connect." else ""
-            })
+            Toggle(guard, { core.setWebrtcGuard(it); guardMoved = true })
         })
     RowLine()
     SRow("Geo spoof", when {
@@ -312,8 +308,9 @@ private fun PrivacyRows(core: RelayCore) {
             }
         }
     }
-    if (said.isNotEmpty()) {
-        Text(said, style = Type.rowNote, modifier = Modifier.padding(start = 46.dp, end = 14.dp, bottom = 10.dp))
+    val say = said.ifEmpty { if (guardMoved && pending) "Takes effect on the next connect." else "" }
+    if (say.isNotEmpty()) {
+        Text(say, style = Type.rowNote, modifier = Modifier.padding(start = 46.dp, end = 14.dp, bottom = 10.dp))
     }
 }
 
@@ -1212,6 +1209,8 @@ private fun About(core: RelayCore) {
             }
         }
     }
+    Text("The list of ads and trackers is HaGeZi's Multi Light, under the GPL 3.0: github.com/hagezi/dns-blocklists",
+        style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
 }
 
 @Composable

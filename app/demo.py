@@ -194,7 +194,8 @@ def _install_engine(engine, px):
         b[0] += int(up * dt)
         b[1] += int(down * dt)
         return {'live': True, 'up': b[0], 'down': b[1], 'upRate': up,
-                'downRate': down, 'since': rec['since'], 'stale': False}
+                'downRate': down, 'since': rec['since'], 'stale': False,
+                'blocks': int(now - rec['since']) if (self.split or {}).get('ads') else 0}
 
     def hosts(self):
         rec = self.running()
@@ -208,6 +209,11 @@ def _install_engine(engine, px):
                  'down': 90_000 * (i + 1), 'hits': 3 + i, 'live': i % 2,
                  'first': rec['since'], 'last': now - i}
                 for i, (h, a) in enumerate(names)]
+        rows += [{'host': h, 'app': None, 'pid': 0, 'up': 0, 'down': 0,
+                  'hits': 9 - i, 'live': 0, 'blocked': True,
+                  'first': rec['since'], 'last': now - i}
+                 for i, h in enumerate(('cdn.yektanet.com', 'app-measurement.com'))
+                 if (self.split or {}).get('ads')]
         return {'live': True, 'rows': rows, 'total': len(rows),
                 'since': rec['since'], 'at': now, 'every': px.LEDGER_EVERY}
 

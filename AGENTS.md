@@ -101,6 +101,33 @@ package.
   `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
   network to break rather than this PC's.
 
+## Routing rules
+
+A rule for each app and site, shown as Relay, Direct, Blocked and Off (`relay`,
+`line`, `block` and `off` in the files: do not rename those), one for
+everything else, and the list of ads.
+
+- Four places decide: `mobile/core/rules.go`, `app/split.py` with `app/tun.py`,
+  `core/ovpn-proxy.py`, and `carry` in `Rules.kt`. `lists/rule-cases.json` is
+  what all of them have to answer alike. Change it first, then all four.
+- The order: app blocked, site blocked, the list of ads unless the site has a
+  rule of its own, the app's rule, the site's, Iran, everything else. Between two
+  sites the closer one wins.
+- On Android an app that goes straight is not in the interface, so no block
+  reaches it. Leave it that way: bank apps refuse to run inside a VPN.
+- While everything else goes straight out, the line's own DNS is asked nothing:
+  its answer for a filtered name is forged, and another app may need the name.
+- The settings of before 0.6 (`split` on the desktop, `split*` on Android) stay
+  in the file, and an update must change what nobody asked to change: nothing.
+  A phone still sends the old names to a TV (`RulePlan.old`).
+- A change on Android is taken by the running tunnel unless the apps let in
+  change (`Carry.sameDoor`).
+- Icons and names of programs come from `app/programs.py`, and on Linux from
+  `app/lin/programs.py`: a new function in one needs its twin in the other.
+- `ads.txt.gz` is made by `lists/ads.py`, never by hand, and goes out on the
+  branch `fleet` beside `fleet.json`: the same warning about its name. It is
+  under the GPL, and `ads-LICENSE.txt` goes wherever it goes.
+
 ## Sharing the connection
 
 - There is no password, and the user does not want one back: Android's Wi-Fi

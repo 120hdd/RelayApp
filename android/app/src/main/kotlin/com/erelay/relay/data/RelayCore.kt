@@ -193,7 +193,7 @@ class RelayCore(private val app: Application) {
     val connectOnOpen: StateFlow<Boolean> = _connectOnOpen.asStateFlow()
     private val _allowLan = MutableStateFlow(prefs.getBoolean("allowLan", true))
     val allowLan: StateFlow<Boolean> = _allowLan.asStateFlow()
-    /** Settings → Connection: browsers' UDP never around the exit (RelayVpnService.splitInto). */
+    /** Settings → Connection: browsers' UDP never around the exit (Carry in Rules.kt). */
     private val _webrtcGuard = MutableStateFlow(guardWanted(prefs))
     val webrtcGuard: StateFlow<Boolean> = _webrtcGuard.asStateFlow()
     /** Settings → Connection: the phone's position follows the exit (GeoMock). */
@@ -213,23 +213,24 @@ class RelayCore(private val app: Application) {
     // Up here with the rest of the state rather than beside the functions
     // that use them, because readService() runs from init and resets one of
     // them: a property declared below init is still null when init runs.
-    private val _split = MutableStateFlow(readSplit())
-    /** Settings → Split tunnel. The service reads the same prefs when it builds the interface. */
-    val split: StateFlow<SplitPlan> = _split.asStateFlow()
+    private val _rules = MutableStateFlow(RulePlan.of(prefs.all))
+    /** Settings → Routing. The service reads the same prefs when it builds the interface. */
+    val rules: StateFlow<RulePlan> = _rules.asStateFlow()
     private val _iranApps = MutableStateFlow<Set<String>>(emptySet())
     /** The core's list of Iranian apps, by package. Empty until read, once, off the main thread. */
     val iranApps: StateFlow<Set<String>> = _iranApps.asStateFlow()
     private val _ownProxy = MutableStateFlow(com.erelay.relay.OwnProxy.read(app))
     /** Settings → Your own proxy, as saved. What the core goes by is OwnProxy.applied. */
     val ownProxy: StateFlow<ProxyPlan> = _ownProxy.asStateFlow()
-    private val _splitPending = MutableStateFlow(false)
+    private val _rulesPending = MutableStateFlow(false)
     /**
-     * The split tunnel was changed while a tunnel was up, which was built with
-     * the old one. Cleared when that tunnel goes down or another is started.
+     * The rules were changed in a way the tunnel that is up cannot take, being
+     * built with others. Cleared when it goes down or another is started.
      */
-    val splitPending: StateFlow<Boolean> = _splitPending.asStateFlow()
+    val rulesPending: StateFlow<Boolean> = _rulesPending.asStateFlow()
+    private val handing = kotlinx.coroutines.sync.Mutex()
 
-    // Up here for the same reason as the split's: declared below init, a
+    // Up here for the same reason as the rules': declared below init, a
     // property is still unset when something launched from init gets to it.
     private val _export = MutableStateFlow(readExport(ExportRun()))
     /** Settings → Share with other devices: whether it can run, how it is going, what it made last. */
@@ -679,8 +680,8 @@ class RelayCore(private val app: Application) {
             else -> Mode.OFF
         }
         if (mode != Mode.BUSY) connecting = false
-        // No tunnel, so none built with an old split: the next one reads the new.
-        if (mode == Mode.OFF || mode == Mode.FAIL) _splitPending.value = false
+        // No tunnel, so none built with old rules: the next one reads the new.
+        if (mode == Mode.OFF || mode == Mode.FAIL) _rulesPending.value = false
         val was = _conn.value
         _conn.value = Conn(
             mode = mode,
@@ -924,7 +925,7 @@ class RelayCore(private val app: Application) {
 
     /**
      * Summed from the same rows the log sheet lists, so the two never
-     * disagree - minus the rows split tunnelling took around the exit. They
+     * disagree - minus the rows the rules took around the exit. They
      * stay in the list, marked, but they are the line's bytes and not the
      * exit's, and the meter is how much of the exit has been used.
      */
@@ -950,6 +951,7 @@ class RelayCore(private val app: Application) {
             up = up, down = down,
             upRate = maxOf(0L, upRate), downRate = maxOf(0L, downRate),
             open = open,
+            blocks = RelayVpnService.blocks(),
         )
     }
 
@@ -1723,8 +1725,8 @@ class RelayCore(private val app: Application) {
         connecting = true
         lastCode = code
         attempt++
-        // This one is built from the split as it is now.
-        _splitPending.value = false
+        // This one is built from the rules as they are now.
+        _rulesPending.value = false
         _conn.update { it.copy(mode = Mode.BUSY, failure = null, asked = 0, total = 0) }
         ContextCompat.startForegroundService(app, intent)
         return Said.OK
@@ -2003,8 +2005,8 @@ class RelayCore(private val app: Application) {
 
     /**
      * What a phone sent, put in place. Blocks: the link server's own thread
-     * calls it. A connection that is up stays up, and the split tunnel that
-     * came is for the next one.
+     * calls it. A connection that is up stays up; what it cannot take of the
+     * rules that came is for the next one.
      */
     fun linkTake(packed: ByteArray): Said {
         val got = try {
@@ -2017,10 +2019,10 @@ class RelayCore(private val app: Application) {
         if (got.accounts.isEmpty()) return Said.no(if (got.lost.isEmpty()) "There was nothing in it to sign in with."
             else "This TV could not keep the accounts: Android's keystore on it does not work.")
         if (got.sites) {
-            val before = _split.value to _webrtcGuard.value
-            _split.value = readSplit()
+            val before = _rules.value to _webrtcGuard.value
+            _rules.value = RulePlan.of(prefs.all)
             _webrtcGuard.value = guardWanted(prefs)
-            if (before != _split.value to _webrtcGuard.value) splitChanged()
+            if (before != _rules.value to _webrtcGuard.value) handRules()
         }
         markIntroSeen()
         scope.launch {
@@ -2796,11 +2798,11 @@ class RelayCore(private val app: Application) {
         _notesSeen.value = 0
     }
 
-    /** Read when the tunnel is built, so from the next connect. True if one is up now. */
-    fun setWebrtcGuard(on: Boolean): Boolean {
+    /** Handed to the tunnel that is up with the rules; [rulesPending] says when it has to wait. */
+    fun setWebrtcGuard(on: Boolean) {
         prefs.edit().putBoolean("webrtcGuard", on).apply()
         _webrtcGuard.value = on
-        return RelayVpnService.exitAddress.isNotEmpty()
+        handRules()
     }
 
     /** Applied at once when connected: the service is told to follow, or to stop. */
@@ -2943,50 +2945,73 @@ class RelayCore(private val app: Application) {
         }
     }
 
-    // -- the split tunnel ----------------------------------------------------------
+    // -- the rules -------------------------------------------------------------------
     //
-    // A few prefs, read by the service when it builds the interface - which is
-    // the only moment they can mean anything, since which apps an interface
-    // admits is fixed when it is established. So, like the LAN switch, a
-    // change takes effect on the next connect, and [splitPending] says so
-    // while a tunnel built with the old one is still up.
+    // One pref the service reads when it builds the interface. Which apps an
+    // interface admits is fixed when it is established, so a change of that
+    // takes effect on the next connect and [rulesPending] says so. What the
+    // core decides by itself - the sites, the ads - it is told at once.
 
     private fun prefLines(key: String): List<String> =
         prefs.getString(key, "").orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
 
-    private fun readSplit() = SplitPlan(
-        mode = SplitMode.of(prefs.getString("splitMode", "off")),
-        iran = prefs.getBoolean("splitIran", true),
-        iranOff = prefLines("splitIranOff").distinct(),
-        iranOwn = prefLines("splitIranOwn").distinct(),
-        apps = prefLines("splitApps").toSet(),
-        domains = prefLines("splitDomains").distinct(),
-    )
-
-    /** Saved, and noted as waiting for a reconnect if a tunnel is up or on its way. */
-    private fun changedSplit(next: SplitPlan) {
-        _split.value = next
-        splitChanged()
+    private fun saveRules(next: RulePlan) {
+        if (next == _rules.value) return
+        prefs.edit().putString(RulePlan.PREF, next.toJson().toString())
+            .putString("splitIranOff", next.iranOff.joinToString("\n"))
+            .putString("splitIranOwn", next.iranOwn.joinToString("\n")).apply()
+        _rules.value = next
+        handRules()
     }
 
-    private fun splitChanged() {
+    private fun handRules() {
         val mode = _conn.value.mode
-        if (mode == Mode.ON || mode == Mode.BUSY) _splitPending.value = true
+        if (mode != Mode.ON && mode != Mode.BUSY) return
+        scope.launch(io) {
+            handing.lock()
+            try {
+                _rulesPending.value = !(mode == Mode.ON && RelayVpnService.takeRules())
+            } finally {
+                handing.unlock()
+            }
+        }
     }
 
-    fun setSplitMode(mode: SplitMode) {
-        if (mode == _split.value.mode) return
-        prefs.edit().putString("splitMode", mode.key).apply()
-        changedSplit(_split.value.copy(mode = mode))
-    }
+    fun setRest(act: Act) = saveRules(_rules.value.copy(rest = act))
+    fun setAds(on: Boolean) = saveRules(_rules.value.copy(ads = on))
+    fun setTorrents(act: Act) = saveRules(_rules.value.copy(torrents = act))
 
-    /** On takes leak protection with it; off leaves that as it is, and saved. */
-    fun setSplitIran(on: Boolean) {
-        val guard = on || _webrtcGuard.value
-        prefs.edit().putBoolean("splitIran", on).putBoolean("webrtcGuard", guard).apply()
+    /** Direct takes leak protection with it; anything else leaves that as it is, and saved. */
+    fun setIran(act: Act) {
+        val guard = act == Act.LINE || _webrtcGuard.value
+        prefs.edit().putBoolean("webrtcGuard", guard).apply()
         _webrtcGuard.value = guard
-        changedSplit(_split.value.copy(iran = on))
+        saveRules(_rules.value.copy(iran = act))
     }
+
+    /** An app's rule, or none. */
+    fun setApp(pkg: String, act: Act?) {
+        val was = _rules.value
+        saveRules(was.copy(apps = if (act == null) was.apps - pkg else was.apps + (pkg to act)))
+    }
+
+    /** A site's rule, or none. [at] is where in the list a new one goes: one put back goes where it was. */
+    fun setSite(entry: String, act: Act?, at: Int = -1) {
+        val was = _rules.value
+        saveRules(was.copy(sites = when {
+            act == null -> was.sites - entry
+            at < 0 || entry in was.sites -> was.sites + (entry to act)
+            else -> was.sites.toList().toMutableList().apply { add(at.coerceAtMost(size), entry to act) }.toMap()
+        }))
+    }
+
+    /** How many names the list of ads and trackers holds. */
+    suspend fun adsCount(): Int = withContext(io) {
+        try { Relay.adsCount().toInt() } catch (e: Exception) { 0 }
+    }
+
+    /** Lets something through that was blocked: it goes where the rest goes. */
+    fun allow(host: String) = setSite(host, _rules.value.rest)
 
     /** The Iranian preset as it is written: its domains, and its ranges. */
     suspend fun iranLists(): Pair<List<String>, List<String>> = withContext(io) {
@@ -2999,20 +3024,18 @@ class RelayCore(private val app: Application) {
     }
 
     private fun editIran(off: List<String>, own: List<String>) {
-        prefs.edit().putString("splitIranOff", off.joinToString("\n"))
-            .putString("splitIranOwn", own.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(iranOff = off, iranOwn = own))
+        saveRules(_rules.value.copy(iranOff = off, iranOwn = own))
     }
 
     /** A line of the preset taken out of it, or put back. */
     fun flipIran(line: String) {
-        val s = _split.value
+        val s = _rules.value
         editIran(if (line in s.iranOff) s.iranOff - line else s.iranOff + line, s.iranOwn)
     }
 
     /** A line of the person's own, removed. */
     fun removeIran(line: String) {
-        val s = _split.value
+        val s = _rules.value
         editIran(s.iranOff, s.iranOwn - line)
     }
 
@@ -3023,7 +3046,7 @@ class RelayCore(private val app: Application) {
      * line that covers it, and what is not a rule stays in the field.
      */
     suspend fun addIran(text: String): IranAdded = withContext(io) {
-        val s = _split.value
+        val s = _rules.value
         val got = try {
             JSONObject(Relay.splitIranCheckJSON(text, s.iranOff.joinToString("\n"), s.iranOwn.joinToString("\n")))
         } catch (e: Exception) {
@@ -3036,18 +3059,10 @@ class RelayCore(private val app: Application) {
         val added = iranAdded(list("add"), list("back"), covered, list("bad"))
         if (added.lines.isNotEmpty()) {
             // Read again: the list may have been edited while the core looked.
-            val was = _split.value
+            val was = _rules.value
             editIran(was.iranOff - list("back").toSet(), (was.iranOwn + list("add")).distinct())
         }
         added
-    }
-
-    fun setSplitApp(pkg: String, on: Boolean) {
-        val was = _split.value.apps
-        val next = if (on) was + pkg else was - pkg
-        if (next == was) return
-        prefs.edit().putString("splitApps", next.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(apps = next))
     }
 
     /**
@@ -3056,9 +3071,10 @@ class RelayCore(private val app: Application) {
      * split on spaces and commas - and then all or none, so a typo is fixed
      * in the field rather than hunted for in the list. The core says what is
      * acceptable and how it is written down, the same check the desktop's
-     * list goes through.
+     * list goes through. A new rule does [act], or what the rest does not:
+     * that is why it is being added.
      */
-    suspend fun addSplitDomain(text: String): Said = withContext(io) {
+    suspend fun addSites(text: String, act: Act? = null): Said = withContext(io) {
         val typed = text.split(Regex("[\\s,]+")).map { it.trim() }.filter { it.isNotEmpty() }
         if (typed.isEmpty()) return@withContext Said.no("Type a domain, an address or a range.")
         val got = mutableListOf<String>()
@@ -3074,22 +3090,16 @@ class RelayCore(private val app: Application) {
             }
             if (n !in got) got += n
         }
-        val had = _split.value.domains
+        val plan = _rules.value
+        val had = plan.sites
         val fresh = got.filter { it !in had }
         if (fresh.isEmpty()) {
             return@withContext Said(true,
                 if (got.size == 1) "${got[0]} is already on the list." else "Those are already on the list.")
         }
-        val next = had + fresh
-        prefs.edit().putString("splitDomains", next.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(domains = next))
+        val does = act ?: if (plan.rest == Act.RELAY) Act.LINE else Act.RELAY
+        saveRules(plan.copy(sites = had + fresh.associateWith { does }))
         Said(true, if (fresh.size == 1) "Added ${fresh[0]}." else "Added ${fresh.size}.")
-    }
-
-    fun removeSplitDomain(entry: String) {
-        val next = _split.value.domains.filter { it != entry }
-        prefs.edit().putString("splitDomains", next.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(domains = next))
     }
 
     /**
@@ -3108,7 +3118,7 @@ class RelayCore(private val app: Application) {
     }
 
     /**
-     * The apps the split tunnel's picker offers: everything with an icon in
+     * The apps a rule can be about: everything with an icon in
      * the launcher, which is what a person thinks of as their apps - not the
      * hundreds of services and providers behind them - sorted by name, and
      * never this one, which the tunnel already leaves out of itself.
@@ -3116,6 +3126,11 @@ class RelayCore(private val app: Application) {
     suspend fun installedApps(): List<InstalledApp> = withContext(io) {
         val pm = app.packageManager
         val iran = iranSet()
+        val torrents = try {
+            Relay.torrentApps().lines().toSet()
+        } catch (e: Exception) {
+            emptySet()
+        }
         val launchable = try {
             // A television's apps have an icon in its own launcher and often
             // nowhere else.
@@ -3137,6 +3152,7 @@ class RelayCore(private val app: Application) {
                     pkg = info.packageName,
                     label = pm.getApplicationLabel(info).toString().ifBlank { info.packageName },
                     iranian = info.packageName in iran,
+                    torrent = info.packageName in torrents,
                     system = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
                 )
             }
@@ -3711,7 +3727,7 @@ class RelayCore(private val app: Application) {
     /** The log as a file to send, with what decides most questions at its top. */
     suspend fun logFile(kind: com.erelay.relay.LogKind): java.io.File = withContext(io) {
         val c = _conn.value
-        val s = _split.value
+        val s = _rules.value
         fun onOff(on: Boolean) = if (on) "on" else "off"
         val facts = listOf(
             "Written" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date()),
@@ -3723,8 +3739,9 @@ class RelayCore(private val app: Application) {
             "Exit" to if (c.exitAddress.isEmpty()) "" else "${c.exitProvider} ${c.exitName} ${c.exitAddress}".trim() +
                 RelayVpnService.exitFile.let { if (it.isEmpty()) "" else ", $it" } +
                 RelayVpnService.seenCountry.let { if (it.isEmpty()) "" else ", comes out in $it" },
-            "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
-                "apps ${s.apps.joinToString(" ").ifEmpty { "none" }}, sites ${s.domains.joinToString(" ").ifEmpty { "none" }}",
+            "Rules" to s.counts(),
+            "Rules for apps" to s.apps.map { (k, v) -> "$k ${v.key}" }.joinToString(", ").ifEmpty { "none" },
+            "Rules for sites" to s.sites.map { (k, v) -> "$k ${v.key}" }.joinToString(", ").ifEmpty { "none" },
             "Own proxy" to _ownProxy.value.let { p -> if (!p.on) "off" else
                 "${p.label}, port ${p.port}, left out: ${com.erelay.relay.OwnProxy.carriers.value.joinToString(" ").ifEmpty { "nothing" }}" },
             "Leak protection" to onOff(_webrtcGuard.value),
@@ -3755,7 +3772,7 @@ class RelayCore(private val app: Application) {
     /** What "Report a problem" would put in the issue, to be read and changed first. */
     fun reportText(): String {
         val roster = _accounts.value
-        val s = _split.value
+        val s = _rules.value
         val names = roster.map { it.providerName.lowercase() }
         // A label is often just the provider's name, which is not a secret.
         val hide = com.erelay.relay.Report.secretsIn(prefs.all) +
@@ -3769,8 +3786,7 @@ class RelayCore(private val app: Application) {
                 if (com.erelay.relay.Device.tv) ", TV" else "",
             "Connection" to _conn.value.mode.name.lowercase(),
             "Accounts" to roster.map { it.providerName }.distinct().sorted().joinToString(", ").ifEmpty { "none" },
-            "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
-                "${s.apps.size} apps, ${s.domains.size} sites",
+            "Rules" to s.counts(),
             "Leak protection" to onOff(_webrtcGuard.value),
             "Geo spoof" to onOff(_geoSpoof.value),
             "Reach the local network" to onOff(_allowLan.value),

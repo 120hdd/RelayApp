@@ -199,7 +199,7 @@ window.__audit = (function () {
          * the words simply stop, and nothing on screen admits it. */
         if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + SLACK
             && hidesOverflow(cs.overflowX)) {
-          var ell = cs.textOverflow === 'ellipsis';
+          var ell = cs.textOverflow === 'ellipsis' || Number(cs.webkitLineClamp) > 0;
           fault('clipped-x', ell ? 'note' : 'fail', el,
                 'content is ' + el.scrollWidth + 'px in a ' + el.clientWidth
                 + 'px box' + (ell ? ', ellipsised' : ', cut with no ellipsis'),
@@ -207,10 +207,12 @@ window.__audit = (function () {
         }
 
         /* Downwards, which no ellipsis excuses: the last line is simply gone
-         * and the box looks complete. */
+         * and the box looks complete. A box told how many lines it has puts
+         * the ellipsis on the last of them itself. */
+        var lines = Number(cs.webkitLineClamp) > 0;
         if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + SLACK
             && hidesOverflow(cs.overflowY)) {
-          fault('clipped-y', 'fail', el,
+          fault('clipped-y', lines ? 'note' : 'fail', el,
                 'content is ' + el.scrollHeight + 'px tall in a '
                 + el.clientHeight + 'px box', {text: says(el)});
         }
@@ -319,6 +321,8 @@ window.__audit = (function () {
           if (!boxes.has(el)) continue;   // not on screen: already accounted for
           var cls = (el.getAttribute('class') || '').trim();
           if (!cls) continue;
+          // An (i) stands after the words it is about, however long they are.
+          if (el.classList.contains('info')) continue;
           var toks = cls.split(/\s+/);
           for (var t = 0; t < toks.length; t++) {
             var k = toks[t];
