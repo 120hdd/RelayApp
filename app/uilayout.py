@@ -567,52 +567,71 @@ def _shut_source(p):
     _shut_picker(p)
 
 
-def _dropped(p):
-    """The set-aside sheet, with a folder ticked and rows under it.
-
-    Stubbed rather than reached, for the reason the skill gives: the
-    assertion is about the page. It is also the only way to have this state
-    at all on a copy where everything answers - the sheet is empty then, and
-    the part that can be laid out wrong is the list of rows, which only
-    exists when something has failed. So a plausible answer is handed to it:
-    two folders, a long place name, a long reason, and a count wide enough to
-    make a column out of.
-
-    Ticked on purpose. Unticked, the list is one sentence where the rows go.
-    """
+def _dropped_with(p, answer, more=''):
+    """The screen of servers that did not answer, over a made-up answer: on a
+    copy where everything answers there would be nothing on it."""
     p.do("""(() => {
-      window.pywebview.api.deadExits = async () => ({
-        ok: true,
-        folders: [
-          { path: 'C:/x/pinned', label: 'pinned', tag: 'pinned', count: 131 },
-          { path: 'C:/x/success', label: 'success', tag: 'success', count: 20 },
-        ],
-        exits: [
-          { file: 'a.ovpn', folder: 'C:/x/pinned', tag: 'pinned',
-            country: 'ru', city: 'Saint Petersburg', provider: 'windscribe',
-            ip: '146.70.253.162', at: Math.floor(Date.now() / 1000) - 5400,
-            why: 'filtered here - TCP answers, TLS gets nothing back' },
-          { file: 'b.ovpn', folder: 'C:/x/pinned', tag: 'pinned',
-            country: 'kr', city: 'Seoul', provider: 'surfshark',
-            ip: '61.97.243.105', at: Math.floor(Date.now() / 1000) - 5400,
-            why: 'timed out' },
-          { file: 'c.ovpn', folder: 'C:/x/pinned', tag: 'pinned',
-            country: 'br', city: 'Sao Paulo', provider: 'windscribe',
-            ip: '188.95.54.55', at: Math.floor(Date.now() / 1000) - 5400,
-            why: 'no proxy for this account' },
-        ],
-        dead: 151, shelved: [], aside: 0,
-      });
-    })()""")
+      const spread = (code, total, n) => ({ code, total, dead: Array.from(
+        { length: n }, (_, i) => [Math.floor(((i * 37) % total)), `${code}-${i}.ovpn`]) });
+      const hid = (code, total) => ({ code, total });
+      const api = window.pywebview.api;
+      api.__real_deadExits = api.__real_deadExits || api.deadExits;
+      const answer = ANSWER;
+      api.deadExits = async () => answer;
+    })()""".replace('ANSWER', answer))
     p.do("(() => { const b = document.getElementById('dropOpen');"
-         " b.hidden = false; b.dataset.n = '151'; })()")
+         " b.hidden = false; })()")
     p.click('#dropOpen', 1.2)
-    p.do("(() => { const c = document.querySelector('#dropFolders .chip');"
-         " if (c) c.click(); })()", 0.5)
+    if more:
+        p.do(more, 0.6)
+
+
+def _dropped(p):
+    """Eleven places, one of them with hundreds of servers, one with a name
+    too long for its column, and some hidden from before."""
+    _dropped_with(p, """{ ok: true, dead: 58, aside: 459, hidden: [],
+        at: Math.floor(Date.now() / 1000) - 172800,
+        places: [spread('us', 311, 11), spread('kr', 12, 8), spread('de', 48, 7),
+          spread('nl', 40, 7), spread('jp', 22, 6), spread('be', 36, 5),
+          spread('br', 17, 4), spread('pt', 16, 3), spread('lt', 10, 2),
+          spread('mx', 17, 2), spread('za', 8, 1), spread('ba', 6, 2)] }""")
+
+
+def _dropped_testing(p):
+    """The same, half way through testing them again."""
+    _dropped(p)
+    p.do("""(() => {
+      state.testing = 'dead'; paintDropActs();
+      for (const f of ['us-1', 'us-4', 'kr-0', 'kr-2', 'de-1'])
+        window.onReach({ phase: 'pinging', done: 23, total: 58,
+          file: `${f}.ovpn`, result: { ok: null, ms: 90 } });
+    })()""", 0.6)
+
+
+def _dropped_hidden(p):
+    """Everything answers, and some are hidden: what is left is the way back."""
+    _dropped_with(p, """{ ok: true, dead: 0, at: 0, places: [], aside: 459,
+        hidden: [hid('us', 214), hid('de', 96), hid('uk', 71), hid('nl', 48), hid('jp', 30)] }""")
+
+
+def _dropped_white(p):
+    p.do("document.documentElement.dataset.theme = 'white'")
+    _dropped(p)
+
+
+def _shut_dropped_white(p):
+    _shut_dropped(p)
+    p.do("delete document.documentElement.dataset.theme")
 
 
 def _shut_dropped(p):
-    p.do("document.getElementById('dropDlg').close()")
+    p.do("state.testing = null; paintTesting(); paintQuick();"
+         " said($('reachSaid'), ''); said($('dropSaid'), '');"
+         " $('reachBar').style.setProperty('--at', '0%');"
+         " document.getElementById('dropDlg').close();"
+         " (() => { const api = window.pywebview.api;"
+         " if (api.__real_deadExits) api.deadExits = api.__real_deadExits; })();"
+         " refreshDead()")
 
 
 def _whats_new(p):
@@ -1165,6 +1184,9 @@ SCENES = [
      lambda p: p.do('proxyAskGone()')),
     ('source', _source, _shut_source),
     ('dropped', _dropped, _shut_dropped),
+    ('dropped-testing', _dropped_testing, _shut_dropped),
+    ('dropped-hidden', _dropped_hidden, _shut_dropped),
+    ('dropped-white', _dropped_white, _shut_dropped_white),
     ('whats-new', _whats_new, _shut_whats_new),
     ('captcha-2fa', _captcha_2fa, _shut_captcha_2fa),
     ('accounts-plan', _accounts_plan, _shut_accounts_plan),

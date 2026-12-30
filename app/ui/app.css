@@ -5249,14 +5249,8 @@ canvas.blob__body {
 /* ============================================================================
    THE ONES THAT STOPPED ANSWERING
 
-   The sweep used to take these out by itself, from every folder that claimed
-   they worked, on any run that happened to be pointed at its own folder -
-   which is every run the window starts. Nothing said so and nothing undid it.
-
-   What replaced it is three pieces of interface, and the shape of them is the
-   argument: a mark in the header that only exists when there is something to
-   say, a sheet that shows what would go before anything goes, and a shelf to
-   take them off again. None of it is a bin.
+   The sweep used to take these out by itself and say nothing. Now a mark in
+   the header says there are some, and the screen behind it shows them.
    ========================================================================= */
 
 /* The header mark. A count and not a dot: the log button next to it uses a
@@ -5299,63 +5293,72 @@ canvas.blob__body {
 
 .icon--dead[data-n='0']::after { display: none; }
 
-/* The lede. Set wider than a pane's own note and given room under it, because
-   it is the one paragraph in the app that is arguing against acting hastily
-   and a reader who skims it has been told nothing. */
-.drop__lede {
-  padding: 14px 18px 4px;
-  max-width: 52ch;
-  font-size: 11.5px;
-  line-height: 17px;
+/* The screen: a square for each server of a place, the silent ones in red.
+   How bad it is reads off the picture - a few strays in three hundred, or
+   most of what a place has. */
+.sheet__top.dead__top { align-items: flex-start; min-height: 0; padding: 14px 16px 0; }
+.dead__title {
+  flex: 1; min-width: 0; margin: 0;
+  color: var(--text);
+  font-size: 23px; line-height: 28px; font-weight: 600; letter-spacing: -0.018em;
 }
-.drop__lede b { color: var(--text-muted); font-weight: 600; }
+.dead__why {
+  flex: none; margin: 8px 60px 14px 16px; max-width: 52ch;
+  color: var(--text-muted); font-size: 12px; line-height: 18px;
+}
+.dead__list {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0 16px 28px;
+  -webkit-mask: linear-gradient(#000 calc(100% - 28px), transparent);
+  mask: linear-gradient(#000 calc(100% - 28px), transparent);
+}
+.dead__list:focus { outline: none; }
+.dead__list::-webkit-scrollbar { width: 10px; }
+.dead__list::-webkit-scrollbar-thumb {
+  border: 3px solid transparent; border-radius: 6px;
+  background: rgb(var(--wash) / 0.2) content-box;
+}
+.dead__row {
+  display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 0 14px;
+  align-items: start; padding: 10px 0;
+}
+.dead__row + .dead__row { border-top: 1px solid rgb(var(--wash) / 0.06); }
+.dead__who { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 9px; }
+.dead__flag {
+  width: 18px; height: 18px; border-radius: 50%;
+  background-size: cover; background-position: center;
+  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.22);
+}
+.dead__who b { font-size: 12.5px; line-height: 18px; font-weight: 600; }
+.dead__who small { grid-column: 2; color: var(--text-off); font-size: 11px; line-height: 15px; }
+.dead__dots { display: flex; flex-wrap: wrap; gap: 3px; padding-top: 6px; }
+.dead__dots i {
+  width: 5px; height: 5px; border-radius: 1.5px;
+  background: rgb(var(--wash) / 0.17);
+  transition: background-color 200ms var(--ease);
+}
+.dead__dots i[data-dead] { background: var(--fail); }
+/* Answered while the test is still running. */
+.dead__dots i[data-back] { background: var(--ok); }
 
-/* What would go. A list rather than a count, because a count cannot be
-   disagreed with - and the whole failure this replaces was a number nobody
-   was shown. Scrolls on its own so the buttons under it never leave. */
-.drop__list {
-  max-height: 34vh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 11px 0 2px;
-  border-radius: 10px;
-  background: rgb(var(--wash) / 0.02);
-  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.05);
+.dead__foot { flex: none; padding: 12px 16px 16px; border-top: 1px solid rgb(var(--wash) / 0.08); }
+.dead__said { margin: 0 0 10px; font-size: 11.5px; line-height: 17px; }
+.dead__said:empty { display: none; }
+.dead__hidden {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 0 0 10px; color: var(--text-muted); font-size: 12px; line-height: 18px;
 }
-.drop__row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: baseline;
-  gap: 4px 10px;
-  padding: 7px 11px;
+.dead__hidden[hidden], .dead__acts[hidden] { display: none; }
+.dead__link {
+  flex: none; margin: -4px -6px; padding: 4px 6px; border: 0; border-radius: 6px;
+  background: none; color: var(--ok); font: inherit; font-weight: 600; cursor: pointer;
 }
-.drop__row + .drop__row { box-shadow: inset 0 1px 0 rgb(var(--wash) / 0.04); }
-.drop__where { font-size: 11.5px; color: var(--text); }
-.drop__ip {
-  font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace;
-  font-size: 10px;
-  color: var(--text-off);
-}
-/* The reason, and it is the row's whole justification for being in this list.
-   Spanning both columns so a long one wraps under the name rather than
-   squeezing the address off the end. */
-.drop__why {
-  grid-column: 1 / -1;
-  font-size: 10.5px;
-  line-height: 15px;
-  color: var(--text-off);
-}
-.drop__empty {
-  padding: 16px 12px;
-  text-align: center;
-  font-size: 11px;
-  color: var(--text-off);
-}
-/* Ticking pinned\ is a different act from ticking success\ - one folder says
-   these connected once, the other is the only copy there is. The chip says
-   which it is rather than the sheet explaining it in a sentence nobody reads
-   twice. */
-.chip__note { color: var(--fail); font-size: 9.5px; letter-spacing: 0.04em; }
+.dead__link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.dead__acts { display: flex; gap: 8px; }
+.dead__acts .btn { height: 44px; font-variant-numeric: tabular-nums; }
+.dead__acts .btn--quiet { flex: none; padding: 0 16px; }
+.dead__main { flex: 1; background: var(--text); color: var(--bg); }
+.dead__main:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 88%, var(--bg)); }
 
 /* ------------------------------------------------------ where exits come from */
 
@@ -5417,17 +5420,6 @@ canvas.blob__body {
 /* Reserved on every row, drawn on one. See paintSourceRows. */
 .menu__tick { flex: none; width: 13px; height: 13px; color: var(--ok); }
 .menu__tick.is-off { visibility: hidden; }
-
-/* The button that acts, in a sheet whose whole point is that it does not act
-   until you say so. Not red: nothing is destroyed here, and red for a move to
-   a folder you can empty back is a promise the code does not keep. It takes
-   the app's amber - the colour already meaning "this is the consequential
-   one" - and only on hover, so at rest the sheet is two ordinary buttons and
-   the page is not shouting at somebody who came to read. */
-.btn--take:hover:not(:disabled) {
-  border-color: rgba(255, 199, 97, 0.3);
-  color: var(--work);
-}
 
 /* ------------------------------------------------------------ first run */
 

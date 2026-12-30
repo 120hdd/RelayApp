@@ -4447,6 +4447,9 @@ class Api:
             # Testing servers: every exit there is. A handshake each, and
             # nothing is signed in to, so the whole list is a fair thing to ask.
             return list(self._engine.servers())
+        if code == 'dead':
+            dead = self._dead()
+            return [s for s in self._engine.servers() if s.file in dead]
         if code.startswith('file:'):
             name = code[5:]
             return [s for s in self._engine.servers() if s.file == name]
@@ -4502,6 +4505,25 @@ class Api:
                              "times would be the connection's."}
         return self.testReach('quick')
 
+    def testDead(self):
+        """Ask the ones that did not answer once more: a handshake each, as
+        Testing servers does, and nothing signed in to.
+
+        Only from this line. The verdicts on that screen are this line's
+        (see _dead), and an answer had through a connection or from the
+        relay's server would be written down somewhere else and leave them
+        standing.
+        """
+        if self._engine.running():
+            return {'ok': False,
+                    'error': 'Disconnect first. Through a connection, the '
+                             "answers would be the connection's."}
+        if self._relay_on():
+            return {'ok': False,
+                    'error': 'Turn your relay off first. These are tested '
+                             'from this computer, not from your server.'}
+        return self.testReach('dead')
+
     def setAutoQuick(self, on=True):
         """Whether opening the list times a stale one on its own."""
         self._settings['autoQuick'] = bool(on)
@@ -4534,6 +4556,7 @@ class Api:
         self._sync_vantage()
         only = {s.file for s in pool}
         quick = code == 'quick'
+        shake = quick or code == 'dead'     # a handshake, no account asked
         self._testing = True
         self._stop_test = False
         before = self._engine.via
@@ -4550,7 +4573,7 @@ class Api:
                 # The whole list is the gentle run: fewer at once, shorter
                 # waits, so a minute of it does not read as an attack.
                 # And the handshake-only kind, because nothing is signed in to.
-                kw = {'width': 24, 'timeout': 3.5, 'check': 'tls'} if quick else {}
+                kw = {'width': 24, 'timeout': 3.5, 'check': 'tls'} if shake else {}
                 if relayed and not quick:
                     # And whether each carries an upload from there: from
                     # the server, some exits answer at 186 ms and move
@@ -4644,99 +4667,77 @@ class Api:
                 if rec.get('ok') is False
                 and engine.REFUSED not in (rec.get('why') or '')}
 
+    def _dead_bases(self, dead):
+        """Those of them the list offers, by base name: {base: file}.
+
+        A provider switched off is not in the list and is not tested, so its
+        servers are not counted here either.
+        """
+        return {sweep.base_name(s.file): s.file
+                for s in self._engine.servers() if s.file in dead}
+
     def deadExits(self):
-        """What would go, where from, and why - without anything going.
+        """What did not answer, place by place, and what is hidden already.
 
-        The header button opens this and nothing else. Every folder holding a
-        copy is offered separately, including pinned/, because the folders
-        mean different things: one says these connected once, one holds the
-        only copy there is. Which of them to take a config out of is a
-        judgement, so it is asked rather than assumed.
+        A place is its count and where in it the silent ones are, which is
+        all the page needs to draw a square for each server. Nothing moves
+        for asking.
         """
         dead = self._dead()
-        if not dead:
-            return {'ok': True, 'folders': [], 'exits': [], 'shelved': [],
-                    'aside': sum(s['count']
-                                 for s in dropped.shelved().values())}
-        by_base = {sweep.base_name(f): rec for f, rec in dead.items()}
-        folders = dropped.folders_holding(set(by_base), self._engine.sources())
-        notes = windscribe.meta()
-
-        # One row per file per folder: the same exit in success\ and in
-        # pinned\ is two files, and the sheet has to be able to say that one
-        # of them is being taken and the other left.
-        seen = {}
-        for s in self._engine.scan():
-            seen.setdefault(sweep.base_name(s.file), s)
-        rows = []
-        for folder in folders:
-            for name in folder['files']:
-                base = sweep.base_name(name)
-                s = seen.get(base)
-                # Whichever copy was the tested one carries the verdict; the
-                # others are the same config under another name, and inherit
-                # it through the base they share.
-                rec = by_base.get(base) or {}
-                rows.append({
-                    'file': name,
-                    'folder': folder['path'],
-                    'tag': folder['tag'],
-                    'country': s.country if s else '',
-                    'city': (self._engine.city_of(s, notes)[1] if s else ''),
-                    'provider': s.provider if s else '',
-                    'ip': rec.get('ip', ''),
-                    'why': rec.get('why', ''),
-                    'at': rec.get('at'),
-                })
-        shelves = dropped.shelved()
-        return {'ok': True,
-                'folders': [{k: v for k, v in f.items() if k != 'files'}
-                            for f in folders],
-                'exits': rows,
-                # Exits, not rows. The same config in two folders is two
-                # files and one exit, and the header says how many stopped
-                # answering - which is a fact about exits.
-                'dead': len({sweep.base_name(r['file']) for r in rows}),
-                'shelved': sorted(shelves.values(),
-                                  key=lambda x: x['label']),
-                'aside': sum(s['count'] for s in shelves.values())}
-
-    def dropExits(self, folders=None):
-        """Move the dead ones out of the folders that were ticked.
-
-        Only folders deadExits() just offered, and only the files it named.
-        A path arriving from the page that is not on that list is refused
-        rather than acted on - this is the one call in here that moves
-        somebody's configs about, and "whatever the page said" is not a good
-        enough reason to.
-        """
-        wanted = {os.path.normcase(os.path.abspath(f))
-                  for f in (folders or []) if f}
-        if not wanted:
-            return {'ok': False, 'error': 'Nothing was ticked.'}
-
-        dead = self._dead()
-        # By base name, so the reason is found for the pinned copy of an exit
-        # as well as for the timed one the verdict was written against.
-        why = {sweep.base_name(f): (rec.get('why') or '')
-               for f, rec in dead.items()}
-        offered = dropped.folders_holding(set(why), self._engine.sources())
-
-        moved, failed, folders_done = [], [], []
-        for folder in offered:
-            if os.path.normcase(folder['path']) not in wanted:
+        gone = self._dead_bases(dead)
+        places, seen = {}, set()
+        for s in self._engine.servers():
+            base = sweep.base_name(s.file)
+            # The same config in success/ and in pinned/ is two files and
+            # one server.
+            if base in seen:
                 continue
+            seen.add(base)
+            place = places.setdefault(
+                s.country, {'code': s.country, 'total': 0, 'dead': []})
+            if base in gone:
+                place['dead'].append([place['total'], gone[base]])
+            place['total'] += 1
+
+        hidden = {}
+        for shelf in dropped.shelved().values():
+            for name in shelf['files']:
+                m = engine.CONFIG.match(name)
+                hidden[sweep.base_name(name)] = (
+                    engine.canon(m.group(2)) if m else '')
+        by_place = {}
+        for code in hidden.values():
+            by_place[code] = by_place.get(code, 0) + 1
+        return {'ok': True,
+                'dead': len(gone),
+                'at': max((dead[f].get('at') or 0 for f in gone.values()),
+                          default=0),
+                'places': [x for x in places.values() if x['dead']],
+                'aside': len(hidden),
+                'hidden': [{'code': c, 'total': n}
+                           for c, n in by_place.items()]}
+
+    def dropExits(self):
+        """Hide the ones that did not answer: every copy of each is moved to
+        dropped/, where restoreDropped() finds it again.
+
+        Which files is worked out here and not taken from the page. This is
+        the one call in here that moves somebody's configs about.
+        """
+        dead = self._dead()
+        why = {base: (dead[f].get('why') or '')
+               for base, f in self._dead_bases(dead).items()}
+        moved, failed = set(), set()
+        for folder in dropped.folders_holding(set(why),
+                                              self._engine.sources()):
             went, stuck = dropped.put_aside(folder['path'], folder['files'],
                                             why)
-            moved += went
-            failed += stuck
-            if went:
-                folders_done.append(folder['label'])
+            moved.update(map(sweep.base_name, went))
+            failed.update(map(sweep.base_name, stuck))
         if not moved and not failed:
-            return {'ok': False, 'error': 'Those folders hold none of them '
-                                          'any more.'}
-        return {'ok': True, 'moved': len(moved), 'failed': len(failed),
-                'folders': folders_done,
+            return {'ok': False, 'error': 'There is nothing left to hide.'}
+        return {'ok': True, 'moved': len(moved - failed),
+                'failed': len(failed),
                 'countries': self._engine.catalogue(),
                 'serverCount': len(self._engine.servers())}
 
@@ -4744,8 +4745,10 @@ class Api:
         """Put them back where they came from."""
         back, stuck = dropped.put_back(tags or None)
         if not back and not stuck:
-            return {'ok': False, 'error': 'There is nothing set aside.'}
-        return {'ok': True, 'back': len(back), 'stuck': len(stuck),
+            return {'ok': False, 'error': 'Nothing is hidden.'}
+        return {'ok': True,
+                'back': len(set(map(sweep.base_name, back))),
+                'stuck': len(set(map(sweep.base_name, stuck))),
                 'countries': self._engine.catalogue(),
                 'serverCount': len(self._engine.servers())}
 
