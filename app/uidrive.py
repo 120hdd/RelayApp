@@ -88,46 +88,81 @@ def _drive(p, c):
     p.do('refreshDead()', 1.2)
     c.true('header button is showing',
            p.ask("!document.getElementById('dropOpen').hidden"))
-    c.is_('and says how many stopped answering',
+    c.is_('and says how many did not answer',
           p.ask("document.getElementById('dropOpen').dataset.n"), '3')
 
     # -- the sheet, opened ------------------------------------------------
     p.click('#dropOpen', 1.2)
     c.true('the sheet is open',
            p.ask("document.getElementById('dropDlg').open"))
-    c.true('nothing is ticked to begin with',
-           p.ask("document.querySelectorAll("
-                 "'#dropFolders .chip[aria-pressed=\"true\"]').length") == 0)
-    c.true('and the action is refused until something is',
-           p.ask("document.getElementById('dropGo').disabled"))
-    c.is_('both folders holding a copy are offered',
-          p.ask("document.querySelectorAll('#dropFolders .chip').length"), 2)
+    c.is_('the title says how many',
+          p.ask("document.getElementById('dropTitle').textContent"),
+          '3 servers did not answer')
+    c.is_('a red square for each of them',
+          p.ask("document.querySelectorAll('#dropRows [data-dead]').length"), 3)
+    c.is_('and nothing is hidden yet',
+          p.ask("document.getElementById('dropHidden').hidden"), True)
     # Opening it must not have moved anything. This is the whole promise.
-    c.is_('opening it removed nothing', _files('success'), before_success)
+    c.is_('opening it moved nothing', _files('success'), before_success)
 
-    # -- tick success/, leave pinned/ alone -------------------------------
-    p.do("(() => { for (const b of document.querySelectorAll("
-         "'#dropFolders .chip')) {"
-         " if (b.textContent.startsWith('success')) b.click(); } })()", 0.6)
-    c.is_('ticking success shows its three rows',
-          p.ask("document.querySelectorAll('#dropList .drop__row').length"), 3)
-    c.true('and the action is allowed now',
-           not p.ask("document.getElementById('dropGo').disabled"))
+    # -- test them again --------------------------------------------------
+    # Only the start is stubbed: this run asks nothing of anybody's servers.
+    # The answers come in the way the engine sends them.
+    p.do("window.__files = [...document.querySelectorAll("
+         "'#dropRows [data-dead]')].map(x => x.dataset.dead);"
+         "window.__stops = 0;"
+         "window.pywebview.api.testDead = async () => ({ok: true, total: 3});"
+         "window.pywebview.api.cancelReach = async () => {"
+         " window.__stops++; return {ok: true}; }")
+    p.click('#dropTest', 0.6)
+    c.is_('the button stops the test while it runs',
+          p.ask("document.getElementById('dropTest').textContent"),
+          'Stop testing')
+    c.true('and nothing can be hidden from under it',
+           p.ask("document.getElementById('dropGo').disabled"))
+    p.do("window.onReach({phase: 'pinging', done: 1, total: 3,"
+         " file: window.__files[0], result: {ok: null, ms: 80}})")
+    c.is_('the one that answers turns green',
+          p.ask("document.querySelectorAll('#dropRows [data-back]').length"), 1)
+    p.do("window.onReach({phase: 'testing', done: 1, total: 1,"
+         " file: window.__files[0], result: {ok: false, ms: 80}})")
+    c.is_('and red again when its handshake fails',
+          p.ask("document.querySelectorAll('#dropRows [data-back]').length"), 0)
+    p.click('#dropTest', 0.6)
+    c.is_('a second press stops it', p.ask('window.__stops'), 1)
+    p.do("window.onReachDone({ok: true, code: 'dead', cancelled: true,"
+         " answered: 0, tested: 1, refused: 0})", 1.8)
+    c.is_('and the button is itself again',
+          p.ask("document.getElementById('dropTest').textContent"),
+          'Test these 3 again')
+    p.do("window.onReachDone({ok: true, code: 'dead', cancelled: false,"
+         " answered: 2, tested: 2, total: 3, refused: 0})", 1.8)
+    c.is_('a run says how many of all of them answered',
+          p.ask("document.getElementById('dropSaid').textContent"),
+          '2 of 3 answered this time.')
 
-    # -- set aside --------------------------------------------------------
+    # -- hide -------------------------------------------------------------
     p.click('#dropGo', 2.0)
-    after_success = _files('success')
-    c.is_('three left success/', len(after_success), len(before_success) - 3)
-    c.is_('pinned/ was not ticked and is untouched',
-          _files('pinned'), before_pinned)
-    c.is_('they are on the shelf', len(_files('dropped', 'success')), 3)
+    c.is_('three left success/', len(_files('success')),
+          len(before_success) - 3)
+    c.is_('and their copies left pinned/', len(_files('pinned')),
+          len(before_pinned) - 3)
+    c.is_('they are in the hidden folder',
+          (len(_files('dropped', 'success')), len(_files('dropped', 'pinned'))),
+          (3, 3))
+    c.is_('counted as three servers, not six files',
+          p.ask("document.getElementById('dropTitle').textContent"),
+          '3 servers hidden')
+    c.true('with nothing left to test or hide',
+           p.ask("document.getElementById('dropActs').hidden"))
 
-    # -- put back ---------------------------------------------------------
-    c.true('the put-back pane appeared',
-           not p.ask("document.getElementById('dropBack').hidden"))
+    # -- show again -------------------------------------------------------
+    c.true('the way back is there',
+           not p.ask("document.getElementById('dropHidden').hidden"))
     p.click('#dropRestore', 2.0)
-    c.is_('everything came back', _files('success'), before_success)
-    c.is_('and the shelf is empty', _files('dropped', 'success'), [])
+    c.is_('everything came back to success/', _files('success'), before_success)
+    c.is_('and to pinned/', _files('pinned'), before_pinned)
+    c.is_('and the hidden folder is empty', _files('dropped', 'success'), [])
     p.click('#dropClose', 0.6)
 
     # -- the source picker ------------------------------------------------
@@ -192,12 +227,20 @@ def fixture():
     for rel in ('pinned', 'success', '.state'):
         os.makedirs(os.path.join(root, rel), exist_ok=True)
 
-    src = os.path.join(real, 'success')
-    names = sorted(f for f in os.listdir(src) if f.endswith('.ovpn'))[:8]
-    for n in names:
-        shutil.copy(os.path.join(src, n), os.path.join(root, 'success', n))
+    # From success/ where it holds any, and from pinned/ where it does not:
+    # with neither copied there is nothing on the screen to press.
+    names = []
+    for rel in ('success', 'pinned'):
+        src = os.path.join(real, rel)
+        if len(names) < 8 and os.path.isdir(src):
+            names = sorted(f for f in os.listdir(src)
+                           if f.endswith('.ovpn'))[:8]
+    for i, n in enumerate(names):
         base = re.sub(r'^\d{1,3}(?:\.\d+)?s-', '', n)
+        timed = f'01.{i}s-{base}'
+        shutil.copy(os.path.join(src, n), os.path.join(root, 'success', timed))
         shutil.copy(os.path.join(src, n), os.path.join(root, 'pinned', base))
+        names[i] = timed
 
     # Three refused, the rest fine. `ok: null` on one of them on purpose:
     # that is what a second look leaves when it could not judge, and it must

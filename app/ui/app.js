@@ -8692,6 +8692,7 @@ window.onReach = (p) => {
   said($('reachSaid'), stage);
   $('reachBar').style.setProperty('--at', `${(p.done / (p.total || 1)) * 100}%`);
   if (p.file && p.result) patchRow(p.file, p.result);
+  if (state.testing === 'dead') deadStep(p);
   // A time is an answer: the country it is for comes up to the top.
   if (state.testing === 'quick' && p.phase === 'pinging' && p.country
       && p.result && p.result.ms !== null && p.result.ms !== undefined) {
@@ -8730,6 +8731,7 @@ window.onReachDone = (r) => {
   state.testing = null;
   paintTesting();
   paintQuick();
+  if (r.code === 'dead') deadDone(r); else paintDropActs();
   $('reachBar').style.setProperty('--at', '0%');
   if (!r.ok) { said($('reachSaid'), r.error || 'Could not test.', 'bad'); return; }
   setCountries(r.countries || state.countries);
@@ -8738,7 +8740,7 @@ window.onReachDone = (r) => {
   // Named, because a run is now about one place and the line under the list
   // is the only thing that says which. "30 of 37 answered" over a list of
   // ninety countries is a sentence about nothing in particular.
-  const where = r.code && !quick ? ` in ${nameOf(r.code)}` : '';
+  const where = r.code && !quick && r.code !== 'dead' ? ` in ${nameOf(r.code)}` : '';
   // A run where the exits turned the account away is not a run about the
   // exits, and "0 of 37 answered" reads as thirty-seven broken servers. The
   // same account is at every one of those addresses, so the count is one
@@ -9414,38 +9416,27 @@ $('sortBy').addEventListener('click', async (e) => {
 });
 
 /* ========================================================================
-   THE ONES THAT STOPPED ANSWERING
+   THE ONES THAT DID NOT ANSWER
 
-   The sweep used to delete these itself, out of every folder that said they
-   worked, on any run pointed at its own folder - which is every run this
-   window starts. That is gone (see -Prune), and this is what replaced it.
+   The sweep used to delete these itself, on any run this window started.
+   That is gone (see -Prune), and this screen is what replaced it.
 
-   Three rules, and they are the whole design:
-
-     nothing goes without being shown first. The sheet is opened to find out
-     what would go; opening it removes nothing.
-
-     which folder is a question. The same config sits in pinned\ and in
-     success\ and they do not mean the same thing - one is a record that it
-     connected once, the other is the only copy there is - so the sheet asks
-     rather than assuming, and ticks nothing to begin with.
-
-     nothing is destroyed. An exit that failed one thirty-second window will
-     often answer perfectly a minute later; the test itself asks twice for
-     that reason. A verdict that provisional does not earn a delete, so they
-     go to a shelf and there is a button that empties it back.
+   Opening it moves nothing. Testing them again comes before hiding them,
+   because a server that missed one bad thirty seconds often answers a minute
+   later. And hiding is a move to a folder, with the way back on this same
+   screen, never a delete.
    ======================================================================== */
 
-const drop = {
-  folders: [],
-  exits: [],
-  shelved: [],
-  ticked: new Set(),
-  aside: 0,
-};
+const drop = { dead: 0, at: 0, places: [], aside: 0, hidden: [], stopping: false };
+
+/* A place by the name the list gives it, or by its own when it is not there. */
+const placeName = (code) => (state.countries.find((c) => c.code === code) || {}).name
+  || countryName(code) || 'Unknown';
+
+const servers = (n) => `${Number(n).toLocaleString()} server${n === 1 ? '' : 's'}`;
 
 /* The mark in the header. Asked for after anything that could change the
-   answer - a test finishing, a set-aside, a put-back - and never on a timer:
+   answer - a test finishing, hiding, showing again - and never on a timer:
    the number only moves when the app itself moved it. */
 async function refreshDead() {
   let r;
@@ -9455,129 +9446,158 @@ async function refreshDead() {
     return;
   }
   if (!r || !r.ok) return;
-  drop.folders = r.folders || [];
-  drop.exits = r.exits || [];
-  drop.shelved = r.shelved || [];
-  drop.aside = r.aside || 0;
   drop.dead = r.dead || 0;
-  const n = drop.dead;
+  drop.at = r.at || 0;
+  drop.places = r.places || [];
+  drop.aside = r.aside || 0;
+  drop.hidden = r.hidden || [];
   const btn = $('dropOpen');
-  // Present when there is either something to take out or something to put
-  // back. An empty shelf and a clean list mean the button has nothing to say,
-  // and a control with nothing to say is furniture.
-  btn.hidden = !n && !drop.aside;
-  btn.dataset.n = String(n);
-  btn.setAttribute('aria-label', n
-    ? `${n} exits stopped answering`
-    : `${drop.aside} exits set aside`);
-}
-
-function openDrop() {
-  drop.ticked.clear();
-  said($('dropSaid'), '');
-  paintDrop();
-  $('dropDlg').showModal();
+  // There when something did not answer, or something is hidden. With neither
+  // it has nothing to say.
+  btn.hidden = !drop.dead && !drop.aside;
+  btn.dataset.n = String(drop.dead);
+  btn.setAttribute('aria-label', drop.dead
+    ? `${servers(drop.dead)} did not answer` : `${servers(drop.aside)} hidden`);
 }
 
 function paintDrop() {
-  const total = drop.dead || 0;
-  const when = drop.exits.reduce(
-    (latest, x) => (x.at && x.at > latest ? x.at : latest), 0);
-  // The date matters more than the count. A verdict from a week ago is a
-  // week-old guess about a fleet that moves, and somebody about to act on it
-  // should be told how old it is before they are told how many there are.
-  const ago = when ? ` The last test was ${whenAgo(when)}.` : '';
-  $('dropLede').innerHTML = total
-    ? `<b>${total} exits</b> did not answer when they were last asked.${ago} `
-      + 'They are still in the list, at the bottom, marked. An exit can miss '
-      + 'one bad thirty seconds on this line and answer perfectly a minute '
-      + 'later, so nothing here is deleted &mdash; what you take out is moved '
-      + 'to a folder called <b>dropped</b> and can be put back.'
-    : 'Everything in the list answered when it was last asked.';
+  const { dead, aside } = drop;
+  $('dropTitle').textContent = dead ? `${servers(dead)} did not answer`
+    : aside ? `${servers(aside)} hidden` : 'Every server answered';
+  // How old the verdict is, because an old one is a reason to ask again and
+  // not to hide.
+  $('dropWhy').textContent = dead
+    ? `Tested ${whenAgo(drop.at)}. Many come back by themselves, so test them again before you hide them.`
+    : aside ? 'They did not answer a test, and you hid them. Connect does not try them.'
+      : 'There is nothing to do here.';
 
-  const chips = $('dropFolders');
-  chips.textContent = '';
-  for (const f of drop.folders) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip';
-    b.dataset.folder = f.path;
-    b.setAttribute('aria-pressed', String(drop.ticked.has(f.path)));
-    b.title = f.path;
-    const name = document.createElement('span');
-    name.textContent = f.label;
-    const n = document.createElement('span');
-    n.className = 'chip__count';
-    n.textContent = String(f.count);
-    b.append(name, n);
-    // pinned holds what a pin run resolved and nothing else does. Taking an
-    // exit out of it is not the same act as taking it out of a folder that
-    // was only ever a record of what worked, and the chip says so where the
-    // decision is being made.
-    if (/(^|\/)(pinned|configs|windscribe)$/.test(f.label)) {
-      const note = document.createElement('span');
-      note.className = 'chip__note';
-      note.textContent = 'originals';
-      b.append(note);
-    }
-    li.append(b);
-    chips.append(li);
-  }
+  // The places with the most of them first.
+  const count = (x) => (dead ? x.dead.length : x.total);
+  const rows = (dead ? drop.places : drop.hidden).slice().sort((a, b) =>
+    count(b) - count(a) || placeName(a.code).localeCompare(placeName(b.code)));
+  $('dropRows').replaceChildren(...rows.map((x) => deadRow(x, !dead)));
 
-  paintDropList();
-  $('dropGo').disabled = !drop.ticked.size;
-
-  const back = $('dropBack');
-  back.hidden = !drop.aside;
-  if (drop.aside) {
-    const where = (drop.shelved || []).map((s) => s.label).join(', ');
-    $('dropBackWhy').textContent = `${drop.aside} set aside, ready to go back `
-      + `to ${where || 'where they came from'}.`;
-  }
+  // The title says it when there is nothing else to say.
+  $('dropHidden').hidden = !aside;
+  $('dropHiddenSay').textContent = dead
+    ? `${servers(aside)} ${aside === 1 ? 'is' : 'are'} hidden from before`
+    : 'Put them back in the list';
+  paintDropActs();
 }
 
-function paintDropList() {
-  const box = $('dropList');
-  box.textContent = '';
-  const rows = drop.exits.filter((x) => drop.ticked.has(x.folder));
-  if (!rows.length) {
-    const p = document.createElement('p');
-    p.className = 'drop__empty';
-    p.textContent = drop.folders.length
-      ? 'Tick a folder to see what would come out of it.'
-      : 'Nothing to take out.';
-    box.append(p);
+function deadRow(x, hidden) {
+  const row = document.createElement('div');
+  row.className = 'dead__row';
+  row.setAttribute('role', 'listitem');
+  const who = document.createElement('div');
+  who.className = 'dead__who';
+  const flag = document.createElement('i');
+  flag.className = 'dead__flag';
+  flag.style.backgroundImage = flagUrl(x.code);
+  const name = document.createElement('b');
+  name.textContent = placeName(x.code);
+  const n = document.createElement('small');
+  n.textContent = hidden ? `${x.total} hidden` : `${x.dead.length} of ${x.total}`;
+  who.append(flag, name, n);
+
+  const dots = document.createElement('div');
+  dots.className = 'dead__dots';
+  dots.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < x.total; i++) dots.append(document.createElement('i'));
+  for (const [i, file] of (x.dead || [])) dots.children[i].dataset.dead = file;
+  row.append(who, dots);
+  return row;
+}
+
+function paintDropActs() {
+  const mine = state.testing === 'dead';
+  $('dropActs').hidden = !drop.dead;
+  $('dropTest').textContent = mine ? (drop.stopping ? 'Stopping…' : 'Stop testing')
+    : drop.dead === 1 ? 'Test it again' : `Test these ${drop.dead.toLocaleString()} again`;
+  $('dropTest').disabled = mine && drop.stopping;
+  $('dropGo').textContent = drop.dead === 1 ? 'Hide it' : 'Hide them';
+  // Nothing is moved from under a test that is asking it.
+  $('dropGo').disabled = !!state.testing;
+  $('dropRestore').disabled = !!state.testing;
+}
+
+/* A test of these, as it goes: the square of one that answers turns green,
+   and back to red if its handshake then fails. */
+function deadStep(p) {
+  const n = (x) => Number(x || 0).toLocaleString();
+  if (!drop.stopping) {
+    said($('dropSaid'), p.again ? `Asking ${n(p.again)} once more…`
+      : p.phase === 'pinging' ? `Testing ${n(p.done)} of ${n(p.total)}…`
+        : `Checking the ${n(p.total)} that answered…`, 'work');
+  }
+  if (!p.file || !p.result) return;
+  const dot = $('dropRows').querySelector(`[data-dead="${CSS.escape(p.file)}"]`);
+  if (dot) dot.toggleAttribute('data-back', p.result.ok !== false);
+}
+
+function deadDone(r) {
+  drop.stopping = false;
+  paintDropActs();
+  if (!r.ok) { said($('dropSaid'), r.error || 'Could not test them.', 'bad'); return; }
+  const back = Number(r.answered || 0);
+  // Not `tested`: that counts the handshakes, and one that never answered
+  // did not get as far as a handshake.
+  const all = Number(r.total || 0);
+  said($('dropSaid'), r.cancelled ? `Stopped. ${servers(back)} answered.`
+    : back && back >= all ? 'All of them answered this time.'
+      : back ? `${back.toLocaleString()} of ${all.toLocaleString()} answered this time.`
+        : 'None of them answered this time either.', back ? 'good' : '');
+  // The green squares stay a moment before the ones that came back leave.
+  setTimeout(async () => { await refreshDead(); paintDrop(); }, 900);
+}
+
+async function dropTest() {
+  if (state.testing === 'dead') {
+    drop.stopping = true;
+    paintDropActs();
+    said($('dropSaid'), 'Stopping…', 'work');
+    await window.pywebview.api.cancelReach();
     return;
   }
-  // Worst first is the wrong order here. These are being read to be checked,
-  // not ranked, so they go in the order somebody would look for one: by
-  // place, with the folder named on the row when more than one is ticked.
-  const many = drop.ticked.size > 1;
-  rows.sort((a, b) => (a.country || '').localeCompare(b.country || '')
-    || (a.city || '').localeCompare(b.city || ''));
-  for (const x of rows) {
-    const row = document.createElement('div');
-    row.className = 'drop__row';
-
-    const where = document.createElement('span');
-    where.className = 'drop__where';
-    const place = [x.city, x.country ? x.country.toUpperCase() : '']
-      .filter(Boolean).join(' · ');
-    where.textContent = place || x.file;
-    if (many) where.textContent += `  —  ${x.tag}`;
-
-    const ip = document.createElement('span');
-    ip.className = 'drop__ip';
-    ip.textContent = x.ip || '';
-
-    const why = document.createElement('span');
-    why.className = 'drop__why';
-    why.textContent = x.why || 'no answer';
-
-    row.append(where, ip, why);
-    box.append(row);
+  if (state.testing) {
+    said($('dropSaid'), 'Another test is running. Try again when it has ended.', 'bad');
+    return;
   }
+  // Set before the answer: the first results can be here before it is.
+  state.testing = 'dead';
+  drop.stopping = false;
+  paintDropActs();
+  said($('dropSaid'), 'Starting…', 'work');
+  let r = null;
+  try { r = await window.pywebview.api.testDead(); } catch (e) { r = null; }
+  if (!r || !r.ok) {
+    state.testing = null;
+    said($('dropSaid'), r && r.error === 'busy'
+      ? 'Another test is running. Try again when it has ended.'
+      : (r && r.error) || 'Could not start.', 'bad');
+  }
+  paintDropActs();
+  paintTesting();
+  paintQuick();
+}
+
+/* Hide them, or show the hidden ones again: the same steps either way. */
+async function dropMove(btn, work, call, tell) {
+  busy(btn, true);
+  said($('dropSaid'), work, 'work');
+  let r = null;
+  try { r = await call(); } catch (e) { r = null; }
+  busy(btn, false);
+  if (!r || !r.ok) {
+    said($('dropSaid'), (r && r.error) || 'That did not work. Nothing was moved.', 'bad');
+    return;
+  }
+  afterPoolChange(r);
+  await refreshDead();
+  paintDrop();
+  const stuck = r.failed || r.stuck || 0;
+  said($('dropSaid'), tell(r) + (stuck ? ` ${servers(stuck)} could not be moved.` : ''),
+    stuck ? 'bad' : 'good');
 }
 
 /* How long ago, in the words a person would use. Not a timestamp: the point
@@ -9591,43 +9611,6 @@ function whenAgo(at) {
   if (hours < 24) return hours === 1 ? 'an hour ago' : `${hours} hours ago`;
   const days = Math.round(hours / 24);
   return days === 1 ? 'yesterday' : `${days} days ago`;
-}
-
-async function dropGo() {
-  const btn = $('dropGo');
-  busy(btn, true);
-  said($('dropSaid'), 'Moving them…', 'work');
-  const r = await window.pywebview.api.dropExits([...drop.ticked]);
-  busy(btn, false);
-  if (!r || !r.ok) {
-    said($('dropSaid'), (r && r.error) || 'Could not move them.', 'bad');
-    return;
-  }
-  afterPoolChange(r);
-  drop.ticked.clear();
-  await refreshDead();
-  paintDrop();
-  said($('dropSaid'),
-    `${r.moved} set aside from ${r.folders.join(', ')}.`
-    + (r.failed ? ` ${r.failed} could not be moved.` : ''),
-    r.failed ? 'bad' : 'good');
-}
-
-async function dropRestore() {
-  const btn = $('dropRestore');
-  busy(btn, true);
-  said($('dropSaid'), 'Putting them back…', 'work');
-  const r = await window.pywebview.api.restoreDropped();
-  busy(btn, false);
-  if (!r || !r.ok) {
-    said($('dropSaid'), (r && r.error) || 'Could not put them back.', 'bad');
-    return;
-  }
-  afterPoolChange(r);
-  await refreshDead();
-  paintDrop();
-  said($('dropSaid'), `${r.back} put back.`
-    + (r.stuck ? ` ${r.stuck} could not be.` : ''), r.stuck ? 'bad' : 'good');
 }
 
 /* The list is a different list now, and everything cached about it is stale.
@@ -9652,23 +9635,21 @@ function afterPoolChange(r) {
 
 $('dropOpen').addEventListener('click', async () => {
   await refreshDead();
-  openDrop();
+  if (state.testing !== 'dead') said($('dropSaid'), '');
+  paintDrop();
+  $('dropDlg').showModal();
+  $('dropRows').scrollTop = 0;
+  // Or the first button in the window has it, which is Minimise.
+  $('dropRows').focus();
 });
 $('dropClose').addEventListener('click', () => shut($('dropDlg')));
-$('dropKeep').addEventListener('click', () => shut($('dropDlg')));
-$('dropGo').addEventListener('click', dropGo);
-$('dropRestore').addEventListener('click', dropRestore);
-$('dropFolders').addEventListener('click', (e) => {
-  const chip = e.target.closest('.chip[data-folder]');
-  if (!chip) return;
-  const path = chip.dataset.folder;
-  if (drop.ticked.has(path)) drop.ticked.delete(path);
-  else drop.ticked.add(path);
-  chip.setAttribute('aria-pressed', String(drop.ticked.has(path)));
-  paintDropList();
-  $('dropGo').disabled = !drop.ticked.size;
-  said($('dropSaid'), '');
-});
+$('dropTest').addEventListener('click', dropTest);
+$('dropGo').addEventListener('click', () => dropMove($('dropGo'), 'Hiding them…',
+  () => window.pywebview.api.dropExits(),
+  (r) => `${servers(r.moved)} hidden.`));
+$('dropRestore').addEventListener('click', () => dropMove($('dropRestore'), 'Putting them back…',
+  () => window.pywebview.api.restoreDropped(),
+  (r) => `${servers(r.back)} back in the list.`));
 
 /* ========================================================================
    WHERE THE EXITS COME FROM

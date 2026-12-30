@@ -155,7 +155,7 @@
            point of it - "twenty of these stopped answering" is the whole
            message, and the sheet behind it is where it gets explained. -->
       <button class="icon icon--dead" id="dropOpen" type="button" hidden
-              data-n="0" aria-label="Exits that stopped answering">
+              data-n="0" aria-label="Servers that did not answer">
         <svg class="ico" aria-hidden="true"><use href="#i-archive"/></svg>
       </button>
       <!-- Messages: what the app has to say - an exit sold as one country
@@ -518,10 +518,6 @@
   </div>
 </dialog>
 
-<!-- What stopped answering, and what to do about it.
-     Nothing here removes anything until the last button in it is pressed:
-     opening this sheet is how you find out what would go, which is the half
-     the sweep never had. -->
 <!-- Opened once, in the middle of the window, after an update: what changed in
      the release this copy has just become. Filled from whatsnew.json. -->
 <dialog class="sheet sheet--notes" id="newsDlg" aria-labelledby="newsTitle">
@@ -540,45 +536,30 @@
   </footer>
 </dialog>
 
-<dialog class="sheet sheet--confirm" id="dropDlg">
-  <header class="sheet__top">
-    <span class="sheet__heading">
-      <span class="sheet__kicker">SET ASIDE</span>
-      <span class="sheet__title">Exits that stopped answering</span>
-    </span>
+<!-- The servers that did not answer the last test: a square for each server
+     of a place, the silent ones in red. Test them again, or hide them; what
+     is hidden is one press from coming back. -->
+<dialog class="sheet" id="dropDlg" aria-labelledby="dropTitle">
+  <header class="sheet__top dead__top">
+    <h2 class="dead__title" id="dropTitle"></h2>
     <button class="icon" id="dropClose" type="button" aria-label="Close">
       <svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>
     </button>
   </header>
-  <div class="sheet__body">
-    <p class="pane__why drop__lede" id="dropLede"></p>
-
-    <section class="pane pane--major" style="--i:0">
-      <span class="pane__copy">
-        <h3 class="pane__title">Which folders to take them out of</h3>
-        <p class="pane__why">The same exit can sit in more than one folder,
-          and they do not mean the same thing. Nothing is ticked to begin
-          with.</p>
-      </span>
-      <ul class="chips" id="dropFolders"></ul>
-      <div class="drop__list" id="dropList"></div>
-      <div class="pane__row">
-        <button class="btn btn--quiet btn--auto btn--take" id="dropGo"
-                type="button" disabled>Set aside</button>
-        <button class="btn btn--quiet btn--auto" id="dropKeep" type="button">Keep them</button>
-        <p class="note" id="dropSaid"></p>
-      </div>
-    </section>
-
-    <section class="pane pane--strip" id="dropBack" style="--i:1" hidden>
-      <span class="pane__glyph"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg></span>
-      <span class="pane__copy">
-        <h3 class="pane__title">Put back what was set aside</h3>
-        <p class="pane__why" id="dropBackWhy"></p>
-      </span>
-      <button class="btn btn--quiet btn--auto" id="dropRestore" type="button">Put back</button>
-    </section>
-  </div>
+  <p class="dead__why" id="dropWhy"></p>
+  <div class="dead__list" id="dropRows" role="list" tabindex="-1"></div>
+  <footer class="dead__foot">
+    <p class="note dead__said" id="dropSaid" role="status"></p>
+    <p class="dead__hidden" id="dropHidden" hidden>
+      <span id="dropHiddenSay"></span>
+      <button class="dead__link" id="dropRestore" type="button">Show again</button>
+    </p>
+    <div class="dead__acts" id="dropActs">
+      <button class="btn dead__main" id="dropTest" type="button"></button>
+      <button class="btn btn--quiet btn--auto" id="dropGo" type="button"
+              title="Connect stops trying them. You can show them again at any time.">Hide them</button>
+    </div>
+  </footer>
 </dialog>
 
 <dialog class="sheet sheet--prefs" id="prefs" data-floor="0" data-work="0">
