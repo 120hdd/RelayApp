@@ -601,7 +601,8 @@ private fun ProviderPage(
     SetGroup {
         SRow(if (card.servers == 0 && card.waiting == 0) "Get servers" else "Update servers",
             when {
-                busy != "servers" -> if (provider in LISTED_PINNED)
+                busy != "servers" -> if (provider == Accounts.PROTON && card.servers > 0)
+                    "keeps the ones that answered lately, swaps the rest" else if (provider in LISTED_PINNED)
                     "download the newest list" else "download the newest list, pinned as it comes"
                 run.running -> "pinning ${run.done} of ${run.total}…"
                 else -> "downloading the list…"

@@ -3000,14 +3000,20 @@ class Api:
         out['ok'] = True
         return out
 
-    def _server_rank(self):
-        """What is known of a server, by its file, for a fetch that has to
-        choose which to keep: see surfshark.write_configs."""
+    def _servers_to_keep(self):
+        """The servers no fetch may swap for another, by file: the one
+        connected to, the one chosen and the starred ones."""
         info = self._engine.exit_info or {}
         stay = {info.get('file'), info.get('exitFile')}
         stay |= {code[5:] for code in [self._settings.get('picked'),
                                        *(self._settings.get('favourites') or [])]
                  if isinstance(code, str) and code.startswith('file:')}
+        return {name for name in stay if name}
+
+    def _server_rank(self):
+        """What is known of a server, by its file, for a fetch that has to
+        choose which to keep: see surfshark.write_configs."""
+        stay = self._servers_to_keep()
         reach = self._engine.fresh_reach()
 
         def rank(name):
@@ -3527,14 +3533,28 @@ class Api:
             return False
         return bool(plan) and plan['tier'] == proton.FREE and not proton.suits()
 
+    def _proton_known(self):
+        """What is known of Proton's exits, for a fetch to keep the ones that
+        work and change the rest: see proton.known."""
+        def blames(why):
+            return engine.failure_kind(why) not in (
+                'refused', 'no internet', 'blocked on this PC')
+
+        # Empty after a race that somebody won.
+        lost = [name for name, why in self._engine.failures if blames(why)]
+        return proton.known(self._engine.fresh_reach(), self._servers_to_keep(),
+                            lost, engine.ALIVE_FOR, blames)
+
     def protonServers(self):
         """Fetch the exits this account's plan opens and write them, already
-        pinned, into the pinned folder."""
+        pinned, into the pinned folder. The ones that answer stay, and the
+        others are changed for new ones."""
         try:
             out = proton.write_configs(
                 dest=pin.out_dir(),
                 per_city=proton.clean_per_city(
-                    self._settings.get('protonPerCity')))
+                    self._settings.get('protonPerCity')),
+                known=self._proton_known())
         except proton.ApiError as e:
             return {'ok': False, 'error': str(e)}
         except OSError as e:

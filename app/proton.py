@@ -91,6 +91,10 @@ META_PATH = os.path.join(paths.STATE_DIR, 'proton-meta.json')
 STATE_PATH = os.path.join(paths.STATE_DIR, 'proton-state.json')
 # Which of Proton's two lists the configs on disk came from.
 FLEET_PATH = os.path.join(paths.STATE_DIR, 'proton-fleet.json')
+# {exit: when it was last written into the folder}, for the next fetch to
+# bring ones that were not here lately (pick).
+OFFERED_PATH = os.path.join(paths.STATE_DIR, 'proton-offered.json')
+OFFERED_FOR = 30 * 24 * 3600
 CONFIG_DIR = os.path.join(paths.DATA_DIR, 'pinned')
 
 MARK = '.pv.'
@@ -609,7 +613,87 @@ def _up(server):
             and not _seconds(server.get('ServicesDown')) & 3)
 
 
-def pick(logicals, tier, per_city=PER_CITY, salt=''):
+def exit_key(name):
+    """Which exit a config is, whatever has been put in front of its name:
+    '4445.node-nl-01.protonvpn.net_1.2.3.4'. The address is part of it, since
+    what is known of an exit is known of it at that address."""
+    return re.sub(r'\.ovpn$', '', (name or '').partition(MARK)[2])
+
+
+def known(reach, stay=(), lost=(), alive_for=6 * 3600, blames=None):
+    """{exit: rank} out of what the tests found, for pick(): (0, 0) must
+    stay, (1, ms) answered lately, (4, 0) failed. One left out is one nothing
+    is known of.
+
+    reach      the test results by filename, the old failures already gone
+    stay       filenames the person chose, starred or is connected to
+    lost       filenames that failed the last connect, when all of them did:
+               having answered a test before that counts for nothing
+    alive_for  how long an answer is believed. Free servers are filtered
+               within the day, and one that answered yesterday is what people
+               press Update servers to be rid of.
+    blames     why -> whether that failure is the exit's own
+    """
+    newest = {}
+    for name, rec in reach.items():
+        key = exit_key(name)
+        if key and isinstance(rec, dict) and rec.get('ok') is not None and (
+                key not in newest
+                or (rec.get('at') or 0) > (newest[key].get('at') or 0)):
+            newest[key] = rec
+    out = {}
+    lost = {exit_key(name) for name in lost}
+    for key, rec in newest.items():
+        if not rec['ok']:
+            if blames is None or blames(rec.get('why') or ''):
+                out[key] = (4, 0)
+        elif (key not in lost
+              and time.time() - (rec.get('at') or 0) < alive_for):
+            out[key] = (1, rec.get('ms') or 9999)
+    for name in stay:
+        if exit_key(name):
+            out[exit_key(name)] = (0, 0)
+    return out
+
+
+def _choose(group, per_city, known, offered):
+    """The exits of one city to have, out of all Proton lists there: `group`,
+    in the order of their hash. mobile/core/proton.go, protonChoose, is the
+    same rule: change both together.
+
+    What must stay and what answered lately is kept. The rest of the places go
+    to exits that were not here lately, so each fetch goes further down
+    Proton's list. Those that failed are last and not left out: a city may
+    have no others.
+    """
+    for e in group:
+        e['rank'] = known.get(exit_key(config_name(e)), (2, 0))
+        e['offered'] = offered.get(exit_key(config_name(e)), 0)
+    good = sorted((e for e in group if e['rank'][0] < 2),
+                  key=lambda e: e['rank'])
+    if per_city:
+        must = sum(e['rank'][0] == 0 for e in good)
+        good = good[:max(must, per_city)]
+    kept = {id(e) for e in good}
+    rest = [e for e in group if id(e) not in kept]
+
+    # A filtered address is filtered at every port, so another exit of a
+    # machine that failed is no fresh one - unless some exit of it answered.
+    answered = {e['ip'] for e in group if e['rank'][0] == 1}
+    shut = {e['ip'] for e in group
+            if e['rank'][0] == 4 and e['ip']} - answered
+    machine, nth = {}, {}
+    for e in group:
+        machine[e['host']] = max(machine.get(e['host'], 0), e['offered'])
+    # Different machines before a second exit of the same one.
+    for e in good + sorted(rest, key=lambda e: e['offered']):
+        e['again'] = nth[e['host']] = nth.get(e['host'], -1) + 1
+    rest.sort(key=lambda e: (e['rank'][0] == 4 or e['ip'] in shut, e['again'],
+                             machine[e['host']]))
+    return good + (rest[:max(0, per_city - len(good))] if per_city else rest)
+
+
+def pick(logicals, tier, per_city=PER_CITY, salt='', known=None, offered=None):
     """The exits worth writing out of Proton's list, for an account of this
     tier: {country, city, name, host, port, ip, exit}. A free account's are
     the free servers, a paid one's all the others.
@@ -618,6 +702,9 @@ def pick(logicals, tier, per_city=PER_CITY, salt=''):
     taken is decided by a hash salted with the account: the same ones every
     time for one person, and not the same ones for everybody. Different
     machines before a second exit of the same one.
+
+    That is with nothing known. `known` (see known()) and `offered`, {exit:
+    when it was last written}, change which are taken: see _choose.
     """
     from countries import NAMES
     entries, seen = [], set()
@@ -657,17 +744,13 @@ def pick(logicals, tier, per_city=PER_CITY, salt=''):
         by_city.setdefault((e['country'], e['city']), []).append(e)
     out = []
     for place, group in sorted(by_city.items()):
-        nth = {}
         for e in group:
-            e['again'] = nth[e['host']] = nth.get(e['host'], -1) + 1
-        group.sort(key=lambda e: e['again'])         # stable: order within
-        for e in group[:per_city or None]:
             e['code'] = codes[place]
-            out.append(e)
+        out += _choose(group, per_city, known or {}, offered or {})
     return out
 
 
-def servers(per_city=PER_CITY):
+def servers(per_city=PER_CITY, known=None, offered=None):
     """What Proton lists for the account in use, ready to be written."""
     with _LOCK:
         session = load_session()
@@ -688,7 +771,8 @@ def servers(per_city=PER_CITY):
         raise ApiError('Proton\'s server list was not in a shape this app '
                        'knows.')
     out = pick([r for r in rows if isinstance(r, dict)],
-               _seconds(session.get('tier')), per_city, session['uid'])
+               _seconds(session.get('tier')), per_city, session['uid'],
+               known, offered)
     if not out:
         raise ApiError('Proton listed no servers this account can use.')
     return out
@@ -742,12 +826,33 @@ def is_proton(name):
     return MARK in (name or '')
 
 
-def write_configs(dest=None, per_city=PER_CITY):
-    """Make the folder's Proton exits exactly the published list, already
-    pinned. Every `.pv.` file is this module's own, so one Proton no longer
-    lists - or that has moved - is taken away; nothing else is touched."""
+def _offered(already):
+    """When each exit was last written here. Ones in the folder that nothing
+    was noted of were written before this was kept."""
+    now = time.time()
+    out = {k: at for k, at in _read_json(OFFERED_PATH).items()
+           if isinstance(at, (int, float)) and now - at < OFFERED_FOR}
+    for name in already:
+        out.setdefault(exit_key(name), 1)
+    return out
+
+
+def write_configs(dest=None, per_city=PER_CITY, known=None):
+    """Make the folder's Proton exits per_city of what Proton lists for each
+    city, already pinned: the ones `known` to work stay, and the others make
+    room for ones that were not here lately (_choose). Every `.pv.` file is
+    this module's own, so one that is not among them is taken away; nothing
+    else is touched."""
     dest = dest or CONFIG_DIR
-    fleet = servers(per_city)
+    try:
+        already = [f for f in os.listdir(dest)
+                   if f.endswith('.ovpn') and is_proton(f)]
+    except FileNotFoundError:
+        already = []
+    except OSError as e:
+        raise ApiError(f'Could not read {dest}: {e}')
+    offered = _offered(already)
+    fleet = servers(per_city, known=known, offered=offered)
     bare = sorted({s['host'] for s in fleet if not s['ip']})
     if bare:
         with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
@@ -759,12 +864,6 @@ def write_configs(dest=None, per_city=PER_CITY):
         raise ApiError('None of Proton\'s server names could be resolved '
                        'from here. Connect Relay first, then try again.')
     os.makedirs(dest, exist_ok=True)
-    try:
-        already = [f for f in os.listdir(dest)
-                   if f.endswith('.ovpn') and is_proton(f)]
-    except OSError as e:
-        raise ApiError(f'Could not read {dest}: {e}')
-
     # A timed copy ("01.8s-de-ber.pv....") is the same exit with a measured
     # time on the front, and is kept for as long as its exit is wanted.
     removed = sum(_remove(os.path.join(dest, name)) for name in already
@@ -787,11 +886,15 @@ def write_configs(dest=None, per_city=PER_CITY):
             'exit': s['exit']} for name, s in wanted.items()})
     tier = (plan_of() or {}).get('tier') or PAID
     _write_json(FLEET_PATH, {'tier': tier})
+    now = int(time.time())
+    _write_json(OFFERED_PATH, {**offered,
+                               **{exit_key(name): now for name in wanted}})
     return {'folder': dest, 'total': len(wanted) - failed, 'tier': tier,
             'countries': len({s['country'] for s in wanted.values()}),
             'cities': len({(s['country'], s['city'])
                            for s in wanted.values()}),
             'written': written, 'removed': removed, 'failed': failed,
+            'kept': len(wanted) - failed - written,
             'unresolved': len(fleet) - len(wanted)}
 
 

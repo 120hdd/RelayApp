@@ -390,7 +390,7 @@ def _install_firefox(firefox):
 def _install_proton(proton):
     """Proton VPN without Proton: a sign-in that is over at once, and a
     made-up list. Not seeded - it is there to be added."""
-    def servers(per_city=None):
+    def servers(per_city=None, known=None, offered=None):
         return [{'country': code, 'city': city, 'code': short, 'port': 4443 + i % 3,
                  'host': f'node-{code}-{i:02d}.protonvpn.net',
                  'name': f'{code.upper()}#{i}', 'exit': '',

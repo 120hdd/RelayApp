@@ -2441,6 +2441,9 @@ class Engine:
         # Let in: whatever refused it before no longer says anything.
         self.resting.pop(
             _which_account(self.auth_file_for(winners[0][1])), None)
+        # Nor do the ones that failed beside it: a race that is won has
+        # timeouts of its own.
+        self.failures = []
         return winners[0]
 
     def failures_text(self, kind, most=12):

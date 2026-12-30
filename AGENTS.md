@@ -54,6 +54,14 @@ Details and history: `note.md`, "Exit certificates".
   again when it does not match (`_other_list` in `app/main.py`, `fitsFleet` in
   `RelayCore.kt`).
 
+- Update servers keeps the exits that answered in the last six hours and
+  changes the rest for ones that were not here lately; one that failed, and
+  every other port of its address, comes last. The rule is `_choose` and
+  `known` in `app/proton.py` and `protonChoose` and `protonKnown` in
+  `mobile/core/proton.go`: change both together. The hash alone gave the same
+  three a city for ever, blocked or not. `proton-offered.json` is what keeps
+  it from going round the same two sets.
+
 ## Windscribe and its servers' names
 
 Whether a Windscribe server has to be named depends on the line. On one line in

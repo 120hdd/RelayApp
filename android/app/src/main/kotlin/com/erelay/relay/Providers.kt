@@ -471,13 +471,16 @@ object Providers {
     /**
      * Proton's servers for the account in use, [perCity] to a city, written already
      * pinned: its list carries each one's own address. A free account gets
-     * the free servers, a paid one the others.
+     * the free servers, a paid one the others. The ones that answered lately
+     * stay and the rest are changed for new ones; [stay] is files that may not be.
      */
     @Synchronized
-    fun proton(ctx: Context, perCity: Int): JSONObject {
+    fun proton(ctx: Context, perCity: Int, stay: Collection<String>): JSONObject {
         val id = Accounts.active(ctx, Accounts.PROTON)?.optString("id")
             ?: return JSONObject().put("ok", false).put("error", "Sign in to Proton VPN first.")
-        return protonSigned(ctx, id) { JSONObject(Relay.protonServersJSON(it, PATIENCE, perCity.toLong())) }
+        return protonSigned(ctx, id) {
+            JSONObject(Relay.protonServersJSON(it, PATIENCE, perCity.toLong(), stay.joinToString("\n")))
+        }
             .also { keepPlan(ctx, id, it) }
     }
 

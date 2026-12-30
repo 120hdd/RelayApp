@@ -125,6 +125,7 @@ fun TvProvider(core: RelayCore, provider: String, onGone: () -> Unit) {
             TvRow(if (card.servers == 0) "Get its servers" else "Update its servers", note = when {
                 busy == "servers" && run.running && run.total > 0 -> "checking addresses, ${run.done} of ${run.total}"
                 busy == "servers" -> "asking for the list…"
+                provider == Accounts.PROTON && card.servers > 0 -> "keeps the ones that answered lately, swaps the rest"
                 else -> "the newest list; the ones you have stay until it arrives"
             }) { act("servers") {
                 if (provider in LISTED_PINNED) core.pinnedServers(provider) else core.quickServers(provider) } }

@@ -838,6 +838,9 @@ def _accounts_proton(p):
          active: true, hasPassword: false, signedIn: true, health: null},
       ];
       acctPaint();
+      // With servers already there: the row that updates them has more to say.
+      paintUse({providers: state.providers, providerState: {...state.provState,
+        proton: {servers: 36, account: true, waiting: 0, usable: true}}});
       showScreen('proton');
     })()""", 0.8)
 

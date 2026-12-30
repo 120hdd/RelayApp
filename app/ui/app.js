@@ -7753,7 +7753,9 @@ async function fetchProton(btn) {
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
   // Written pinned: the list carries each server's address.
   said($('provSaid'), `${r.total} ${r.tier === 'free' ? 'free ' : ''}servers in ${r.countries} countries, ready to use`
-    + (r.removed ? `; ${r.removed} that are not in this list were taken away` : '')
+    + (r.written && r.kept ? `: ${r.kept} kept, ${r.written} new`
+      : r.written ? (r.removed ? ', all of them new' : '')
+        : r.removed ? `; ${r.removed} over that number were taken away` : ', the same ones as before')
     + (r.unresolved ? `; ${r.unresolved} whose name did not resolve here were left out` : '')
     + '.', 'good');
   await refreshPrefs();
@@ -8179,7 +8181,9 @@ function paintUse(info) {
     get.querySelector('b').textContent = got ? 'Update servers' : 'Get servers';
     get.disabled = !has.account;
     $('use' + cap + 'GetSay').textContent = !has.account ? 'add an account first'
-      : got ? 'download the newest list' : 'none downloaded yet';
+      : !got ? 'none downloaded yet'
+        : key === 'proton' ? 'keeps the ones that answered lately, swaps the rest'
+          : 'download the newest list';
     const pinRow = $('use' + cap + 'Pin');
     pinRow.hidden = COME_PINNED.includes(key);
     pinRow.disabled = !has.waiting;
