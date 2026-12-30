@@ -964,40 +964,80 @@ def _relay_screen(slug, ss=True):
         p.do(_RELAY_STUB % ('true' if ss else 'false'), 0.2)
         p.click(f'.menu__row[data-goto="{slug}"]', 1.6)
         if slug == 'export':
-            # The strip sits under the server list, below the fold.
-            p.do("document.getElementById('xpVia').scrollIntoView({block: 'center'})", 0.4)
+            # The switch is on the tray, once it is up.
+            p.click('#xpNext', 0.4)
+            p.click('#xpNext', 0.6)
 
     def leave(p):
         p.do(_RELAY_UNSTUB, 0.1)
+        if slug == 'export':
+            p.click('#xpClear', 0.3)      # which puts the tray down too
         p.click('#prefsBack', 0.4)
         _shut_prefs(p)
     return enter, leave
 
 
-def _named_export():
-    """Export with one of Windscribe's servers ticked: only then is there a
-    server name to choose about."""
+# Export, on servers made up here: enough countries to scroll, one with cities,
+# a city with several servers, one that did not answer, and Windscribe's, whose
+# name the tray asks about.
+_EXPORT_STUB = """(() => {
+  const api = window.pywebview.api;
+  window.__relayStub = { exportList: api.exportList, exportConfigs: api.exportConfigs,
+                         showExport: api.showExport };
+  const rows = [];
+  let n = 0;
+  const put = (country, cityName, ms, provider = 'surfshark') => {
+    n += 1;
+    const ws = provider === 'windscribe';
+    rows.push({ file: `x${n}.ovpn`, country, cityName, ip: `192.0.2.${n}`, provider,
+      host: ws ? `${country}-0${n}.totallyacdn.com` : `${country}-${n}.prod.surfshark.com`,
+      ok: ms != null, ms });
+  };
+  put('de', 'Berlin', 109, 'windscribe'); put('de', 'Frankfurt', 131);
+  put('de', 'Frankfurt', 134); put('de', 'Frankfurt', 139); put('de', 'Hamburg', 152, 'windscribe');
+  put('be', 'Antwerp', 344); put('be', 'Brussels', 351); put('uz', 'Tashkent', 358);
+  put('lt', 'Vilnius', 360); put('us', 'New York', 405); put('us', 'Los Angeles', 431);
+  put('us', 'Miami', 440); put('nl', 'Amsterdam', 412); put('fr', 'Paris', 418);
+  put('tr', 'Istanbul', 431); put('uk', 'London', 447); put('se', 'Stockholm', 462);
+  put('ch', 'Zurich', 470, 'windscribe'); put('fi', 'Helsinki', 488);
+  put('ba', 'Sarajevo', 502); put('jp', 'Tokyo', null);
+  api.exportList = async () => ({ ok: true, max: 12, rows, left: ['firefox', 'proton'],
+    relay: %s, named: true });
+  api.exportConfigs = async (files, name, through, named) => {
+    window.__exported = { files, name, through, named };
+    return { ok: true, count: files.length, relay: !!through, persisted: true,
+             path: `C:\\\\Users\\\\me\\\\Downloads\\\\${name}.json` };
+  };
+  api.showExport = async () => ({ ok: true });
+})()"""
+_EXPORT_RELAY = "{ hasKey: true, host: '203.0.113.10', ss: true, on: false }"
+
+
+def _export(*steps, relay='null'):
+    """The export screen, after those clicks."""
     def enter(p):
         _prefs(p)
-        p.do("""(() => {
-          const api = window.pywebview.api;
-          window.__relayStub = { exportList: api.exportList };
-          api.exportList = async () => ({ ok: true, max: 12, relay: null, named: true, rows: [
-            { file: 'nl-024.ws.ovpn', host: 'nl-024.totallyacdn.com', ip: '192.0.2.24',
-              provider: 'windscribe', country: 'nl', ok: true, ms: 96 },
-            { file: 'de-fra.ovpn', host: 'de-fra.prod.surfshark.com', ip: '192.0.2.30',
-              provider: 'surfshark', country: 'de', ok: true, ms: 88 }] });
-        })()""", 0.2)
+        p.do(_EXPORT_STUB % relay, 0.2)
         p.click('.menu__row[data-goto="export"]', 1.2)
-        p.do("for (const b of document.querySelectorAll('#xpList input')) b.click()", 0.3)
-        p.do("document.getElementById('xpNamed').scrollIntoView({block: 'center'})", 0.4)
+        for sel in steps:
+            p.click(sel, 0.5)
 
     def leave(p):
-        p.do("document.getElementById('xpClear').click()", 0.1)
+        p.do("document.getElementById('xpClear').click();"
+             "document.getElementById('xpDown').click()", 0.3)
         p.do(_RELAY_UNSTUB, 0.1)
         p.click('#prefsBack', 0.4)
         _shut_prefs(p)
     return enter, leave
+
+
+def _export_add(n):
+    return f'#xpList > .xt__group:nth-child({n}) > .xt__row .xt__add'
+
+
+_EXPORT_OPEN = ('#xpNext', '#xpList .xt__group:first-child > .xt__row .xt__head',
+                '#xpList .xt__under > .xt__group:nth-child(2) > .xt__row .xt__add',
+                '#xpList .xt__under > .xt__group:nth-child(2) > .xt__row .xt__head')
 
 
 def _own_proxy(p):
@@ -1173,7 +1213,12 @@ SCENES = [
      lambda p: (p.do("document.getElementById('reportText').value = '';"
                      "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-reset-called', lambda p: p.do('openReset()', 1.2), _shut_prefs),
-    ('export-named', *_named_export()),
+    ('export-empty', *_export()),
+    ('export-open', *_export(*_EXPORT_OPEN)),
+    ('export-review', *_export(*_EXPORT_OPEN, '#xpNext', relay=_EXPORT_RELAY)),
+    ('export-full', *_export('#xpNext', *(_export_add(n) for n in range(6, 13)),
+                             '#xpNext', relay=_EXPORT_RELAY)),
+    ('export-done', *_export('#xpNext', '#xpNext', '#xpGo')),
     ('export-relay', *_relay_screen('export')),
     ('export-relay-ws', *_relay_screen('export', ss=False)),
     ('multi-relay', *_relay_screen('multi')),

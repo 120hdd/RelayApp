@@ -4712,8 +4712,7 @@ class Api:
     def multiList(self):
         """The servers to pick from (the same rows as the export screen) and
         the list as it stands."""
-        got = self.exportList()
-        return {'ok': True, 'max': multi.MAX_SLOTS, 'rows': got['rows'],
+        return {'ok': True, 'max': multi.MAX_SLOTS, 'rows': self._server_rows(),
                 'slots': self._multi.status(), 'mainPort': self._engine.port,
                 'relay': self._relay_brief()}
 
@@ -4779,8 +4778,8 @@ class Api:
         self._multi.stop_all()
         return {'ok': True, 'slots': self._multi.status()}
 
-    def exportList(self):
-        """Every pinned server, for the export screen to tick from: the same
+    def _server_rows(self):
+        """Every pinned server, for Export and Multi to choose from: the same
         rows the picker's server list shows, one country at a time, with the
         country put on each so the page can flag and name it. A config not
         pinned to an address is left out - a phone given only the name would
@@ -4791,7 +4790,17 @@ class Api:
             for r in self._engine.exits(cc, pool=pool):
                 if r.get('ip'):
                     rows.append({**r, 'country': cc})
-        return {'ok': True, 'max': phoneexport.MAX_SERVERS, 'rows': rows,
+        return rows
+
+    def exportList(self):
+        """What can go in a phone's file, and whose servers cannot (`left`):
+        a pass that is renewed every few minutes is no use in a file, and
+        exportConfigs refuses it."""
+        rows = self._server_rows()
+        return {'ok': True, 'max': phoneexport.MAX_SERVERS,
+                'rows': [r for r in rows if r['provider'] not in accounts.RENEWED],
+                'left': [p for p in accounts.RENEWED
+                         if any(r['provider'] == p for r in rows)],
                 'relay': self._relay_brief(),
                 # How Relay itself last got through to one of Windscribe's.
                 'named': bool(engine.px.last_name_sent())}

@@ -2006,86 +2006,85 @@
     </div>
     </section>
 
-    <!-- Export for phones: tick up to twelve servers, name the file, and
+    <!-- Export for phones: choose up to twelve servers, name the file, and
          Relay writes one sing-box .json a phone imports (phoneexport.py).
          Twelve because the file's test group logs in to every server in it
          on a timer, and too many logins an hour locks the account. -->
-    <section class="screen" data-screen="export" hidden>
-    <p class="xp__lede">Pick the servers a phone should have. Relay writes them
-      into one <b>.json</b> that sing-box, Hiddify and NekoBox import as a
-      profile; the phone uses whichever of them answers fastest.</p>
+    <section class="screen xt" data-screen="export" hidden>
+    <div class="xt__find" id="xpFind">
+      <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="xpSearch" type="search" spellcheck="false" autocomplete="off"
+             placeholder="Country or city" aria-label="Search servers">
+      <!-- The providers there are servers of; pressed is shown. Drawn by the
+           page, and only when there is more than one to choose between. -->
+      <div class="xt__who" id="xpWho" role="group" aria-label="Providers shown"></div>
+    </div>
+    <div class="xt__list" id="xpList" aria-label="Servers"></div>
+    <div class="xt__scrim" id="xpScrim" hidden></div>
 
-    <p class="setcap"><span>SERVERS</span><span class="xp__count mono" id="xpCount">0 / 12</span></p>
-    <section class="pane scard xp" id="xpCard">
-      <div class="xp__find">
-        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
-        <input class="xp__search" id="xpSearch" type="search" spellcheck="false"
-               placeholder="Country, city or address" aria-label="Search servers">
-        <button class="xp__only" id="xpOnly" type="button" aria-pressed="false" hidden>Chosen</button>
-      </div>
-      <!-- Which provider's servers to show. Both by default: one file can
-           hold both, each with its own login. -->
-      <div class="xp__who" id="xpWho" role="group" aria-label="Provider">
-        <button type="button" data-who="all" aria-pressed="true">All <span class="xp__n mono"></span></button>
-        <button type="button" data-who="surfshark" aria-pressed="false"><svg class="xp__logo xp__logo--surfshark" aria-hidden="true"><use href="#i-ss"/></svg>Surfshark <span class="xp__n mono"></span></button>
-        <button type="button" data-who="windscribe" aria-pressed="false"><svg class="xp__logo xp__logo--windscribe" aria-hidden="true"><use href="#i-ws"/></svg>Windscribe <span class="xp__n mono"></span></button>
-        <button type="button" data-who="nordvpn" aria-pressed="false"><svg class="xp__logo xp__logo--nordvpn" aria-hidden="true"><use href="#i-nv"/></svg>NordVPN <span class="xp__n mono"></span></button>
-        <button type="button" data-who="firefox" aria-pressed="false"><svg class="xp__logo xp__logo--firefox" aria-hidden="true"><use href="#i-ff"/></svg>Firefox VPN <span class="xp__n mono"></span></button>
-        <button type="button" data-who="proton" aria-pressed="false"><svg class="xp__logo xp__logo--proton" aria-hidden="true"><use href="#i-pv"/></svg>Proton VPN <span class="xp__n mono"></span></button>
-      </div>
-      <div class="xp__list" id="xpList" role="group" aria-label="Servers"></div>
-      <p class="note snote xp__empty" id="xpEmpty" hidden>Nothing matches.</p>
-    </section>
-    <p class="snote xp__why">At most 12. The phone checks every server in the
-      file on a timer with your login, and a provider locks an account that
-      logs in too often.</p>
+    <!-- The tray: what the phone gets, always in sight. Three faces: the
+         twelve places while choosing, the look over before saving, and what
+         to do with the file once there is one. -->
+    <section class="xt__tray" id="xpTray" data-view="peek" aria-label="Servers for the phone">
+      <button class="xt__grab" id="xpDown" type="button" aria-label="Back to the list" hidden></button>
 
-    <p class="setcap">FILE</p>
-    <section class="pane scard xp xp--file">
-      <label class="xp__cap" for="xpName">Name</label>
-      <div class="xp__name">
-        <input class="mono" id="xpName" type="text" spellcheck="false" maxlength="60"
-               autocomplete="off" placeholder="relay-phone">
-        <span class="mono">.json</span>
+      <div class="xt__line" id="xpPeekLine">
+        <b id="xpCount" role="status"></b><span id="xpRoom"></span>
       </div>
-      <!-- Only with a relay key saved. Through it, the phone dials the relay
-           and the relay dials each exit, so the line between phone and exit
-           is the relay's, not the phone's. Over Shadowsocks only: a phone
-           has no client for the relay's WebSocket. -->
-      <div class="xp__via" id="xpVia" hidden>
-        <span class="xp__cap" id="xpViaCap">Route</span>
-        <div class="seg" id="xpViaSeg" data-via="straight" role="group" aria-labelledby="xpViaCap">
-          <i class="seg__slide" aria-hidden="true"></i>
-          <button class="seg__opt" type="button" data-via="straight" aria-pressed="true">Straight</button>
-          <button class="seg__opt" type="button" data-via="relay" aria-pressed="false">Through relay</button>
+      <div class="xt__slots" id="xpSlots" aria-hidden="true"></div>
+      <button class="xt__btn" id="xpNext" type="button">Continue</button>
+
+      <div class="xt__face" id="xpReview" hidden>
+        <div class="xt__line">
+          <h3 id="xpTitle" tabindex="-1"></h3>
+          <button class="xt__text" id="xpClear" type="button">Clear all</button>
         </div>
-        <p class="xp__path mono" id="xpPath" aria-live="polite"></p>
-        <p class="xp__vianote" id="xpViaNote" hidden>Your relay's key has no
-          Shadowsocks, and a phone can reach a relay only over it. Set it up
-          on the server and save the new key.</p>
-      </div>
-      <!-- Only with one of Windscribe's servers ticked and no relay between:
-           nobody else's answer both ways. Starts on what Relay itself last
-           got through with (exportList's `named`). -->
-      <div class="xp__via" id="xpNamed" hidden>
-        <span class="xp__cap" id="xpNamedCap">Windscribe server name</span>
-        <div class="seg" id="xpNamedSeg" data-named="hidden" role="group" aria-labelledby="xpNamedCap">
-          <i class="seg__slide" aria-hidden="true"></i>
-          <button class="seg__opt" type="button" data-named="hidden" aria-pressed="true">Hidden</button>
-          <button class="seg__opt" type="button" data-named="sent" aria-pressed="false">Sent</button>
+        <div class="xt__picks" id="xpPicks" role="list" aria-label="Chosen servers"></div>
+        <div class="xt__name">
+          <label for="xpName">File name</label>
+          <div>
+            <input id="xpName" type="text" spellcheck="false" maxlength="60" autocomplete="off">
+            <span>.json</span>
+          </div>
         </div>
-        <p class="xp__vianote">If only Telegram opens with this file, export it
-          again with the other choice. Home Wi-Fi and mobile data can need
-          different files.</p>
+        <!-- Only with a relay key saved. Through it, the phone dials the relay
+             and the relay dials each exit. Over Shadowsocks only: a phone has
+             no client for the relay's WebSocket. -->
+        <div class="xt__opt" id="xpVia" hidden>
+          <span><b id="xpViaCap">Go through my relay</b><small id="xpViaWhy"></small></span>
+          <button class="toggle" id="xpViaSwitch" type="button" role="switch"
+                  aria-checked="false" aria-labelledby="xpViaCap" aria-describedby="xpViaWhy"><span></span></button>
+        </div>
+        <!-- Only with one of Windscribe's servers chosen and no relay between:
+             nobody else's answer both ways. Starts on what Relay itself last
+             got through with (exportList's `named`). -->
+        <div class="xt__opt" id="xpNamed" hidden>
+          <span><b id="xpNamedCap">Send Windscribe's server name (SNI)</b>
+            <small id="xpNamedWhy">If only Telegram opens on the phone, save again with
+            this switched. Wi-Fi and mobile data can differ.</small></span>
+          <button class="toggle" id="xpNamedSwitch" type="button" role="switch"
+                  aria-checked="false" aria-labelledby="xpNamedCap" aria-describedby="xpNamedWhy"><span></span></button>
+        </div>
+        <p class="xt__warn" data-warn></p>
+        <p class="note snote xt__said" id="xpSaid" role="status" aria-live="polite"></p>
+        <button class="xt__btn" id="xpGo" type="button">Save file</button>
       </div>
-      <p class="xp__warn">The file holds your account's login. Anyone you give
-        it to can use the account, so share it only with people you trust.</p>
-      <div class="sacts">
-        <button class="xp__clear" id="xpClear" type="button">Clear</button>
-        <button class="btn btn--quiet btn--auto btn--teal" id="xpGo" type="button" disabled>Export</button>
+
+      <div class="xt__face" id="xpDone" hidden>
+        <span class="xt__ok" aria-hidden="true"><svg class="ico"><use href="#i-check"/></svg></span>
+        <div>
+          <h3 id="xpWhere" tabindex="-1"></h3>
+          <p class="xt__file" id="xpFile"></p>
+        </div>
+        <p>Send it to the phone, then open it with sing-box, Hiddify or NekoBox.
+          The phone uses whichever server answers fastest.</p>
+        <p class="xt__warn" data-warn></p>
+        <p class="xt__warn" id="xpBrief" hidden>Your relay could not save these
+          servers, so they last until it restarts.</p>
+        <p class="note snote xt__said" id="xpShowSaid" role="status" aria-live="polite"></p>
+        <button class="xt__btn" id="xpShow" type="button">Show in folder</button>
+        <button class="xt__text" id="xpAgain" type="button">Make another file</button>
       </div>
-      <p class="note snote" id="xpSaid" role="status" aria-live="polite"></p>
-      <button class="mini" id="xpShow" type="button" hidden>Show in folder</button>
     </section>
     </section>
 
