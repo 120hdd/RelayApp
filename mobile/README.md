@@ -361,9 +361,4 @@ produces the same API as an `.xcframework`, and
 reason. What it still needs is a `PacketTunnelProvider` to hand over the
 descriptor, and an Apple developer account that can carry a VPN entitlement.
 
-**Sweeping**, and it is not coming. Working out which exits are worth having
-is hours of connections; a phone should be handed the answer rather than made
-to find it. The reachability test is here because it is one country and four
-seconds, which is a different thing.
-
 **A release signing key**, so an update can be installed over the last one.

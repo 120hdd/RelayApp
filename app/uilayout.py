@@ -1174,6 +1174,98 @@ def _multi(made, *steps, wait=0, relay=_EXPORT_RELAY):
     return enter, leave
 
 
+# Settings, Servers, on the numbers of a real folder. The plan answers for
+# itself, so that dragging the ruler and picking companies change it.
+_SERVERS_STUB = """(() => {
+  const api = window.pywebview.api;
+  const names = ['sweepPlan', 'setSweepScope', 'saveSites', 'startSweep', 'cancelSweep',
+                 'lookUpOwners'];
+  window.__relayStub = Object.fromEntries(names.map((n) => [n, api[n]]));
+  const drops = %s;
+  const owners = [['Cyberzonehub', 325], ['CDNEXT', 154], ['M247', 72], ['CDN77', 39],
+    ['HostRoyale', 38], ['TIER-NET', 15], ['A company with a very long name of its own, Inc.', 12],
+    ['Clouvider', 11], ['Latitude', 10], ['Datacamp', 9]].concat(
+    Array.from({ length: 9 }, (_, i) => [`Small ${i + 1}`, 7]));
+  const plan = { ok: true, folder: 'C:\\\\me\\\\pinned', into: 'C:\\\\me\\\\pinned', total: 1572,
+    scope: 'location', chosen: [], sites: [], siteFolders: [], untraced: 820, drops,
+    blockers: %s, companies: owners.map(([owner, count], i) => ({ name: `${owner} AS${i}`,
+      owner, asn: `AS${9009 + i}`, count, countries: ['de', 'nl'] })) };
+  const say = () => {
+    const some = plan.chosen.length;
+    plan.scopeCounts = some ? { all: 226, location: 56, 'company-location': 67, company: some }
+      : { all: 1572, location: 387, 'company-location': 222, company: 19 };
+    const each = (n) => Math.max(1, Math.ceil(n * (drops ? 0.25 : 0.0333)));
+    plan.scopeMinutes = Object.fromEntries(Object.entries(plan.scopeCounts)
+      .map(([k, n]) => [k, each(n)]));
+    plan.pool = some ? 226 : 1572;
+    plan.count = plan.scopeCounts[plan.scope];
+    plan.minutes = plan.scopeMinutes[plan.scope];
+    return structuredClone(plan);
+  };
+  api.sweepPlan = async () => say();
+  api.setSweepScope = async (scope, chosen) => {
+    if (scope) plan.scope = scope;
+    if (chosen) plan.chosen = chosen;
+    return say();
+  };
+  api.saveSites = async (text) => {
+    plan.sites = text.split(/[ ,]+/).filter(Boolean);
+    plan.siteFolders = plan.sites.map((s, i) => ({ tag: s.replace(/\\./g, '-'), count: 41 + i,
+      folder: `C:\\\\me\\\\sitetest\\\\${s}` }));
+    return { ok: true, sites: plan.sites, dropped: [] };
+  };
+  api.startSweep = async () => ({ ok: true });
+  api.cancelSweep = async () => ({ ok: true });
+  refreshSweep();
+})()"""
+
+_SERVERS_RUN = """(() => {
+  const places = [['de', 'Frankfurt'], ['lt', 'Vilnius'], ['be', 'Antwerp'], ['tw', 'Taipei'],
+    ['id', 'Jakarta'], ['mx', 'Querétaro'], ['kr', 'Seoul']];
+  let seed = 7; const rnd = () => (seed = seed * 16807 %% 2147483647) / 2147483647;
+  onSweep({ phase: 'elevating', total: 387 });
+  state.sweep.started -= %d * 15;
+  for (let i = 0; i < %d; i += 1) {
+    onSweep({ phase: 'testing', done: i + 1, total: 387, name: `${i}.ovpn` });
+    const [country, place] = places[i %% 7];
+    const up = rnd() > 0.17;
+    onSweep({ phase: 'result', name: `${i}.ovpn`, outcome: up ? 'up' : 'unreachable', country, place,
+      seconds: up ? 1.8 + 9 * rnd() ** 2.2 : null, sites: up && i %% 3 === 0
+        ? [{ host: 'chatgpt.com', served: true }, { host: 'youtube.com', served: i %% 2 === 0 }] : [] });
+  }
+})()"""
+_SERVERS_OVER = ("onSweep({phase:'finished',tested:135,worked:112,cancelled:true,"
+                 "siteFolders:[],into:'C:\\\\Users\\\\me\\\\Relay\\\\pinned'})")
+
+
+def _servers(*steps, drops=True, blockers='[]'):
+    """Settings, Servers, after those clicks (or, in brackets, that script)."""
+    def enter(p):
+        _prefs(p)
+        p.do(_SERVERS_STUB % (str(drops).lower(), blockers), 0.2)
+        p.click('.menu__row[data-goto="servers"]', 1.0)
+        for step in steps:
+            if step.startswith(('(', 'on')):
+                p.do(step, 0.7)
+            else:
+                p.click(step, 0.5)
+
+    def leave(p):
+        p.do("if (state.sweep) onSweep({phase:'finished',siteFolders:[]});"
+             "timing.done = null; timing.allLords = false; paintTiming();"
+             "for (const id of ['tmLords', 'tmSites']) { $(id).hidden = true;"
+             " $(id + 'Row').setAttribute('aria-expanded', 'false'); }"
+             "document.getElementById('sweepSites').blur();"
+             "showSettingsMenu()", 0.3)
+        p.do(_RELAY_UNSTUB + ';refreshSweep()', 0.3)
+        _shut_prefs(p)
+    return enter, leave
+
+
+_TWO_LORDS = ('#tmLordsRow', '#sweepLords li:nth-child(2) button',
+              '#sweepLords li:nth-child(3) button')
+
+
 def _own_proxy(p):
     """Settings -> Proxy with a SOCKS5 proxy of the person's own named. Only
     drawn: the choice itself is kept between runs, and is theirs."""
@@ -1435,6 +1527,17 @@ SCENES = [
     ('multi-open-on', *_multi('some', '.mc__row[data-port="9102"] .mc__head')),
     ('multi-add', *_multi('some', '#mcOpen')),
     ('multi-full', *_multi('full')),
+    ('servers', *_servers()),
+    ('servers-signs-in', *_servers(drops=False)),
+    ('servers-companies', *_servers(*_TWO_LORDS)),
+    ('servers-companies-all', *_servers('#tmLordsRow', '#tmMoreLords')),
+    ('servers-sites', *_servers(
+        '#tmSitesRow', "(() => { const f = document.getElementById('sweepSites');"
+        "f.value = 'chatgpt.com, youtube.com'; f.dispatchEvent(new Event('change')); })()")),
+    ('servers-blocked', *_servers(blockers="[{ kind: 'no-openvpn', say: 'OpenVPN is not "
+                                  "installed. This test connects with it, so it is needed.' }]")),
+    ('servers-running', *_servers(_SERVERS_RUN % (135, 135))),
+    ('servers-done', *_servers(_SERVERS_RUN % (135, 135), _SERVERS_OVER)),
     ('orb-lost', _orb_lost, None),
 ]
 

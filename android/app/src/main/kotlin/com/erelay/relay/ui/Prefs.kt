@@ -72,7 +72,7 @@ internal enum class Screen(val title: String, val note: String) {
     APPS("Apps", ""),
     SITES("Sites", ""),
     IRAN("Iranian sites", ""),
-    SERVERS("Servers", "finding them, pinning them, timing them"),
+    SERVERS("Servers", "which are quick, and how new ones are added"),
     SHARE("Share this connection", "phones and laptops on the same Wi-Fi"),
     EXPORT("Export for phones", "up to 12 servers as one sing-box file"),
     MULTI("Multi connection", "several servers at once, each on its own port"),
@@ -80,7 +80,7 @@ internal enum class Screen(val title: String, val note: String) {
     ABOUT("About", "version, where things are kept");
 
     /** A long list of its own, or one with a tray over it: it scrolls itself. */
-    val long get() = this == APPS || this == IRAN || this == SITES || this == MULTI
+    val long get() = this == APPS || this == IRAN || this == SITES || this == MULTI || this == SERVERS
 }
 
 /** Where Settings is: a screen, and in Accounts perhaps a provider's page. */
@@ -110,7 +110,6 @@ fun Prefs(
     tunnel: TunnelPlan,
     allowLan: Boolean,
     serverCount: Int,
-    countryCount: Int,
     pinPlan: PinPlan,
     pinRun: PinRun,
     deadCount: Int,
@@ -185,7 +184,7 @@ fun Prefs(
             Screen.APPS -> RuleAppsScreen(core)
             Screen.SITES -> RuleSitesScreen(core)
             Screen.IRAN -> IranSitesScreen(core)
-            Screen.SERVERS -> Servers(core, serverCount, countryCount, pinPlan, pinRun,
+            Screen.SERVERS -> ServersScreen(core, serverCount, pinPlan, pinRun,
                 deadCount, asideCount, onImport, onDrop)
             Screen.SHARE -> ShareScreen(core)
             Screen.EXPORT -> ExportScreen(core)
@@ -255,7 +254,7 @@ private fun Menu(
     }
     SetCap("Servers")
     SetGroup {
-        SRow(Screen.SERVERS.title, "folder, pinning and pinging exits", Glyph.mapPin,
+        SRow(Screen.SERVERS.title, "which are quick, adding new ones", Glyph.mapPin,
             tag = if (serverCount > 0) "$serverCount" else null) { go(Screen.SERVERS) }
         RowLine()
         SRow(Screen.EXPORT.title, "up to 12 servers as one .json", Glyph.phone) { go(Screen.EXPORT) }
@@ -710,7 +709,7 @@ private fun ProviderPage(
  * place, rather than a dead end - pin directly this once, or try again.
  */
 @Composable
-private fun NoTunnelAsk(onDirect: () -> Unit, onRetry: () -> Unit) {
+internal fun NoTunnelAsk(onDirect: () -> Unit, onRetry: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     Column(
         Modifier.fillMaxWidth().padding(top = 8.dp)
@@ -968,105 +967,8 @@ private fun Connection(core: RelayCore, tunnel: TunnelPlan, allowLan: Boolean) {
     }
 }
 
-// -- servers ---------------------------------------------------------------------
-
 @Composable
-private fun Servers(
-    core: RelayCore, serverCount: Int, countryCount: Int, plan: PinPlan, run: PinRun,
-    deadCount: Int, asideCount: Int, onImport: () -> Unit, onDrop: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var said by remember { mutableStateOf<Said?>(null) }
-
-    Pane(icon = Glyph.folder, title = "Server folder", pill = "$serverCount · $countryCount countries",
-        pillGood = serverCount > 0,
-        help = "Configs pinned to real addresses live here, in the app's own folder. Import a " +
-            "folder of .ovpn files from the phone - they are copied in - or get them from a " +
-            "provider under Accounts.") {
-        Text(core.dataFolder, style = Type.mono, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        ButtonRow { Btn("Import a folder…", onImport, icon = Glyph.folder) }
-    }
-
-    Pane(icon = Glyph.pin, title = "Pin to real addresses",
-        pill = when {
-            run.running -> "pinning"
-            plan.total > 0 -> "${plan.total} waiting"
-            else -> null
-        }, pillGood = run.running || plan.total > 0,
-        help = "A downloaded config names a host, and on this line the resolver answers for " +
-            "that host with a forged address. Pinning resolves each one over DNS-over-HTTPS " +
-            "and writes the real address in. Direct asks from here; Through the tunnel asks " +
-            "from wherever the tunnel comes out.") {
-        Segment(listOf("direct", "proxy"), plan.route.ifEmpty { "direct" },
-            { if (it == "direct") "Direct" else "Through the tunnel" },
-            { r -> scope.launch { core.setPinRoute(route = r) } }, enabled = !run.running)
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text("Addresses per host", style = Type.body.copy(color = Tone.text),
-                    modifier = Modifier.weight(1f, fill = false))
-                InfoTip("A host can answer at several addresses. Each one becomes its own config, " +
-                    "so more here means more exits to race and a longer pin.")
-            }
-            Stepper(plan.maxIps, enabled = !run.running, max = 32, size = 34.dp) {
-                scope.launch { core.setPinRoute(maxIps = it) }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        ToggleRow("Check each address answers",
-            "Before writing a config, ask its address whether it takes a connection, and " +
-                "leave out the ones that do not. Slower, and the folder only holds exits that " +
-                "were alive when pinned.", plan.test) { on ->
-            scope.launch { core.setPinRoute(test = on) }
-        }
-        val noTunnel = plan.blockers.any { it.kind == "no-proxy" }
-        val ask = noTunnel && !run.running && plan.total > 0 && plan.blockers.size == 1
-        for (b in plan.blockers) if (b.kind != "no-proxy") SaidLine(b.say, bad = true)
-        Unfold(ask) {
-            NoTunnelAsk(onDirect = { said = core.startPin("direct").takeIf { !it.ok } },
-                onRetry = { scope.launch { core.refreshPinPlan() } })
-        }
-        SaidLine(if (ask) "" else plan.blockers.firstOrNull { it.kind == "no-proxy" }?.say.orEmpty(), bad = true)
-        Unfold(plan.total > 0 && !run.running) {
-            Text("${plan.total} to pin from ${plan.folder.substringAfterLast('/')}" +
-                if (plan.minutes > 0) ", about ${plan.minutes} min" else "", style = Type.small,
-                modifier = Modifier.padding(top = 8.dp))
-        }
-        Unfold(run.running) {
-            Spacer(Modifier.height(10.dp))
-            Progress(run.done, run.total)
-            Text("${run.done} of ${run.total} · ${run.reachable} answering · ${run.unreachable} not" +
-                if (run.forged > 0) " · ${run.forged} forged answers seen" else "",
-                style = Type.mono, modifier = Modifier.padding(top = 6.dp))
-            if (run.last.isNotEmpty()) Text(run.last, style = Type.mono.copy(color = Tone.textMuted),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        SaidLine(if (run.running) "" else run.finished)
-        ButtonRow {
-            if (run.running) Btn("Stop", { core.cancelPin() }, danger = true)
-            else Btn("Pin them", {
-                said = core.startPin().takeIf { !it.ok }
-            }, strong = true, enabled = plan.total > 0 && plan.blockers.isEmpty())
-        }
-        SaidLine(said)
-    }
-
-    Pane(icon = Glyph.archive, title = "Exits that stopped answering",
-        pill = if (deadCount > 0) "$deadCount" else null, pillGood = false,
-        help = "Exits that refused or timed out the last time the bolt on a country tested " +
-            "them. Setting them aside keeps the race off them; they can be put back.") {
-        Text(when {
-            deadCount > 0 -> "$deadCount to set aside."
-            asideCount > 0 -> "$asideCount set aside earlier."
-            else -> "None."
-        }, style = Type.small)
-        if (deadCount > 0 || asideCount > 0) ButtonRow { Btn("Review them", onDrop) }
-    }
-
-}
-
-@Composable
-private fun Progress(done: Int, total: Int) {
+internal fun Progress(done: Int, total: Int) {
     // Glides between one count and the next, in the time to the one after.
     val far by animateFloatAsState(if (total > 0) (done.toFloat() / total).coerceIn(0.02f, 1f) else 0.02f,
         spring(stiffness = 60f), label = "far")

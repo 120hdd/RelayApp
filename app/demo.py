@@ -504,10 +504,37 @@ def _install_pin(pin, sweep):
     pin.Pin = DemoPin
 
     class DemoSweep(sweep.Sweep):
-        def start(self, *a, **k):
-            return {'ok': False, 'error': 'Timing every exit through the '
-                    'full test is not part of the demo. Test reach on the '
-                    'Servers screen works.'}
+        """The run with made-up answers, one every so often."""
+        stopping = False
+        pace = 0.35
+
+        def blockers(self, engine, folder=None, *a, **k):
+            return [] if sweep.configs_in(folder or engine.folder) else [
+                {'kind': 'no-configs', 'say': 'There are no servers yet.'}]
+
+        def cancel(self):
+            self.stopping = True
+            return {'ok': True}
+
+        def _run(self, folder, into, total, sites, scope, chosen, first, emit):
+            self.stopping = False
+            emit({'phase': 'starting', 'total': total})
+            names = sweep.selected_names(folder, scope, chosen, first)
+            for i, name in enumerate(names, 1):
+                time.sleep(self.pace)
+                if self.stopping:
+                    break
+                self.progress = {'done': i, 'total': total, 'name': name}
+                emit({'phase': 'testing', **self.progress})
+                r = random.Random(name)
+                if r.random() < 0.17:
+                    self._result(emit, name, 'noconnect')
+                else:
+                    self._result(emit, name, 'up',
+                                 seconds=round(2 + 9 * r.random() ** 2.4, 1))
+                    for site in sites:
+                        self._site(emit, name, site, r.random() < 0.7)
+            self._finish(emit, cancelled=self.stopping)
 
     sweep.Sweep = DemoSweep
 

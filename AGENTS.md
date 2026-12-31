@@ -125,6 +125,28 @@ package.
   `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
   network to break rather than this PC's.
 
+## Timing the servers (Settings, Servers)
+
+One question, how long you have: a ruler whose stops are the ways of choosing
+which servers are timed. The user chose this design of three.
+
+- What a choice comes to is said twice: `selected_names` in `app/sweep.py`, and
+  `PickTimed` in `mobile/core/timing.go`. The stops of the ruler too: `stopsOf`
+  in `app/ui/app.js` and `PlanTiming`. Change both together.
+- Windows brings each server up in OpenVPN, and the connection drops for it
+  (`drops` in the plan, which the page's words go by). Linux
+  (`app/signtest.py`) and Android (`mobile/core/timing.go`) ping it and sign in
+  instead, and nothing drops: change those two together.
+- Every one timed is a sign-in, and every site opened from it one more. Three
+  at once, 40 and then one every two seconds an account, NordVPN 4 and then one
+  in fifteen; after eight refusals in a row the provider is left alone. More
+  than that is how an account gets locked. The refusals are counted where the
+  answer comes in, not where it is written down, which is behind.
+- Firefox's and Proton's logins end in the middle of a run, so they are read
+  again for each server and renewed once a minute.
+- A site is asked by our own roots as well (`siteClient`): by the phone's alone
+  an old one says that no server opens it.
+
 ## The desktop widget
 
 It lies on the desktop, under every window: the user turned down one that

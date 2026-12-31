@@ -1261,7 +1261,14 @@ def fetch(exit_, host, path='/', timeout=20, cap=65536):
         body = b''
         ttfb = None
         while len(body) < cap:
-            chunk = inner.recv(16384)
+            try:
+                chunk = inner.recv(16384)
+            except ssl.SSLEOFError:
+                # Hung up without saying goodbye, as many sites do once the
+                # page is sent. What came is the answer.
+                if not body:
+                    raise
+                break
             if not chunk:
                 break
             if ttfb is None:

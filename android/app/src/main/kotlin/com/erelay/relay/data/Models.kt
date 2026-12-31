@@ -594,6 +594,98 @@ data class ReachRun(
     val landedMs: Map<String, Int> = emptyMap(),
 )
 
+// -- timing the servers (Settings, Servers) ---------------------------------
+
+/** One place on the ruler: a way of choosing, how many servers it comes to, and how long those take. */
+data class TimeStop(val scope: String, val count: Int, val minutes: Int)
+
+/** One that rents addresses out, and how many of the servers are at its. */
+data class Company(val name: String, val owner: String, val count: Int)
+
+/** What the core lays out before a run (core/timing.go). */
+data class TimePlan(
+    /** Read at least once. */
+    val read: Boolean = false,
+    val total: Int = 0,
+    /** Of those, the ones at the chosen companies. */
+    val pool: Int = 0,
+    val scope: String = "",
+    val stops: List<TimeStop> = emptyList(),
+    val companies: List<Company> = emptyList(),
+    val chosen: Set<String> = emptySet(),
+    /** Addresses nobody has said the company of. */
+    val untraced: Int = 0,
+    val sites: List<String> = emptyList(),
+    /** Sites earlier runs opened, and how many servers opened each. */
+    val opened: List<Pair<String, Int>> = emptyList(),
+) {
+    val at get() = stops.indexOfFirst { it.scope == scope }.coerceAtLeast(0)
+}
+
+/** One server of a run, and what came of it. */
+data class TimedRow(
+    val file: String, val country: String, val place: String, val up: Boolean, val seconds: Float,
+    /** Something was at the address, but it did not take us. */
+    val answered: Boolean,
+    /** The sites asked for from there, and whether each opened. */
+    val sites: List<Pair<String, Boolean>> = emptyList(),
+)
+
+/** A run, and after it what it found until that is put away. */
+data class TimeRun(
+    val running: Boolean = false,
+    val stopping: Boolean = false,
+    val total: Int = 0,
+    /** What the plan reckoned. */
+    val minutes: Int = 1,
+    val startedAt: Long = 0L,
+    /** The newest last. */
+    val rows: List<TimedRow> = emptyList(),
+    /** Over, with something to show. */
+    val done: Boolean = false,
+    val error: String = "",
+) {
+    val up get() = rows.count { it.up }
+    val quickest get() = rows.filter { it.up }.minByOrNull { it.seconds }
+
+    /**
+     * Measured once there is anything to measure from, and the plan's own
+     * reckoning before that: how long one takes is mostly the line's doing.
+     */
+    fun minutesLeft(now: Long): Int {
+        val each = if (rows.size >= 3) (now - startedAt) / 60_000f / rows.size
+            else minutes / total.coerceAtLeast(1).toFloat()
+        return kotlin.math.ceil((total - rows.size) * each).toInt().coerceAtLeast(1)
+    }
+}
+
+fun parseTimePlan(o: JSONObject) = TimePlan(
+    read = true,
+    total = o.optInt("total"),
+    pool = o.optInt("pool"),
+    scope = o.optString("scope"),
+    stops = o.optJSONArray("stops").objects().map {
+        TimeStop(it.optString("scope"), it.optInt("count"), it.optInt("minutes", 1))
+    },
+    companies = o.optJSONArray("companies").objects().map {
+        Company(it.optString("name"), it.optString("owner"), it.optInt("count"))
+    },
+    chosen = o.optJSONArray("chosen")?.let { a -> List(a.length()) { a.optString(it) }.toSet() }.orEmpty(),
+    untraced = o.optInt("untraced"),
+    sites = o.optJSONArray("sites")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty(),
+    opened = o.optJSONArray("opened").objects().map { it.optString("host") to it.optInt("count") },
+)
+
+fun parseTimedRow(o: JSONObject) = TimedRow(
+    file = o.optString("file"),
+    country = o.optString("country"),
+    place = o.optString("place"),
+    up = o.optBoolean("up"),
+    seconds = o.optDouble("seconds", 0.0).toFloat(),
+    answered = o.optBoolean("answered"),
+    sites = o.optJSONArray("sites").objects().map { it.optString("host") to it.optBoolean("served") },
+)
+
 // -- parsing ---------------------------------------------------------------
 
 internal fun JSONObject.intOrNull(key: String): Int? =

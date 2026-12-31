@@ -972,6 +972,15 @@ class Engine:
                 if (self.providers is None or s.provider in self.providers)
                 and (self.only_files is None or s.file in self.only_files)]
 
+    def places(self, folder):
+        """{file: its country's code and the name of its city} for all of a
+        folder, for a run that has only the file's name to show a row by."""
+        notes = windscribe.meta()
+        return {s.file: {'country': s.country,
+                         'place': place_of(s, notes.get(
+                             windscribe.config_stem(s.file)) or {})}
+                for s in self.scan([folder])}
+
     def shown(self):
         """The exits the list shows: those on offer, less any view filter."""
         return [s for s in self.servers()

@@ -3605,10 +3605,10 @@ class Api:
 
     def _sweep_choices(self):
         return {'sites': self._settings.get('sites', ''),
-                'scope': self._settings.get('sweepScope', 'all'),
-                'chosen': self._settings.get('sweepLandlords', []),
-                'first': int(self._settings.get('sweepFirst', 0) or 0),
-                'through': self._settings.get('sweepRoute', 'provider')}
+                # One of each location where nothing was ever chosen: every
+                # address of a full list is an afternoon.
+                'scope': self._settings.get('sweepScope', 'location'),
+                'chosen': self._settings.get('sweepLandlords', [])}
 
     def sweepPlan(self, folder=None, quick=False, **over):
         """What a test would cost and what would stop it, asked before the
@@ -3624,20 +3624,7 @@ class Api:
         return self._sweep.plan(self._engine, folder or None,
                                 ask_windows=not quick, **choices)
 
-    def setSweepRoute(self, route=None):
-        """Which leg the test measures, kept between runs.
-
-        Its own call rather than another argument to setSweepScope, because
-        changing it changes what the pane is allowed to say: the route
-        decides which blockers apply, and asking for them under the old route
-        would show a UAC warning for a run that never elevates.
-        """
-        if route in sweep.ROUTES:
-            self._settings['sweepRoute'] = route
-            save_settings(self._settings)
-        return self.sweepPlan(quick=True)
-
-    def setSweepScope(self, scope=None, chosen=None, first=None):
+    def setSweepScope(self, scope=None, chosen=None):
         """One address each, or one per location, or one per company - and
         which companies. Kept between runs, because these are the choices that
         turn an afternoon into a quarter of an hour and nobody wants to make
@@ -3652,11 +3639,6 @@ class Api:
             self._settings['sweepScope'] = scope
         if chosen is not None:
             self._settings['sweepLandlords'] = list(chosen)
-        if first is not None:
-            try:
-                self._settings['sweepFirst'] = max(0, int(first))
-            except (TypeError, ValueError):
-                self._settings['sweepFirst'] = 0
         save_settings(self._settings)
         return self.sweepPlan(quick=True)
 
@@ -4108,6 +4090,23 @@ class Api:
                 'serverCount': len(self._engine.servers())}
 
     def startSweep(self, folder=None):
+        if self._sweep.signs_in:
+            if self._testing:
+                return {'ok': False,
+                        'error': 'A test of the servers is running. It has '
+                                 'to finish first.'}
+            relayed = self._relay_on()
+            self._sync_vantage()
+
+            def aim():
+                before = self._engine.via
+                self._aim(relayed)
+
+                def undo():
+                    if relayed:
+                        self._engine.via = before
+                return undo
+            self._sweep.aim = aim
         return self._sweep.start(
             self._engine, folder or self._engine.folder,
             lambda p: self._emit('Sweep', p), **self._sweep_choices())
@@ -4590,6 +4589,10 @@ class Api:
         """
         if self._testing:
             return {'ok': False, 'error': 'busy'}
+        if self._sweep.signs_in and self._sweep.state == 'running':
+            return {'ok': False,
+                    'error': 'The servers are being timed. Stop that first, '
+                             'under Settings, Servers.'}
 
         pool = self._pool_for(code)
         if not pool:
@@ -4621,35 +4624,11 @@ class Api:
                     # the server, some exits answer at 186 ms and move
                     # nothing (engine._carry_pass).
                     kw['carry'] = True
-                if relayed:
-                    # From the server: every exit is dialled through the
-                    # relay port that leaves there, so the time, the
-                    # handshake and the sign-in are the server's. The
-                    # handshake has the Shadowsocks leg in front of it, so
-                    # the waits are a little longer.
-                    if quick:
-                        kw['timeout'] = 6
-                    try:
-                        self._engine.via = self._relay_via()
-                    except tunnel.ClientBlocked as e:
-                        raise RuntimeError(
-                            f'Windows security blocked '
-                            f'{os.path.basename(e.exe)}, so the relay could '
-                            'not start and nothing could be tested '
-                            'through it.') from e
-                    except Exception as e:
-                        raise RuntimeError('Your relay did not come up, so '
-                                           'nothing could be tested through '
-                                           f'it: {_relay_said(e)}') from e
-                else:
-                    # The way connecting would go, asked fresh for the same
-                    # reason connect() asks it.
-                    if self._hop_on():
-                        try:
-                            self._hop_up()
-                        except hop.HopError as e:
-                            raise RuntimeError(HOP_SAYS[e.kind]) from e
-                    self._engine.via = self._upstream_via()
+                if relayed and quick:
+                    # The handshake has the Shadowsocks leg in front of it,
+                    # so the waits are a little longer.
+                    kw['timeout'] = 6
+                self._aim(relayed)
                 out = self._engine.test_reach(
                     tell, only=only,
                     per_provider=engine.clean_per_provider(
@@ -4683,6 +4662,35 @@ class Api:
 
         threading.Thread(target=work, daemon=True).start()
         return {'ok': True, 'total': len(only), 'relay': relayed}
+
+    def _aim(self, relayed):
+        """Point the engine the way a test of the exits has to go.
+
+        From the server: every exit is dialled through the relay port that
+        leaves there, so the time, the handshake and the sign-in are the
+        server's. Otherwise the way connecting would go, asked fresh for the
+        same reason connect() asks it.
+        """
+        if relayed:
+            try:
+                self._engine.via = self._relay_via()
+            except tunnel.ClientBlocked as e:
+                raise RuntimeError(
+                    f'Windows security blocked '
+                    f'{os.path.basename(e.exe)}, so the relay could '
+                    'not start and nothing could be tested '
+                    'through it.') from e
+            except Exception as e:
+                raise RuntimeError('Your relay did not come up, so '
+                                   'nothing could be tested through '
+                                   f'it: {_relay_said(e)}') from e
+            return
+        if self._hop_on():
+            try:
+                self._hop_up()
+            except hop.HopError as e:
+                raise RuntimeError(HOP_SAYS[e.kind]) from e
+        self._engine.via = self._upstream_via()
 
     def cancelReach(self):
         self._stop_test = True
@@ -7527,18 +7535,16 @@ def ui_check(window):
             "document.getElementById('sweepSaid').textContent")
         said['sweepFolder'] = window.evaluate_js(
             "document.getElementById('sweepFolder').textContent")
-        window.evaluate_js(
-            "document.getElementById('prefSweep').scrollIntoView({block:'start'})")
-        time.sleep(0.6)
+        window.evaluate_js("showScreen('servers')")
+        time.sleep(0.9)
         said['settingsSweep'] = shot('settings-sweep')
-        window.evaluate_js(
-            "document.getElementById('prefSweep').scrollIntoView({block:'end'})")
+        window.evaluate_js("document.getElementById('tmBody').scrollTop = 9e9")
         time.sleep(0.6)
         said['settingsEnd'] = shot('settings-end')
         said['sites'] = window.evaluate_js(
             "document.getElementById('sweepSites').value")
         said['siteFolders'] = window.evaluate_js(
-            "Array.from(document.querySelectorAll('#siteFolders .chip'))"
+            "Array.from(document.querySelectorAll('#siteFolders .tm__chip'))"
             ".map(c => c.textContent)")
 
         # The narrowing controls, driven rather than looked at. Every one of
@@ -7587,35 +7593,37 @@ def ui_check(window):
                                          'blocked': now.get('pinBlocked')}
             return now
 
-        click_and_read('.scope__row[data-scope="company"]', 'onePerCompany')
-        click_and_read('#sweepLords .chip', 'andOneCompany')
+        press('#tmLordsRow')
+        click_and_read('#tmStops [data-scope="company"]', 'onePerCompany')
+        click_and_read('#sweepLords .tm__chip', 'andOneCompany')
         said['choicesShot'] = shot('settings-choices')
 
-        # And what Start looks like once it is running, which is a state no
-        # picture of the sheet at rest can show. Pretended, not started: a
-        # sweep takes an afternoon and takes the connection down with it.
+        # And what it looks like running, which is a state no picture of the
+        # sheet at rest can show. Pretended, not started: a run takes an
+        # afternoon and takes the connection down with it.
         window.evaluate_js(
-            "document.getElementById('sweepGo').dataset.mode = 'running'")
+            "onSweep({phase:'elevating',total:3});"
+            "onSweep({phase:'testing',done:1,total:3,name:'a.ovpn'});"
+            "onSweep({phase:'result',name:'a.ovpn',outcome:'up',seconds:3.9,"
+            " country:'kr',place:'Seoul',sites:[]});"
+            "onSweep({phase:'testing',done:2,total:3,name:'b.ovpn'});"
+            "onSweep({phase:'result',name:'b.ovpn',outcome:'noconnect',"
+            " country:'id',place:'Jakarta',sites:[]})")
         time.sleep(0.9)
         said['runningShot'] = shot('settings-running')
+        said['runningRows'] = window.evaluate_js(
+            "Array.from(document.querySelectorAll('#sweepTally li'))"
+            ".map(li => li.textContent)")
         window.evaluate_js(
-            "document.getElementById('sweepGo').dataset.mode = 'idle'")
+            "onSweep({phase:'finished',cancelled:true,tested:2,worked:1,"
+            " siteFolders:[]})")
+        time.sleep(0.9)
+        press('#sweepGo')
+        time.sleep(0.9)
 
-        # The cap, stepped rather than typed - the two chevrons replaced the
-        # browser's own spinner and nothing else exercises them.
-        click_and_read('#sweepFirstUp', 'cappedUp')
-        said['capField'] = window.evaluate_js(
-            "document.getElementById('sweepFirst').value")
-        click_and_read('#sweepFirstDown', 'cappedDown')
-        window.evaluate_js(
-            "document.getElementById('sweepFirst').value = '';"
-            "document.getElementById('sweepFirst')"
-            ".dispatchEvent(new Event('change'))")
-        time.sleep(1.0)
-
-        click_and_read('#sweepLords .chip', 'chipOffAgain')
-        click_and_read('.scope__row[data-scope="%s"]'
-                       % (was.get('sweepScope') or 'all'), 'restored')
+        click_and_read('#sweepLords .tm__chip', 'chipOffAgain')
+        click_and_read('#tmStops [data-scope="%s"]'
+                       % (was.get('sweepScope') or 'location'), 'restored')
 
         # -- and the section above it, which is where the files come from --
         #
@@ -7625,7 +7633,7 @@ def ui_check(window):
         # Python still believes the other one is exactly the failure a picture
         # cannot show.
         window.evaluate_js(
-            "document.getElementById('prefPin').scrollIntoView({block:'start'})")
+            "document.getElementById('pinMax').scrollIntoView({block:'start'})")
         time.sleep(0.9)
         said['pin'] = {
             'said': window.evaluate_js(
@@ -7690,7 +7698,7 @@ def ui_check(window):
         # The list is at the bottom of the pane, so the picture has to be of
         # the bottom of it.
         window.evaluate_js(
-            "document.getElementById('prefPin').scrollIntoView({block:'end'})")
+            "document.getElementById('pinMax').scrollIntoView({block:'end'})")
         time.sleep(0.9)
         said['pinRunningShot'] = shot('settings-pin-running')
         said['pinRows'] = window.evaluate_js(
@@ -7713,7 +7721,7 @@ def ui_check(window):
         # out of it lives: a folder full of pinned configs is worth nothing
         # until something is reading from it.
         window.evaluate_js(
-            "document.getElementById('prefPin').scrollIntoView({block:'end'})")
+            "document.getElementById('pinMax').scrollIntoView({block:'end'})")
         time.sleep(0.6)
         said['pinRestShot'] = shot('settings-pin-rest')
 

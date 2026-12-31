@@ -5582,341 +5582,504 @@ function commitPinPort() {
 
 /* -------------------------------------------------- timing the servers */
 
-const SWEEP_MINUTES_EACH = 0.25;   // the sweep script's own reckoning
+/* Settings, Servers. One question: how long you have. Each stop on the ruler
+   is a way of choosing which servers are timed, laid out by how long that
+   takes, and the number over it is that of the one under the handle. */
 
-function minutesLeft(done, total, elapsed) {
-  // Measured once there is anything to measure from, and the script's flat
-  // guess before that. Three servers in, this line is worth more than the
-  // guess, because how long a server takes is mostly a property of the line
-  // it is being reached over.
-  const each = done >= 3 ? (elapsed / done) / 60 : SWEEP_MINUTES_EACH;
-  return Math.max(1, Math.ceil((total - done) * each));
+const SCOPE_SAYS = {
+  all: 'Every address',
+  location: 'One server per location',
+  'company-location': 'One server per company in each location',
+  company: 'One server per company',
+};
+const RULE_BARS = 66;
+const LORDS_SHOWN = 6;
+
+const timing = {
+  stops: [],          // [{ scope, count, minutes }], soonest first
+  at: 0,              // the stop under the handle
+  drag: null,
+  allLords: false,    // every company's chip, not the first few
+  rows: [],           // the servers of this run, in the order they came
+  done: null,         // what the last run ended with, until Done
+};
+
+/* 97 minutes, 6½ hours. */
+function howLong(min) {
+  if (min < 120) return [String(min), min === 1 ? 'minute' : 'minutes', 'min'];
+  const half = Math.round(min / 30);
+  return [`${Math.floor(half / 2)}${half % 2 ? '½' : ''}`, 'hours', 'h'];
+}
+
+function big(num, unit) {
+  $('tmNum').textContent = num;
+  $('tmUnit').textContent = unit;
+}
+
+/* The stops that are a choice: nothing in it is none, two that come to the
+   same servers are one, and of those that take the same time only the most
+   servers. core/timing.go of the phone does the same. */
+function stopsOf(plan) {
+  const out = [];
+  for (const scope of ['company', 'company-location', 'location', 'all']) {
+    const count = (plan.scopeCounts || {})[scope] || 0;
+    if (!count) continue;
+    const twin = out.findIndex((s) => s.count === count);
+    if (twin >= 0) {
+      if (plan.scope !== out[twin].scope) out[twin].scope = scope;
+      continue;
+    }
+    out.push({ scope, count, minutes: (plan.scopeMinutes || {})[scope] || 1 });
+  }
+  // By the time each takes, which is what the ruler is about: with two
+  // accounts, more servers can be done sooner than fewer of one of them.
+  out.sort((a, b) => a.minutes - b.minutes || a.count - b.count);
+  const label = (s) => s && howLong(s.minutes).join(' ');
+  // One that goes leaves its place to the one that takes as long.
+  return out.filter((s, i) => {
+    const next = out[i + 1];
+    if (label(s) !== label(next)) return true;
+    next.also = [...(next.also || []), s.scope, ...(s.also || [])];
+    return false;
+  });
+}
+
+const stopX = (i) => (timing.stops.length > 1 ? i / (timing.stops.length - 1) : 1);
+
+/* What the stop under the handle is, in the number, the labels and the line
+   under them. The handle itself is where the finger has it. */
+function paintStop() {
+  const plan = state.plan || {};
+  const stop = timing.stops[timing.at];
+  const rule = $('tmRule');
+  $('tmStops').querySelectorAll('button').forEach((b, i) => {
+    b.dataset.on = String(i === timing.at);
+  });
+  if (!stop) return;
+  const [num, unit] = howLong(stop.minutes);
+  big(num, unit);
+  $('tmWhat').textContent = SCOPE_SAYS[stop.scope];
+  const chosen = (plan.chosen || []).length;
+  const of = chosen
+    ? `${stop.count} of the ${plan.pool} ${chosen === 1 ? 'that company has' : 'those companies have'}.`
+    : stop.count === plan.total ? `All ${plan.total} of them.`
+      : `${stop.count} of your ${plan.total}.`;
+  $('tmOf').textContent = `${of} ${plan.drops === false
+    ? 'Relay signs in to each one, a few at a time.'
+    : 'Your connection drops for each one.'}`;
+  rule.setAttribute('aria-valuenow', String(timing.at));
+  rule.setAttribute('aria-valuetext', `${num} ${unit}, ${SCOPE_SAYS[stop.scope]}`);
+}
+
+function paintRule(plan) {
+  timing.stops = stopsOf(plan);
+  const mine = timing.stops.findIndex((s) => s.scope === plan.scope);
+  timing.at = Math.max(0, mine);
+  const rule = $('tmRule');
+  const none = !timing.stops.length;
+  rule.hidden = none;
+  $('tmStops').hidden = none;
+  rule.setAttribute('aria-valuemax', String(Math.max(0, timing.stops.length - 1)));
+  rule.style.setProperty('--x', String(stopX(timing.at)));
+  $('tmStops').replaceChildren(...timing.stops.map((s, i) => {
+    const b = document.createElement('button');
+    const [num, , short] = howLong(s.minutes);
+    b.type = 'button';
+    b.tabIndex = -1;                     // the ruler is the way in by keyboard
+    b.dataset.scope = s.scope;
+    b.textContent = `${num} ${short}`;
+    b.title = SCOPE_SAYS[s.scope];
+    b.style.left = `${stopX(i) * 100}%`;
+    b.dataset.edge = timing.stops.length === 1 || i === timing.stops.length - 1
+      ? 'end' : i ? '' : 'start';
+    return b;
+  }));
+  if (none) {
+    big('0', 'servers');
+    $('tmWhat').textContent = '';
+    $('tmOf').textContent = plan.total ? 'Those companies have no servers here any more.' : '';
+  } else {
+    paintStop();
+  }
+  return mine >= 0 || none;
+}
+
+async function pickStop(i) {
+  const stop = timing.stops[Math.min(timing.stops.length - 1, Math.max(0, i))];
+  if (!stop || state.sweep) return;
+  timing.at = timing.stops.indexOf(stop);
+  $('tmRule').style.setProperty('--x', String(stopX(timing.at)));
+  paintStop();
+  if (stop.scope === (state.plan || {}).scope) return;
+  paintSweepPlan(await window.pywebview.api.setSweepScope(stop.scope));
+}
+
+/* Drawn once. Uneven on purpose, and the same every time. */
+for (const id of ['tmBars', 'tmLit']) {
+  for (let i = 0; i < RULE_BARS; i += 1) {
+    const f = i / (RULE_BARS - 1);
+    const bar = document.createElement('i');
+    bar.style.height = `${(7 + f * f * 38 + Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.63))
+      * (4 + f * 13)).toFixed(1)}px`;
+    $(id).append(bar);
+  }
+}
+
+/* The handle is under the finger all the way, and goes to the nearest stop
+   when it is let go of. The number says which that is while it moves. */
+$('tmRule').addEventListener('pointerdown', (e) => {
+  if (e.button || state.sweep || !timing.stops.length) return;
+  timing.drag = e.pointerId;
+  $('tmRule').setPointerCapture(e.pointerId);
+  dragRule(e);
+});
+function dragRule(e) {
+  const box = $('tmRule').getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+  $('tmRule').style.setProperty('--x', x.toFixed(4));
+  const near = Math.round(x * (timing.stops.length - 1));
+  if (near !== timing.at) { timing.at = near; paintStop(); }
+}
+$('tmRule').addEventListener('pointermove', (e) => {
+  if (timing.drag !== e.pointerId) return;
+  $('tmRule').dataset.drag = 'true';
+  dragRule(e);
+});
+for (const end of ['pointerup', 'pointercancel']) {
+  $('tmRule').addEventListener(end, (e) => {
+    if (timing.drag !== e.pointerId) return;
+    timing.drag = null;
+    delete $('tmRule').dataset.drag;
+    pickStop(timing.at);
+  });
+}
+$('tmRule').addEventListener('keydown', (e) => {
+  const to = { ArrowLeft: timing.at - 1, ArrowDown: timing.at - 1, ArrowRight: timing.at + 1,
+    ArrowUp: timing.at + 1, Home: 0, End: timing.stops.length - 1 }[e.key];
+  if (to == null) return;
+  e.preventDefault();
+  pickStop(to);
+});
+$('tmStops').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) pickStop([...$('tmStops').children].indexOf(b));
+});
+
+/* -- while it runs -- */
+
+/* Measured once there is anything to measure from, and the plan's own
+   reckoning before that: how long a server takes is mostly a property of the
+   line it is reached over. */
+function minutesLeft(run) {
+  const each = run.done >= 3 ? (Date.now() / 1000 - run.started) / run.done / 60
+    : run.minutes / Math.max(1, run.total);
+  return Math.max(1, Math.ceil((run.total - run.done) * each));
+}
+
+const cameUp = () => timing.rows.filter((r) => r.outcome === 'up').length;
+
+/* One thin bar a server, as high as it was slow. More servers than there is
+   room for share a bar, which then stands at their average. */
+function drawChart() {
+  const c = $('tmChart');
+  const w = c.clientWidth;
+  const h = c.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  const css = getComputedStyle(c);
+  const ink = (name) => css.getPropertyValue(name).trim();
+  const total = Math.max(1, (state.sweep || timing.done || {}).total || timing.rows.length);
+  const each = Math.max(1, Math.ceil(total / (w / 1.5)));
+  const slots = Math.ceil(total / each);
+  const step = w / slots;
+  const wide = Math.max(0.6, Math.min(8, step * (step > 3 ? 0.66 : 0.95)));
+  const most = (state.plan || {}).drops === false ? 4 : 12;
+  for (let i = 0; i < slots; i += 1) {
+    const some = timing.rows.slice(i * each, (i + 1) * each);
+    const took = some.filter((r) => r.outcome === 'up').map((r) => r.seconds || 0);
+    let high = 5;
+    let color = ink('--dim');
+    if (took.length) {
+      const mean = took.reduce((a, b) => a + b, 0) / took.length;
+      high = 9 + Math.min(1, mean / most) * (h - 9);
+      color = ink('--set-teal');
+    } else if (some.length) {
+      color = ink('--fail');
+    }
+    g.fillStyle = color;
+    g.fillRect(i * step, h - high, wide, high);
+  }
+}
+new ResizeObserver(drawChart).observe($('tmChart'));
+
+const NOT_UP = { noconnect: 'did not come up', unreachable: 'no answer', noroute: 'no route' };
+
+function gotRow(r) {
+  const li = document.createElement('li');
+  li.dataset.up = String(r.outcome === 'up');
+  li.title = r.detail ? `${r.name}\n${r.detail}` : r.name;
+  const flag = document.createElement('i');
+  flag.className = 'xp__flag';
+  if (r.country) flag.style.backgroundImage = flagUrl(r.country);
+  const place = document.createElement('span');
+  place.textContent = r.place || r.name;
+  const sites = document.createElement('span');
+  sites.className = 'tm__opened';
+  for (const s of r.sites || []) {
+    sites.append(icon(s.served ? '#i-check' : '#i-x', `ico ${s.served ? 'is-served' : 'is-refused'}`,
+                      `${s.host}: ${s.served ? 'opened' : 'did not open'}`));
+  }
+  const took = document.createElement('em');
+  took.textContent = r.outcome === 'up'
+    ? `${r.seconds != null ? r.seconds.toFixed(1) : '?'} s` : NOT_UP[r.outcome] || r.outcome;
+  li.append(flag, place, sites, took);
+  return li;
+}
+
+/* "135 of 387." and what came of them. */
+function lead(strong, rest) {
+  const b = document.createElement('b');
+  b.textContent = strong;
+  $('tmLead').replaceChildren(b, ` ${rest}`);
+}
+
+/* Which of the two the page is on: the ruler, or a run and what it found. */
+function paintTiming() {
+  const running = !!state.sweep;
+  const on = running || !!timing.done;
+  $('tmPlan').hidden = on;
+  $('tmRun').hidden = !on;
+  const go = $('sweepGo');
+  go.dataset.quiet = String(on);
+  go.textContent = running ? 'Stop' : timing.done ? 'Done' : 'Start timing';
+  if (on) go.disabled = false;
 }
 
 function drawSweep(p) {
-  const meter = $('sweepMeter');
-  const tally = $('sweepTally');
-
-  if (p.phase === 'elevating') {
-    state.sweep = { started: Date.now() / 1000, total: p.total || 0, done: 0 };
-    paintWork();
-    tally.replaceChildren();
-    reveal(tally, true);
-    reveal(meter, true);
-    $('sweepBar').style.width = '0%';
-    $('sweepGo').dataset.mode = 'running';
-    $('sweepPick').disabled = true;
-    $('sweepSites').disabled = true;
-    $('sweepFirst').disabled = true;
-    lockChoices(true);
-    $('sweepWhere').hidden = true;
-    said($('sweepSaid'), 'Waiting for Windows to allow it…');
+  if (p.phase === 'elevating' || p.phase === 'starting') {
+    if (!state.sweep) {
+      const plan = state.plan || {};
+      timing.rows = [];
+      timing.done = null;
+      state.sweep = { started: Date.now() / 1000, total: p.total || 0, done: 0,
+                      minutes: plan.minutes || 1 };
+      paintWork();
+      $('sweepTally').replaceChildren();
+      $('sweepWhere').hidden = true;
+      $('tmBody').scrollTop = 0;
+      paintTiming();
+      const [num, unit] = howLong(plan.minutes || 1);
+      big(num, `${unit} left`);
+    }
+    // Counted from here: the time Windows spent asking is not a server's.
+    state.sweep.started = Date.now() / 1000;
+    lead(`${state.sweep.total} servers.`, p.phase === 'elevating'
+      ? 'Waiting for Windows to allow it.' : 'Starting.');
+    said($('sweepSaid'), 'Stop any time. What is timed is kept.');
+    drawChart();
     return;
   }
 
-  const run = state.sweep || (state.sweep = { started: Date.now() / 1000, total: 0, done: 0 });
+  const run = state.sweep;
+  if (p.phase === 'finished') {
+    finishSweep(p, run);
+    return;
+  }
+  if (!run) return;
 
   if (p.phase === 'testing') {
-    run.done = p.done;
+    run.done = p.done - 1;
     run.total = p.total;
-    $('sweepBar').style.width = `${Math.round((p.done / Math.max(1, p.total)) * 100)}%`;
-    const left = minutesLeft(p.done - 1, p.total, Date.now() / 1000 - run.started);
-    said($('sweepSaid'),
-         `${p.done} of ${p.total} · about ${left} minute${left === 1 ? '' : 's'} left`);
-    return;
-  }
-
-  if (p.phase === 'result') {
-    // Rows are rewritten as more is learned about the same server - the
-    // verdict lands after the handshake time, and each named site after that
-    // - so a row is replaced rather than added twice.
-    const key = `${run.done}:${p.name}`;
-    const li = tally.firstElementChild && tally.firstElementChild.dataset.key === key
-      ? tally.firstElementChild : document.createElement('li');
-    li.replaceChildren();
-    li.dataset.key = key;
-    li.dataset.outcome = p.outcome;
-
-    const name = document.createElement('span');
-    name.className = 'tally__name';
-    name.textContent = p.name || '—';
-
-    const sites = document.createElement('span');
-    sites.className = 'tally__sites';
-    for (const s of p.sites || []) {
-      sites.append(icon(s.served ? '#i-check' : '#i-x',
-                        `ico ${s.served ? 'is-served' : 'is-refused'}`,
-                        `${s.host} — ${s.served ? 'served' : 'refused'}`));
-    }
-
-    const took = document.createElement('span');
-    took.className = 'tally__took';
-    took.textContent = p.outcome === 'up'
-      ? `${p.seconds != null ? p.seconds.toFixed(1) : '?'}s${p.verdict ? ` · ${p.verdict}` : ''}`
-      : ({ noconnect: 'would not come up',
-           unreachable: 'no answer',
-           noroute: 'no route' })[p.outcome] || p.outcome;
-
-    li.append(name, sites, took);
-    tallyPrepend(tally, li);
-    return;
-  }
-
-  if (p.phase === 'finished') {
-    state.sweep = null;
-    paintWork();
-    $('sweepGo').dataset.mode = 'idle';
-    $('sweepPick').disabled = false;
-    $('sweepSites').disabled = false;
-    $('sweepFirst').disabled = false;
-    lockChoices(false);
-    reveal(meter, false);
-    drawSiteFolders(p.siteFolders, $('folderPath').textContent);
-    drawWhere(p);
-    if (p.error) {
-      said($('sweepSaid'), p.error, 'bad');
-    } else if (p.cancelled) {
-      said($('sweepSaid'),
-           `Stopped. ${p.worked} of ${p.tested} tested so far came up.`);
+  } else if (p.phase === 'result') {
+    // The verdict on a server lands after its time, and each named site after
+    // that, so the last one is replaced rather than added twice.
+    const last = timing.rows.length - 1;
+    const again = last >= 0 && timing.rows[last].name === p.name;
+    if (again) timing.rows[last] = p; else timing.rows.push(p);
+    if (p.total) run.total = p.total;
+    run.done = timing.rows.length;
+    const list = $('sweepTally');
+    const li = gotRow(p);
+    if (again && list.firstElementChild) {
+      li.dataset.again = 'true';
+      list.firstElementChild.replaceWith(li);
     } else {
-      said($('sweepSaid'),
-           `Done. ${p.worked} of ${p.tested} came up`
-           + (p.quickest != null ? `, quickest in ${p.quickest.toFixed(1)}s.` : '.'),
-           'good');
+      list.prepend(li);
     }
-    // The folder it just wrote into is the one the list is read from, so the
-    // countries and their times have changed underneath us.
-    refreshPrefs();
+    while (list.children.length > TALLY_KEEP) list.lastElementChild.remove();
+    drawChart();
   }
+  const up = cameUp();
+  const down = timing.rows.length - up;
+  lead(`${timing.rows.length} of ${run.total}.`, timing.rows.length
+    ? `${up} came up, ${down} did not. A short bar is a quick server.` : 'Connecting to the first one.');
+  const [num, unit] = howLong(minutesLeft(run));
+  big(num, `${unit} left`);
+}
+
+function finishSweep(p, run) {
+  state.sweep = null;
+  paintWork();
+  drawSiteFolders(p.siteFolders, $('folderPath').textContent);
+  if (!timing.rows.length) {
+    // Nothing to show, so back to the ruler, with why.
+    timing.done = null;
+    paintTiming();
+    refreshSweep().then(() => {
+      if (p.error) said($('sweepSaid'), p.error, 'bad');
+    });
+    return;
+  }
+  const up = cameUp();
+  const tested = timing.rows.length;
+  const total = Math.max(tested, (run && run.total) || 0);
+  timing.done = { total };
+  paintTiming();
+  big(String(up), 'came up');
+  const fast = timing.rows.filter((r) => r.outcome === 'up' && r.seconds != null)
+    .sort((a, b) => a.seconds - b.seconds)[0];
+  lead(tested < total ? `Stopped at ${tested} of ${total}.` : `All ${total} timed.`,
+       !fast ? 'None of them came up.'
+         : fast.place ? `${fast.place} is the quickest, at ${fast.seconds.toFixed(1)} s.`
+           : `The quickest took ${fast.seconds.toFixed(1)} s.`);
+  drawWhere(p);
+  drawChart();
+  said($('sweepSaid'), p.error || (up ? 'The country list goes by these times now.' : ''),
+       p.error ? 'bad' : '');
+  // The folder it wrote into is the one the list is read from.
+  refreshPrefs();
 }
 
 window.onSweep = drawSweep;
 
-/* Where the ones that came up have gone. Said only when something did come
-   up: after a run where nothing connected, naming a folder would be naming an
-   empty one, and a cancelled run has usually written nothing either. The path
-   is the whole point, so it is given in full rather than as a folder name you
-   would then have to go looking for. */
+/* Where the ones that came up have gone: a file each, and a copy per site
+   that was named. Only where the run writes files (Windows). */
 function drawWhere(p) {
   const el = $('sweepWhere');
-  el.replaceChildren();
-  if (p.error || !p.worked || !p.into) { el.hidden = true; return; }
-
-  const kept = document.createElement('span');
-  kept.textContent = `Kept in ${p.into}`;
-  el.append(kept);
-
-  // Only when this run named sites. The per-site folders hold one copy each
-  // of whichever servers served them, which is a different list from the one
-  // above and worth pointing at separately.
-  //
-  // Named against the folder on the line above when it sits beside it, which
-  // is the usual case: a second absolute path differing from the first in its
-  // last word is a line you have to read twice, and at this width it wrapped
-  // through the middle of the word that mattered.
-  if (p.siteTestDir) {
-    const parent = p.into.replace(/[\\/][^\\/]+[\\/]?$/, '');
-    const beside = parent && p.siteTestDir.slice(0, parent.length) === parent
-      ? p.siteTestDir.slice(parent.length).replace(/^[\\/]/, '')
-      : '';
-    const per = document.createElement('span');
-    per.textContent = beside
-      ? `Per site, in ${beside}\\ beside it`
-      : `Per site, in ${p.siteTestDir}`;
-    el.append(per);
-  }
-  el.hidden = false;
+  const parts = [];
+  if (!p.error && p.worked && p.into && (state.plan || {}).drops !== false) parts.push(`Kept in ${p.into}`);
+  if (!p.error && p.siteTestDir) parts.push(`Per site, in ${p.siteTestDir}`);
+  el.replaceChildren(...parts.map((text) => {
+    const line = document.createElement('span');
+    line.textContent = text;
+    return line;
+  }));
+  el.hidden = !parts.length;
 }
+
+/* -- the rows under the ruler -- */
 
 function drawSiteFolders(folders, current) {
   const list = $('siteFolders');
-  list.replaceChildren();
   list.hidden = !(folders && folders.length);
-  for (const f of folders || []) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
+  $('siteFoldersCap').hidden = list.hidden;
+  list.replaceChildren(...(folders || []).map((f) => {
     const mine = f.folder === current;
-    b.type = 'button';
-    b.className = 'chip' + (mine ? ' is-current' : '');
+    const b = chipOf(f.tag, mine ? `${f.count}, in use` : f.count, mine);
     b.dataset.folder = f.folder;
     b.disabled = mine;
-    b.title = mine
-      ? `Already connecting through these — ${f.folder}`
-      : `Connect only through the servers that reached this — ${f.folder}`;
-    const name = document.createElement('span');
-    name.textContent = f.tag;
-    const count = document.createElement('span');
-    count.className = 'chip__count';
-    count.textContent = mine ? `${f.count} · in use` : `${f.count}`;
-    b.append(name, count);
+    b.title = f.folder;
+    const li = document.createElement('li');
     li.append(b);
-    list.append(li);
-  }
+    return li;
+  }));
 }
 
-// Once it is running the choices are settled, and a control that still looks
-// live but changes nothing is worse than one that is plainly out of reach.
-function lockChoices(locked) {
-  for (const el of document.querySelectorAll('#sweepScope .scope__row, '
-                                             + '#sweepRoute .scope__row, '
-                                             + '#sweepLords .chip, #lookUpOwners')) {
-    el.disabled = locked;
+function chipOf(name, count, on) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'tm__chip';
+  b.setAttribute('aria-pressed', String(!!on));
+  const label = document.createElement('span');
+  label.textContent = name;
+  b.append(label);
+  if (count !== '') {
+    const n = document.createElement('em');
+    n.textContent = count;
+    b.append(n);
   }
-}
-
-/* The routes, and what each would cost in minutes. Minutes rather than a
-   count, because the count is the same for two of them and the minutes are
-   not - dialling five hundred exits is an afternoon and asking the server
-   about them is a quarter of an hour. */
-const ROUTE_WHY = {
-  'provider': 'Connects to each one for real, writes how long its handshake '
-    + 'took on the front of its name, and drops it again. That is the number '
-    + 'the list is ordered by, and the only way to know it. Your connection '
-    + 'goes down and up once per server, so reckon in minutes.',
-};
-
-const ROUTE_SAYS = {
-  'provider': 'Times the OpenVPN handshake from here: the honest number for '
-    + 'a connection made from this line.',
-};
-
-function drawRoute(plan) {
-  const now = plan.route || 'provider';
-  for (const row of $('sweepRoute').querySelectorAll('.scope__row')) {
-    const route = row.dataset.route;
-    row.setAttribute('aria-pressed', String(route === now));
-    const cell = row.querySelector('.scope__count');
-    const mins = (plan.routeMinutes || {})[route];
-    const text = mins == null ? '—' : `${mins} min`;
-    if (cell.textContent !== text) {
-      cell.textContent = text;
-      cell.classList.remove('turned');
-      void cell.offsetWidth;
-      cell.classList.add('turned');
-    }
-    row.disabled = !!state.sweep;
-  }
-  $('routeSaid').textContent = ROUTE_SAYS[now] || '';
-  if (ROUTE_WHY[now]) $('sweepWhy').textContent = ROUTE_WHY[now];
-}
-
-function drawScope(plan) {
-  for (const row of $('sweepScope').querySelectorAll('.scope__row')) {
-    const scope = row.dataset.scope;
-    row.setAttribute('aria-pressed', String(scope === plan.scope));
-    // The number is what changed, so the number is what says so.
-    const cell = row.querySelector('.scope__count');
-    const now = (plan.scopeCounts || {})[scope];
-    const text = now == null ? '—' : String(now);
-    if (cell.textContent !== text) {
-      cell.textContent = text;
-      cell.classList.remove('turned');
-      void cell.offsetWidth;
-      cell.classList.add('turned');
-    }
-    const n = now;
-    // A grouping that comes to nothing is not a choice. Grouping by company
-    // on a folder whose addresses have never been looked up is the case that
-    // matters: it reads zero, and offering it would be offering a dead end.
-    const dead = !state.sweep && n === 0;
-    row.disabled = !!state.sweep || dead;
-    row.title = dead && scope.startsWith('company')
-      ? 'No address here has been looked up, so there are no companies to group by'
-      : '';
-  }
+  return b;
 }
 
 function drawLandlords(plan) {
-  const list = $('sweepLords');
+  const all = plan.companies || [];
   const chosen = new Set(plan.chosen || []);
-  list.replaceChildren();
+  $('tmLordsVal').textContent = chosen.size ? `${chosen.size} chosen`
+    : all.length ? `All ${all.length}` : 'None known';
+  $('tmLordsVal').dataset.on = String(chosen.size > 0);
 
-  for (const c of plan.companies || []) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip';
+  // The largest few, and any chosen one after them: it must not be out of
+  // sight that it is.
+  const shown = timing.allLords || all.length <= LORDS_SHOWN + 1 ? all
+    : all.filter((c, i) => i < LORDS_SHOWN || chosen.has(c.name));
+  const had = document.activeElement && document.activeElement.dataset
+    ? document.activeElement.dataset.lord : null;
+  const chips = shown.map((c) => {
+    const b = chipOf(c.owner, c.count, chosen.has(c.name));
     b.dataset.lord = c.name;
-    b.setAttribute('aria-pressed', String(chosen.has(c.name)));
-    b.title = c.countries.length
-      ? `${c.count} addresses in ${c.countries.slice(0, 6).join(', ')}`
-      : `${c.count} addresses`;
-
-    const owner = document.createElement('span');
-    owner.textContent = c.owner;
-    const asn = document.createElement('span');
-    asn.className = 'chip__asn';
-    asn.textContent = c.asn || '';
-    const count = document.createElement('span');
-    count.className = 'chip__count';
-    count.textContent = c.count;
-
-    b.append(owner, asn, count);
+    b.title = [c.asn, (c.countries || []).slice(0, 6).join(', ')].filter(Boolean).join(' · ');
+    return b;
+  });
+  if (shown.length < all.length) {
+    const more = chipOf(`${all.length - shown.length} more`, '', false);
+    more.id = 'tmMoreLords';
+    more.removeAttribute('aria-pressed');
+    chips.push(more);
+  }
+  $('sweepLords').replaceChildren(...chips.map((b) => {
+    const li = document.createElement('li');
     li.append(b);
-    list.append(li);
+    return li;
+  }));
+  if (had) {
+    const again = chips.find((b) => b.dataset.lord === had);
+    if (again) again.focus();
   }
 
-  const traced = (plan.companies || []).length;
-  const untraced = plan.untraced || 0;
-  $('lookUpRow').hidden = !untraced;
-  if (!traced && !untraced) {
-    said($('lordsSaid'), '');
-  } else if (untraced) {
-    // Named rather than glossed over: choosing any company at all leaves
-    // these out, so a count that quietly shrinks would be the app hiding its
-    // own arithmetic.
-    said($('lordsSaid'),
-         `${traced} compan${traced === 1 ? 'y' : 'ies'} · ${untraced} address`
-         + `${untraced === 1 ? '' : 'es'} not looked up yet, and picking any `
-         + `company leaves ${untraced === 1 ? 'it' : 'them'} out.`);
-  } else {
-    said($('lordsSaid'),
-         `${traced} compan${traced === 1 ? 'y' : 'ies'}, every address traced.`);
+  const n = plan.untraced || 0;
+  const line = $('lordsSaid');
+  said(line, '');
+  if (n) {
+    const out = chosen.size || String(plan.scope).startsWith('company');
+    const one = n === 1;
+    const look = document.createElement('button');
+    look.type = 'button';
+    look.id = 'lookUpOwners';
+    look.className = 'tm__link';
+    look.textContent = one ? 'Look it up' : 'Look them up';
+    look.title = 'Asks ip-api.com whose the addresses are';
+    line.append(`${n} ${one ? 'address has' : 'addresses have'} no company yet`
+      + `${out ? ` and ${one ? 'is' : 'are'} left out` : ''}. `, look);
   }
 }
 
 function paintSweepPlan(plan) {
+  if (!plan) return;
   state.plan = plan;
   $('sweepFolder').textContent = plan.folder || '—';
-  if (document.activeElement !== $('sweepSites')) {
-    $('sweepSites').value = (plan.sites || []).join(', ');
-  }
-  if (document.activeElement !== $('sweepFirst')) {
-    $('sweepFirst').value = plan.first ? String(plan.first) : '';
-  }
-  drawRoute(plan);
-  drawScope(plan);
+  const sites = plan.sites || [];
+  if (document.activeElement !== $('sweepSites')) $('sweepSites').value = sites.join(', ');
+  $('tmSitesVal').textContent = sites.length > 1 ? `${sites.length} sites` : sites[0] || 'None';
+  $('tmSitesVal').dataset.on = String(sites.length > 0);
   drawLandlords(plan);
   drawSiteFolders(plan.siteFolders, plan.into);
-  // Last, because it reads what the four above just wrote.
-  drawFolds(plan);
+  if (state.sweep || timing.done) return;
 
+  if (!paintRule(plan)) {
+    // The way it was left on has nothing in it now, as "one per company" has
+    // not before anything was looked up. Onto one that has.
+    const has = (scope) => timing.stops.find((s) => s.scope === scope || (s.also || []).includes(scope));
+    const to = has(plan.scope) || has('location') || timing.stops[0];
+    pickStop(timing.stops.indexOf(to));
+    return;
+  }
   const blocked = (plan.blockers || [])[0];
   $('sweepGo').disabled = !!blocked || !plan.count;
-  if (blocked) {
-    said($('sweepSaid'), blocked.say, 'bad');
-    return;
-  }
-  // Nothing to test, and never just "0 servers" - the number on its own reads
-  // as an empty folder, when the usual cause is a grouping that has nothing to
-  // group by yet.
-  if (!plan.count) {
-    said($('sweepSaid'),
-         (plan.companies || []).length
-           ? 'Those choices leave no servers to test.'
-           : 'Nothing here has been looked up yet, so there are no companies '
-             + 'to group by. Look the rest up, or test every address.',
-         'bad');
-    return;
-  }
-  const named = (plan.sites || []).length;
-  // The folder's own number stays in view whenever the choices have cut it
-  // down, because "16 servers" on its own reads like the folder only has 16.
-  const of = plan.total && plan.total !== plan.count ? ` of ${plan.total}` : '';
-  said($('sweepSaid'),
-       `${plan.count}${of} servers · about ${plan.minutes} minute`
-       + `${plan.minutes === 1 ? '' : 's'}, and the connection drops for each one.`
-       + (named ? ` Each one is also asked for ${named} site${named === 1 ? '' : 's'}.` : ''));
+  said($('sweepSaid'), blocked ? blocked.say : '', blocked ? 'bad' : '');
 }
 
 async function refreshSweep(folder) {
@@ -6831,9 +6994,7 @@ async function commitPinMax() {
 
 $('pinMax').addEventListener('change', commitPinMax);
 
-/* Same pair of chevrons as the sweep's, and the same reason for existing.
-   Unlike that one there is no "all" here - one address per config is the
-   floor, because a config with no address in it is not a config. */
+/* One address per config is the floor: a config with none is not a config. */
 function stepPinMax(by) {
   const field = $('pinMax');
   const now = parseInt(field.value, 10);
@@ -6887,17 +7048,20 @@ $('pinGo').addEventListener('click', async () => {
   said($('pinSaid'), r.error, 'bad');
 });
 
-$('sweepPick').addEventListener('click', async () => {
-  busy($('sweepPick'), true);
-  const r = await window.pywebview.api.chooseSweepFolder();
-  busy($('sweepPick'), false);
-  if (r && r.ok) paintSweepPlan(r);
-  else if (r && r.error) said($('sweepSaid'), r.error, 'bad');
-});
+/* A row that opens in place, one at a time. */
+for (const [row, body] of [['tmLordsRow', 'tmLords'], ['tmSitesRow', 'tmSites']]) {
+  $(row).addEventListener('click', () => {
+    const open = $(body).hidden;
+    for (const [r, b] of [['tmLordsRow', 'tmLords'], ['tmSitesRow', 'tmSites']]) {
+      reveal($(b), open && b === body);
+      $(r).setAttribute('aria-expanded', String(open && b === body));
+    }
+    if (open) $(body).scrollIntoView({ block: 'nearest' });
+  });
+}
 
 // Saved on the way out of the field rather than on every keystroke, and read
-// back cleaned - the sweep drops anything that is not a hostname without
-// saying so, and a site silently never tested is worse than one refused out
+// back cleaned: a site silently never tested is worse than one refused out
 // loud.
 async function commitSites() {
   const r = await window.pywebview.api.saveSites($('sweepSites').value);
@@ -6911,88 +7075,51 @@ async function commitSites() {
   }
 }
 
-$('sweepScope').addEventListener('click', async (e) => {
-  const row = e.target.closest('.scope__row');
-  if (!row || state.sweep) return;
-  paintSweepPlan(await window.pywebview.api.setSweepScope(row.dataset.scope));
-});
-
-$('sweepRoute').addEventListener('click', async (e) => {
-  const row = e.target.closest('.scope__row');
-  if (!row || state.sweep) return;
-  // Marked before the round trip so the click lands at once; the answer
-  // brings the minutes and the blockers, which are what actually changed.
-  for (const other of $('sweepRoute').querySelectorAll('.scope__row')) {
-    other.setAttribute('aria-pressed', String(other === row));
-  }
-  paintSweepPlan(await window.pywebview.api.setSweepRoute(row.dataset.route));
-});
-
 $('sweepLords').addEventListener('click', async (e) => {
-  const chip = e.target.closest('.chip');
+  const chip = e.target.closest('.tm__chip');
   if (!chip || state.sweep) return;
+  if (chip.id === 'tmMoreLords') {
+    timing.allLords = true;
+    drawLandlords(state.plan);
+    const first = $('sweepLords').children[LORDS_SHOWN];
+    if (first) first.firstElementChild.focus();
+    return;
+  }
   // Read off the chips rather than out of the last answer: the DOM is what
   // the person is looking at, and it is never behind.
   const picked = new Set(Array.from(
-    $('sweepLords').querySelectorAll('.chip[aria-pressed="true"]'))
+    $('sweepLords').querySelectorAll('.tm__chip[aria-pressed="true"]'))
     .map((c) => c.dataset.lord));
   const lord = chip.dataset.lord;
   if (picked.has(lord)) picked.delete(lord); else picked.add(lord);
   // Marked before the round trip, so a click lands the moment it is made and
-  // the answer only confirms it.
+  // the answer only confirms it. The scope is Python's to remember.
   chip.setAttribute('aria-pressed', String(picked.has(lord)));
-  // Only the companies. The scope is the backend's to remember - resending it
-  // from the last answer we were handed put it back to whatever it had been
-  // whenever that answer was still in flight, which is exactly the moment
-  // somebody clicks a second thing.
   paintSweepPlan(await window.pywebview.api.setSweepScope(
     null, Array.from(picked)));
 });
 
-async function commitFirst() {
-  const n = parseInt($('sweepFirst').value, 10);
-  paintSweepPlan(await window.pywebview.api.setSweepScope(
-    null, null, Number.isFinite(n) && n > 0 ? n : 0));
-}
-
-$('sweepFirst').addEventListener('change', commitFirst);
-
-/* The two chevrons. Empty means "all of them", so stepping up from empty
-   starts at the whole selection rather than at one - nudging a cap you have
-   not set should offer you the number you already have, not restart the
-   count. Stepping down to zero clears it back to empty for the same reason. */
-function stepFirst(by) {
-  const field = $('sweepFirst');
-  const now = parseInt(field.value, 10);
-  const from = Number.isFinite(now) && now > 0
-    ? now : ((state.plan && state.plan.count) || 0);
-  const next = Math.max(0, from + by);
-  field.value = next > 0 ? String(next) : '';
-  commitFirst();
-}
-
-$('sweepFirstUp').addEventListener('click', () => stepFirst(1));
-$('sweepFirstDown').addEventListener('click', () => stepFirst(-1));
-
-$('lookUpOwners').addEventListener('click', async () => {
-  const btn = $('lookUpOwners');
-  // data-busy was set here and never cleared, so the tower in this button
-  // flickered for the rest of the session after the first lookup. busy()
-  // owns both ends of it now.
-  busy(btn, true);
-  said($('lordsSaid'), 'Asking who those addresses are rented from…', 'work');
-  const r = await window.pywebview.api.lookUpOwners($('sweepFolder').textContent);
-  busy(btn, false);
+$('lordsSaid').addEventListener('click', async (e) => {
+  if (e.target.id !== 'lookUpOwners') return;
+  const line = $('lordsSaid');
+  inFlight += 1;
+  paintWork();
+  said(line, 'Asking whose those addresses are…', 'work');
+  let r = null;
+  try {
+    r = await window.pywebview.api.lookUpOwners($('sweepFolder').textContent);
+  } finally {
+    inFlight = Math.max(0, inFlight - 1);
+    paintWork();
+  }
   if (!r || !r.ok) {
-    said($('lordsSaid'), (r && r.error) || 'The lookup did not answer.', 'bad');
+    said(line, (r && r.error) || 'The lookup did not answer.', 'bad');
     return;
   }
   paintSweepPlan(r.plan);
   if (r.unknown) {
-    said($('lordsSaid'),
-         `Asked about ${r.asked}. ${r.unknown} still cannot be named — `
-         + 'some addresses never resolve, and those are left out of any '
-         + 'company you pick.');
+    said(line, `${r.unknown} could not be named, and ${r.unknown === 1 ? 'is' : 'are'} `
+      + 'left out of any company you pick.');
   }
 });
 
@@ -7002,7 +7129,7 @@ $('sweepSites').addEventListener('keydown', (e) => {
 });
 
 $('siteFolders').addEventListener('click', async (e) => {
-  const chip = e.target.closest('.chip');
+  const chip = e.target.closest('.tm__chip');
   if (!chip || chip.disabled) return;
   const r = await window.pywebview.api.useSiteFolder(chip.dataset.folder);
   if (!r || !r.ok) {
@@ -7016,12 +7143,23 @@ $('siteFolders').addEventListener('click', async (e) => {
 
 $('sweepGo').addEventListener('click', async () => {
   if (state.sweep) {
-    said($('sweepSaid'), 'Stopping, and putting the tunnel back…');
+    $('sweepGo').disabled = true;
+    said($('sweepSaid'), (state.plan || {}).drops === false
+      ? 'Stopping…' : 'Stopping, and putting the connection back…');
     await window.pywebview.api.cancelSweep();
     return;
   }
+  if (timing.done) {
+    timing.done = null;
+    paintTiming();
+    $('tmBody').scrollTop = 0;
+    await refreshSweep();
+    return;
+  }
   const folder = $('sweepFolder').textContent.trim();
+  $('sweepGo').disabled = true;          // two presses are one run
   const r = await window.pywebview.api.startSweep(folder === '—' ? null : folder);
+  $('sweepGo').disabled = false;
   if (!r.ok) said($('sweepSaid'), r.error, 'bad');
 });
 
@@ -7089,7 +7227,6 @@ initConnectionCore();
 // and a settings sheet opened in the first second should already have it.
 wireInfoButtons();
 wireHelp();
-wireFolds();
 async function boot() {
   try {
     await bootSteps();
@@ -7490,84 +7627,6 @@ $('wsCapDlg').addEventListener('close', () => {
 /* -- signing in ---------------------------------------------------------- */
 
 
-/* ----------------------------------------------------------- the folds */
-
-/* One open at a time, and shutting the open one is a click on its own cap.
-
-   Not <details>: the four of them have to answer to each other, and the
-   answer on a shut one is written by whatever last drew the list inside it -
-   both of which are this file's business rather than the element's. */
-function wireFolds() {
-  const all = document.querySelectorAll('.fold');
-  for (const fold of all) {
-    const cap = fold.querySelector('.fold__cap');
-    if (!cap) continue;
-    cap.addEventListener('click', () => {
-      const wasOpen = fold.hasAttribute('data-open');
-      for (const other of all) {
-        other.removeAttribute('data-open');
-        const c = other.querySelector('.fold__cap');
-        if (c) c.setAttribute('aria-expanded', 'false');
-      }
-      if (!wasOpen) {
-        fold.setAttribute('data-open', '');
-        cap.setAttribute('aria-expanded', 'true');
-        // The last of the four sits a finger above the bottom of the sheet,
-        // and everything it opens opens below itself. Without this, opening
-        // the sites fold puts the field you asked for off the screen.
-        fold.scrollIntoView({block: 'nearest', behavior: 'smooth'});
-      }
-    });
-  }
-}
-
-/* What a shut fold says. `now` is the answer and `side` is the number that
-   answer costs - kept apart because they line up in different columns, and a
-   sentence with the number inside it would not. */
-function foldSays(id, now, side) {
-  const a = $(id + 'Now');
-  const b = $(id + 'Side');
-  if (a) a.textContent = now || '\u2014';
-  if (b) b.textContent = side == null ? '' : String(side);
-}
-
-/* Read off the list rather than off the plan: the row that is pressed is
-   what the person is looking at, and the click handlers mark it before the
-   round trip so it is never the one that is behind. */
-function foldFromList(id, listId) {
-  const row = $(listId).querySelector('.scope__row[aria-pressed="true"]');
-  if (!row) return foldSays(id, null, null);
-  const count = row.querySelector('.scope__count');
-  foldSays(id, row.querySelector('.scope__name').textContent,
-           count && count.textContent !== '\u2014' ? count.textContent : null);
-}
-
-function drawFolds(plan) {
-  foldFromList('route', 'sweepRoute');
-  foldFromList('scope', 'sweepScope');
-
-  const companies = plan.companies || [];
-  const chosen = plan.chosen || [];
-  // None picked is not "none" - it is every one of them, which is a
-  // different sentence and the opposite run.
-  if (!companies.length) {
-    foldSays('lords', 'nothing looked up yet', null);
-  } else if (!chosen.length) {
-    foldSays('lords', 'every company', companies.length);
-  } else if (chosen.length === 1) {
-    const one = companies.find((c) => c.name === chosen[0]);
-    foldSays('lords', (one && one.owner) || chosen[0], one ? one.count : null);
-  } else {
-    foldSays('lords', `${chosen.length} companies`,
-             companies.filter((c) => chosen.includes(c.name))
-               .reduce((n, c) => n + (c.count || 0), 0));
-  }
-
-  const sites = plan.sites || [];
-  foldSays('sites', sites.length ? sites.join(', ') : 'none, just the exits',
-           sites.length || null);
-}
-
 /* ------------------------------------------------------------ the whys */
 
 /* Every pane used to open with a paragraph explaining itself. Seven of them
@@ -7681,13 +7740,9 @@ function wireInfoButtons() {
     bubble.setAttribute('role', 'tooltip');
     // The paragraph itself, moved - not its markup, copied.
     //
-    // Copying left the original to be deleted, and one of these is written
-    // to after the page has booted: #sweepWhy says a different thing for
-    // each of the three routes, and drawRoute sets it every time the route
-    // changes. Against a deleted element that threw, and the throw was
-    // inside drawRoute, so paintSweepPlan gave up halfway down the Servers
-    // screen every time - the same shape of failure as the one written up
-    // above shut(), and just as invisible.
+    // Copying left the original to be deleted, and one written to after the
+    // page has booted then threw - the same shape of failure as the one
+    // written up above shut(), and just as invisible.
     //
     // Moving it keeps the id, the markup and anything holding a reference,
     // and there is nothing left behind to go stale.
@@ -9110,7 +9165,7 @@ window.addEventListener('mouseup', (e) => {
 
 /* A row with one switch in it is that switch, all of it. What else can be
    pressed in the row keeps its own press. */
-const SWITCH_ROWS = '.menu__row--switch, .srow, .pane--line, .xt__opt';
+const SWITCH_ROWS = '.menu__row--switch, .srow, .pane--line, .xt__opt, .tm__row';
 document.addEventListener('click', (e) => {
   if (!(e.target instanceof Element)
     || e.target.closest('button, a, input, select, textarea, label, .info, [role="button"]')) return;
