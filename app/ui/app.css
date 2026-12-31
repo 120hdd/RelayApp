@@ -6530,7 +6530,10 @@ canvas.blob__body {
   border-radius: 14px;
   background: var(--surface);
   box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.1), 0 16px 36px rgb(0 0 0 / 0.5);
+  transform-origin: 65% 100%;
+  animation: waypop 180ms var(--ease);
 }
+@keyframes waypop { from { opacity: 0; transform: scale(0.95) translateY(6px); } }
 .home-waypop[hidden] { display: none; }
 .home-waypop .way__row { display: block; }
 .home-waylist { display: grid; gap: 2px; }
@@ -6754,6 +6757,7 @@ canvas.blob__body {
   border-radius: 14px;
   background: var(--surface);
   box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.1), 0 18px 40px rgb(0 0 0 / 0.55);
+  transform-origin: calc(100% - 70px) 0;
   animation: home-notes-in 180ms var(--ease);
 }
 .home-notes[hidden] { display: none; }
@@ -6915,10 +6919,13 @@ canvas.blob__body {
 }
 #prefs .setgroup .menu__row + .menu__row { border-top: 1px solid var(--set-line); }
 #prefs .setgroup .menu__row:hover { background: var(--set-card2); }
-/* A row that is a switch, not a way into a screen: the switch is what is
-   pressed, so the row itself does not light up as if it were. */
-#prefs .setgroup .menu__row--switch { cursor: default; }
-#prefs .setgroup .menu__row--switch:hover { background: none; }
+/* A row that is a switch is pressed anywhere on it, so it lights up like the
+   ones that lead somewhere (SWITCH_ROWS in app.js). Not one that holds a
+   button of its own. */
+#prefs .setgroup .menu__row--switch:not(:has(> .toggle)) { cursor: default; }
+#prefs .setgroup .menu__row--switch:not(:has(> .toggle)):hover { background: none; }
+#prefs :is(.menu__row--switch, .srow, .pane--line, .xt__opt):has(> .toggle:not(:disabled)) { cursor: pointer; }
+#prefs .srow:has(> .toggle:not(:disabled)):hover { background: var(--set-card2); }
 #prefs .setgroup .menu__row--switch .toggle { flex: none; margin-left: auto; }
 #prefs .menu__ico { width: 18px; height: 18px; flex: none; color: var(--text-muted); }
 #prefs .menu__ico--teal { color: var(--set-teal); }
@@ -8821,8 +8828,7 @@ canvas.blob__body {
 #prefs .xt__note { padding: 16px 10px 0 0; font-size: 13px; line-height: 19px; color: var(--text-off); }
 
 /* the tray */
-#prefs .xt__scrim { position: absolute; inset: 0; background: var(--bg); opacity: 0.72; animation: xtDim var(--enter); }
-@keyframes xtDim { from { opacity: 0; } }
+#prefs .xt__scrim { position: absolute; inset: 0; background: var(--bg); opacity: 0.72; }
 #prefs .xt__tray {
   position: relative; flex: none; display: grid; gap: 14px; padding: 16px 14px 14px;
   border-radius: 20px 20px 0 0; background: var(--tray);
@@ -8834,9 +8840,8 @@ canvas.blob__body {
 }
 #prefs .xt__tray:not([data-view='peek']) {
   position: absolute; left: 0; right: 0; bottom: 0; max-height: 100%; padding-top: 26px;
-  display: flex; flex-direction: column; animation: xtUp var(--enter);
+  display: flex; flex-direction: column;
 }
-@keyframes xtUp { from { transform: translateY(40px); opacity: 0.4; } }
 #prefs .xt__grab { position: absolute; top: 0; left: 50%; width: 72px; height: 24px; transform: translateX(-50%); }
 #prefs .xt__grab::before {
   content: ''; position: absolute; top: 9px; left: 18px; width: 36px; height: 4px; border-radius: 2px;
@@ -8978,7 +8983,6 @@ canvas.blob__body {
 #prefs .mc__why button:hover:not(:disabled) { color: var(--set-teal); }
 
 /* what a row opens into */
-#prefs .mc__more { animation: unfold var(--enter); }
 #prefs .mc__set { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; border-top: 1px solid var(--set-line); font-size: 14px; }
 #prefs .mc__set small { display: block; font-size: 12.5px; line-height: 17px; color: var(--text-off); }
 #prefs .mc__val { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
@@ -9020,7 +9024,7 @@ canvas.blob__body {
   #prefs .mc__quick .xt__head { height: 46px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #prefs :is(.mc__row, .mc__more, .mc__num i) { animation: none; }
+  #prefs :is(.mc__row, .mc__num i) { animation: none; }
 }
 
 /* The foot of the favourites: what the list is, and the way back to all. */

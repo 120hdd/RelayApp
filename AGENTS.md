@@ -139,6 +139,22 @@ floats over them.
 - Linux: its type is NORMAL with keep-below. As UTILITY it lay over Relay's own
   window. "Show desktop" there hides it with the rest.
 
+## Motion on the desktop
+
+It is all in `app/ui/app.js`, in the block that starts at `EASE_IN`.
+
+- `hidden` is the truth from the first moment, also while the thing is still
+  leaving the screen. What reads `hidden` needs to know nothing of the motion.
+- A row or a message that comes and goes: `reveal`. A menu closing: `putAway`.
+  The tray of Multi connection and Export: `trayUp` and `trayDown`.
+- The pages of the settings change as they always did. The user turned down
+  having them come in from the side, as they do on the phone.
+- Everything can be turned back halfway, and goes on from where it is. Do not
+  wait for a motion to end before the next click counts.
+- A click anywhere on a row with one switch in it is a click on the switch
+  (`SWITCH_ROWS`). A row with two switches in it is not one of those.
+- With reduced motion asked for, nothing moves and everything still works.
+
 ## Routing rules
 
 A rule for each app and site, shown as Relay, Direct, Blocked and Off (`relay`,

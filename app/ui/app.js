@@ -246,7 +246,7 @@ function paintNotes() {
 }
 
 function notesPanel(open) {
-  $('notes').hidden = !open;
+  if (open) { settle($('notes')); $('notes').hidden = false; } else putAway($('notes'));
   $('notesOpen').setAttribute('aria-expanded', String(open));
   if (open) {
     paintNotes();                 // drawn with the new ones still marked
@@ -873,6 +873,147 @@ function slideClose(el, then) {
   el.style.opacity = '0';
   setTimeout(then, SLIDE_MS - 40);
 }
+
+/* ------------------------------------------------- what comes and what goes */
+
+/* `hidden` is the truth, at once, for everything else in this file. The eye is
+   caught up after: a thing on its way out is held on the screen by an inline
+   display, the one thing that outranks [hidden] in the stylesheet, and takes
+   no press meanwhile. */
+const EASE_IN = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
+const EASE_OUT = 'cubic-bezier(0.4, 0, 0.6, 1)';
+const onTheMove = new WeakMap();       // element -> what ends its motion now
+let turnedAt = -1e9;                   // when a page of the settings last came in
+
+/* Ends what is moving here, as if it had run to its end. */
+function settle(el) {
+  const end = onTheMove.get(el);
+  if (end) end();
+}
+
+/* The timer is for a motion that never starts or never ends, as in shut(). */
+function moved(el, frames, ms, easing, then, delay = 0) {
+  settle(el);
+  const a = el.animate(frames, { duration: ms, delay, easing, fill: 'both' });
+  const end = () => {
+    if (onTheMove.get(el) !== end) return;
+    onTheMove.delete(el);
+    clearTimeout(timer);
+    if (then) then();
+    a.cancel();
+  };
+  const timer = setTimeout(end, delay + ms + 120);
+  onTheMove.set(el, end);
+  a.onfinish = end;
+}
+
+/* Keeps something hidden in sight until the function it returns is called.
+   Asked for before it is hidden. */
+function held(el) {
+  const display = getComputedStyle(el).display;
+  const inert = el.inert;
+  return {
+    hold() { el.style.setProperty('display', display, 'important'); el.inert = true; },
+    drop() { el.style.removeProperty('display'); el.inert = inert; },
+  };
+}
+
+const drawn = (el) => el.getClientRects().length > 0;
+
+/* A menu, going back into the button it came out of. Its own style says from
+   which corner (transform-origin). */
+function putAway(el) {
+  if (el.hidden) return;
+  settle(el);
+  if (reducedMotion() || !drawn(el)) { el.hidden = true; return; }
+  const it = held(el);
+  el.hidden = true;
+  it.hold();
+  moved(el, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.95)' }],
+    130, EASE_OUT, it.drop);
+}
+
+/* The room a row or a message takes, and the room of one that is not there. */
+const ROOM = ['height', 'marginTop', 'marginBottom', 'paddingTop', 'paddingBottom',
+  'borderTopWidth', 'borderBottomWidth'];
+const NO_ROOM = Object.fromEntries(ROOM.map((k) => [k, '0px']));
+function roomOf(el) {
+  if (!drawn(el)) return NO_ROOM;
+  const now = getComputedStyle(el);
+  if (now.display.startsWith('inline')) return null;
+  return { ...Object.fromEntries(ROOM.map((k) => [k, now[k]])), height: `${el.offsetHeight}px` };
+}
+function resize(el, from, to, then) {
+  const opening = parseFloat(to.height) >= parseFloat(from.height);
+  el.style.overflow = 'hidden';
+  el.style.minHeight = '0';
+  moved(el, [{ ...from, opacity: opening ? 0 : 1 }, { ...to, opacity: opening ? 1 : 0 }],
+    opening ? 240 : 170, opening ? EASE_IN : EASE_OUT, () => {
+      el.style.overflow = '';
+      el.style.minHeight = '';
+      if (then) then();
+    });
+}
+
+/* Not in the first moment of a page: what it finds out then is part of what it
+   came with. */
+const still = () => reducedMotion() || performance.now() - turnedAt < 300;
+
+/* A row that is there or is not. It makes its own room and gives it back, so
+   that what is under it moves and does not jump. */
+function reveal(el, on) {
+  if (el.hidden === !on) return;
+  settle(el);
+  if (still() || (!on && !drawn(el))) { el.hidden = !on; return; }
+  if (on) {
+    el.hidden = false;
+    const to = roomOf(el);
+    if (to && drawn(el)) resize(el, NO_ROOM, to);
+    return;
+  }
+  const from = roomOf(el);
+  if (!from) { el.hidden = true; return; }
+  const it = held(el);
+  el.hidden = true;
+  it.hold();
+  resize(el, from, NO_ROOM, it.drop);
+}
+
+/* The tray under a list: up over it with the list of servers or the look over
+   in it, and down again. `swap` draws the face it ends on; going down that is
+   the last thing that happens, and the finger may be elsewhere by then. */
+const trayRest = new WeakMap();        // tray -> how tall it lies at rest
+function trayUp(tray, scrim, swap) {
+  settle(tray);
+  if (drawn(tray)) trayRest.set(tray, tray.offsetHeight);
+  swap();
+  if (still() || !drawn(tray)) return;
+  const by = tray.offsetHeight - (trayRest.get(tray) || 0);
+  if (by < 8) return;
+  moved(tray, [{ transform: `translateY(${by}px)` }, { transform: 'none' }], 300, EASE_IN);
+  scrim.animate([{ opacity: 0 }, {}], { duration: 200, easing: 'linear' });
+}
+function trayDown(tray, scrim, swap) {
+  settle(tray);
+  const by = tray.offsetHeight - (trayRest.get(tray) || 0);
+  if (reducedMotion() || !drawn(tray) || !trayRest.get(tray) || by < 8) { swap(); return; }
+  scrim.animate([{}, { opacity: 0 }], { duration: 200, easing: 'linear', fill: 'forwards' });
+  // One face goes out on the way and the other comes in at the end of it.
+  const fading = [...tray.children].filter(drawn).map((face) => face.animate(
+    [{}, { opacity: 0.2 }], { duration: 110, delay: 90, easing: 'linear', fill: 'forwards' }));
+  moved(tray, [{ transform: 'none' }, { transform: `translateY(${by}px)` }], 200, EASE_OUT, () => {
+    for (const a of [...scrim.getAnimations(), ...fading]) a.cancel();
+    swap();
+    for (const face of tray.children) {
+      if (drawn(face)) face.animate([{ opacity: 0.3 }, {}], { duration: 120, easing: 'linear' });
+    }
+  });
+}
+
+/* Whether the keyboard is still where a thing that closed left it, and may be
+   put on what comes next. */
+const adrift = (box) => !document.activeElement || document.activeElement === document.body
+  || box.contains(document.activeElement);
 
 /* A country's cities, opened or closed in place. */
 function toggleCities(code) {
@@ -2477,7 +2618,7 @@ const actMenu = (() => {
     if (!from) return;
     const was = from;
     from = null;
-    el.hidden = true;
+    putAway(el);
     was.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside, true);
     if (refocus) was.focus({ preventScroll: true });
@@ -2488,6 +2629,7 @@ const actMenu = (() => {
   function show(btn, acts, hints, pick) {
     if (from === btn) { hide(true); return; }
     hide(false);
+    settle(el);               // the last one may still be on its way out
     from = btn;
     el.replaceChildren(at, ...acts.map((act) => {
       const b = document.createElement('button');
@@ -2644,8 +2786,8 @@ const splitPane = (() => {
     for (const b of seg.querySelectorAll('.seg__opt')) {
       b.setAttribute('aria-pressed', String(b.dataset.rest === d.rest));
     }
-    $('splitEmpty').hidden = d.rest !== 'line' || d.iran === 'relay'
-      || Object.values(d.apps).concat(Object.values(d.sites)).includes('relay');
+    reveal($('splitEmpty'), !(d.rest !== 'line' || d.iran === 'relay'
+      || Object.values(d.apps).concat(Object.values(d.sites)).includes('relay')));
     $('splitAds').setAttribute('aria-checked', String(d.ads));
     iranBtn.set(d.iran);
     torrentBtn.set(d.torrents);
@@ -2696,8 +2838,8 @@ const splitPane = (() => {
      given away where it has been turned off again (split.private). */
   function leakNote() {
     const el = $('splitLeak');
-    el.hidden = !draft || draft.iran !== 'line' || !state.privacy;
-    if (el.hidden) return;
+    const says = !!draft && draft.iran === 'line' && !!state.privacy;
+    if (!says) { reveal(el, false); return; }
     const on = !!state.privacy.webrtc;
     // With the rest going straight too, the line is asked nothing.
     const asks = draft.rest === 'relay';
@@ -2710,6 +2852,7 @@ const splitPane = (() => {
         ? 'Relay asks your internet provider’s DNS whether a site that is not on the list is '
           + 'Iranian, so the provider sees which sites you open. '
         : 'Your browser can give away your real address. ') + 'Turn it on in Settings.';
+    reveal(el, true);
   }
 
   /* Through the proxy setting the only traffic Relay ever sees is what a
@@ -3814,8 +3957,7 @@ const multiPane = (() => {
       const is = opened === s.port;
       box.dataset.open = String(is);
       head.setAttribute('aria-expanded', String(is));
-      more.hidden = !is;
-      if (!is) return;
+      if (!is) { reveal(more, false); return; }
       if (!parts) openUp();
       const p = parts;
       const still = isUp(s) || busy.has(s.port);
@@ -3842,6 +3984,7 @@ const multiPane = (() => {
       p.cpText.textContent = `Copy 127.0.0.1:${s.port}`;
       p.rm.disabled = busy.has(s.port);
       p.lock.hidden = !isUp(s);
+      reveal(more, true);
     }
 
     function update(to) {
@@ -3874,11 +4017,12 @@ const multiPane = (() => {
       sw.setAttribute('aria-checked', String(isUp(s)));
       sw.dataset.busy = busy.has(s.port) || s.state === 'starting' ? '1' : '0';
       sw.disabled = busy.has(s.port) || s.state === 'starting' || (!s.known && !isUp(s));
-      why.hidden = !(s.state === 'failed' && s.error);
+      const failed = !!(s.state === 'failed' && s.error);
       // "Did not start" is said above it already.
       const told = (s.error || '').replace(/^It did not come up[:.]\s*/, '');
       reason.textContent = told.charAt(0).toUpperCase() + told.slice(1);
       again.disabled = busy.has(s.port) || !s.known;
+      reveal(why, failed);
       paintMore(r);
     }
     return { box, sw, update };
@@ -3968,23 +4112,29 @@ const multiPane = (() => {
     $('mcThree').replaceChildren(...three.map((l) => picker.country(l, true)));
   }
 
-  function pick(up) {
+  /* `then` is for the tray down again: it covers the rows until it is. */
+  function pick(up, then) {
     if (picking === up) return;
     picking = up;
-    $('mcTray').dataset.view = up ? 'add' : 'peek';
-    $('mcPeek').hidden = up;
-    $('mcPick').hidden = !up;
-    $('mcDown').hidden = !up;
-    $('mcScrim').hidden = !up;
+    const tray = $('mcTray');
+    const face = () => {
+      tray.dataset.view = up ? 'add' : 'peek';
+      $('mcPeek').hidden = up;
+      $('mcPick').hidden = !up;
+      $('mcDown').hidden = !up;
+      $('mcScrim').hidden = !up;
+      if (!up && state.screen === 'multi') {
+        if (then) then();
+        else if (adrift(tray)) $('mcOpen').focus({ preventScroll: true });
+      }
+    };
     $('mcBody').inert = up;
     say('');
-    if (up) {
-      $('mcSearch').value = '';
-      picker.search();
-      $('mcSearch').focus();
-    } else if (state.screen === 'multi') {
-      $('mcOpen').focus({ preventScroll: true });
-    }
+    if (!up) { trayDown(tray, $('mcScrim'), face); return; }
+    $('mcSearch').value = '';
+    picker.search();
+    trayUp(tray, $('mcScrim'), face);
+    $('mcSearch').focus({ preventScroll: true });
   }
 
   /* ------------------------------------------------------- the actions */
@@ -4004,16 +4154,17 @@ const multiPane = (() => {
       say((r && r.error) || 'Could not add it.', 'bad');
       return;
     }
-    pick(false);
     say('');
     take(r);
     paintSlots();
     picker.paint();
     const row = lines.get(r.slot.port);
-    if (!row) return;
-    row.box.dataset.new = 'true';
-    row.box.scrollIntoView({ block: 'nearest' });
-    row.sw.focus({ preventScroll: true });       // the next thing to press
+    if (row) row.box.dataset.new = 'true';
+    pick(false, () => {
+      if (!row) return;
+      row.box.scrollIntoView({ block: 'nearest' });
+      row.sw.focus({ preventScroll: true });     // the next thing to press
+    });
   }
 
   /* One change to one port: held while it is out, then the answer drawn. */
@@ -4256,20 +4407,30 @@ const exportPane = (() => {
     const from = view;
     view = to;
     const up = to !== 'peek';
-    $('xpTray').dataset.view = to;
-    $('xpPeekLine').hidden = up;
-    $('xpSlots').hidden = to === 'review';
-    $('xpNext').hidden = up;
-    $('xpReview').hidden = to !== 'review';
-    $('xpDone').hidden = to !== 'done';
-    $('xpDown').hidden = !up;
-    $('xpScrim').hidden = !up;
+    const tray = $('xpTray');
+    const draw = () => {
+      tray.dataset.view = to;
+      $('xpPeekLine').hidden = up;
+      $('xpSlots').hidden = to === 'review';
+      $('xpNext').hidden = up;
+      $('xpReview').hidden = to !== 'review';
+      $('xpDone').hidden = to !== 'done';
+      $('xpDown').hidden = !up;
+      $('xpScrim').hidden = !up;
+    };
     $('xpFind').inert = up;
     $('xpList').inert = up;
-    if (from === to) return;
-    if (to === 'review') { said($('xpSaid'), ''); $('xpTitle').focus(); }
-    if (to === 'done') { said($('xpShowSaid'), ''); $('xpWhere').focus(); }
-    if (to === 'peek' && state.screen === 'export') $('xpNext').focus({ preventScroll: true });
+    if (from === to) { settle(tray); draw(); return; }
+    if (from === 'peek') trayUp(tray, $('xpScrim'), draw);
+    else if (up) { settle(tray); draw(); }
+    else {
+      trayDown(tray, $('xpScrim'), () => {
+        draw();
+        if (state.screen === 'export' && adrift(tray)) $('xpNext').focus({ preventScroll: true });
+      });
+    }
+    if (to === 'review') { said($('xpSaid'), ''); $('xpTitle').focus({ preventScroll: true }); }
+    if (to === 'done') { said($('xpShowSaid'), ''); $('xpWhere').focus({ preventScroll: true }); }
   }
 
   function paint() {
@@ -4329,8 +4490,7 @@ const exportPane = (() => {
         : via === 'relay' ? `The phone connects to ${relay.host} first`
           : 'The phone connects to each server itself';
     }
-    $('xpNamed').hidden = via === 'relay'
-      || !picked().some((r) => r.provider === 'windscribe');
+    reveal($('xpNamed'), via !== 'relay' && picked().some((r) => r.provider === 'windscribe'));
     $('xpNamedSwitch').setAttribute('aria-checked', String(named));
     // Through the relay the file holds no provider login - the server does,
     // and the file holds the password of the server's export ports.
@@ -4675,7 +4835,7 @@ const lanPane = (() => {
           : fw === 'public-network' ? 'Windows treats this Wi-Fi as Public and blocks other devices. Set it to Private in Windows settings.'
             : 'Could not check the Windows firewall.';
     said($('lanFw'), fwSaid, fw === 'missing' || fw === 'public-network' ? 'bad' : '');
-    $('lanFix').hidden = !(snap && on && fw === 'missing');
+    reveal($('lanFix'), !!(snap && on && fw === 'missing'));
     paintHow();
     paintGuests();
   }
@@ -4935,7 +5095,20 @@ function shut(dlg) {
 }
 
 function said(el, text, kind) {
+  // One that comes or goes makes room for itself. One that only changes its
+  // words changes them.
+  const turns = !text !== !el.textContent && !still() && el.isConnected;
+  if (turns) settle(el);
+  const from = turns ? roomOf(el) : null;
+  const it = from && drawn(el) ? held(el) : null;
   el.textContent = text || '';
+  if (from) {
+    const to = roomOf(el);
+    if (to && Math.abs(parseFloat(to.height) - parseFloat(from.height)) > 2) {
+      if (!text && it && !drawn(el)) it.hold();
+      resize(el, from, to, () => { if (it) it.drop(); });
+    }
+  }
   el.classList.toggle('is-bad', kind === 'bad');
   el.classList.toggle('is-good', kind === 'good');
   // 'work' is not a colour, it is a tense. The sentence is the same one it
@@ -5117,9 +5290,9 @@ function drawPin(p) {
     state.pinning = { total: p.total || 0, done: 0 };
     paintWork();
     $('pinTally').replaceChildren();
-    $('pinTally').hidden = false;
-    $('pinUse').hidden = true;
-    meter.hidden = false;
+    reveal($('pinTally'), true);
+    reveal($('pinUse'), false);
+    reveal(meter, true);
     $('pinBar').style.width = '0%';
     $('pinGo').dataset.mode = 'running';
     lockPin(true);
@@ -5179,7 +5352,7 @@ function drawPin(p) {
     paintWork();
     $('pinGo').dataset.mode = 'idle';
     lockPin(false);
-    meter.hidden = true;
+    reveal(meter, false);
     if (state.pinPlan) state.pinPlan.existing = p.inFolder;
     drawPinUse(p.out, p.inFolder);
 
@@ -5264,8 +5437,8 @@ function paintPinPlan(plan) {
   for (const b of $('pinRoute').querySelectorAll('.seg__opt')) {
     b.setAttribute('aria-pressed', String(b.dataset.route === plan.route));
   }
-  $('pinPortWrap').hidden = plan.route !== 'proxy';
-  $('pinKindStep').hidden = plan.route !== 'proxy';
+  reveal($('pinPortWrap'), plan.route === 'proxy');
+  reveal($('pinKindStep'), plan.route === 'proxy');
   $('pinKind').dataset.kind = plan.kind;
   for (const b of $('pinKind').querySelectorAll('.seg__opt')) {
     b.setAttribute('aria-pressed', String(b.dataset.kind === plan.kind));
@@ -5363,8 +5536,9 @@ function paintHop(hop, reconnect) {
   for (const b of $('hopMode').querySelectorAll('.seg__opt')) {
     b.setAttribute('aria-pressed', String(b.dataset.mode === hop.mode));
   }
-  $('hopModeStep').hidden = !hop.on;
-  state.hopKey = $('hopTerms').hidden = !!hop.registered;
+  reveal($('hopModeStep'), !!hop.on);
+  state.hopKey = !!hop.registered;
+  reveal($('hopTerms'), !hop.registered);
   $('hopNote').textContent = hop.carrying
     ? `in use now, over ${hop.carrier === 'h2' ? 'TCP' : 'UDP'}`
     : 'reach the servers another way';
@@ -5427,8 +5601,8 @@ function drawSweep(p) {
     state.sweep = { started: Date.now() / 1000, total: p.total || 0, done: 0 };
     paintWork();
     tally.replaceChildren();
-    tally.hidden = false;
-    meter.hidden = false;
+    reveal(tally, true);
+    reveal(meter, true);
     $('sweepBar').style.width = '0%';
     $('sweepGo').dataset.mode = 'running';
     $('sweepPick').disabled = true;
@@ -5496,7 +5670,7 @@ function drawSweep(p) {
     $('sweepSites').disabled = false;
     $('sweepFirst').disabled = false;
     lockChoices(false);
-    meter.hidden = true;
+    reveal(meter, false);
     drawSiteFolders(p.siteFolders, $('folderPath').textContent);
     drawWhere(p);
     if (p.error) {
@@ -6551,7 +6725,7 @@ $('prefsClose').addEventListener('click', () => shut($('prefs')));
 /* The ways out, as a list under their button. Choosing one closes it; so
    does a click anywhere else, or Escape. */
 function wayMenu(open) {
-  $('wayWrap').hidden = !open;
+  if (open) { settle($('wayWrap')); $('wayWrap').hidden = false; } else putAway($('wayWrap'));
   $('wayChip').setAttribute('aria-expanded', String(open));
   if (open) {
     document.addEventListener('pointerdown', wayOutside, true);
@@ -8832,9 +9006,11 @@ function fillFloor() {
 
 /* A provider's page is the accounts screen showing that one provider. */
 const PROV_PAGES = PROVIDER_KEYS;
+
 function showScreen(slug) {
   const prov = PROV_PAGES.includes(slug) ? slug : null;
   const real = prov ? 'accounts' : slug;
+  const was = state.screen || null;
   for (const s of document.querySelectorAll('.screen')) {
     s.hidden = s.dataset.screen !== real;
   }
@@ -8852,6 +9028,7 @@ function showScreen(slug) {
   if (found) found.scrollTop = 0;
   $('prefsBody').scrollTop = 0;
   state.screen = found ? slug : null;
+  if (was !== state.screen) turnedAt = performance.now();
   splitPane.screen(state.screen);
   lanPane.screen(state.screen);
   exportPane.screen(state.screen);
@@ -8916,6 +9093,30 @@ $('prefs').addEventListener('cancel', (e) => {
     e.preventDefault();
     backOne();
   }
+});
+
+/* The back button on the side of a mouse is Escape, for the settings and the
+   pages in them. Not for a window over them: a slip of the thumb would take
+   what was typed in it. */
+window.addEventListener('mousedown', (e) => { if (e.button === 3) e.preventDefault(); });
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3) return;
+  e.preventDefault();
+  const open = document.querySelectorAll('dialog[open]');
+  if (open.length === 1 && open[0] === $('prefs')) {
+    $('prefs').dispatchEvent(new Event('cancel', { cancelable: true }));
+  }
+});
+
+/* A row with one switch in it is that switch, all of it. What else can be
+   pressed in the row keeps its own press. */
+const SWITCH_ROWS = '.menu__row--switch, .srow, .pane--line, .xt__opt';
+document.addEventListener('click', (e) => {
+  if (!(e.target instanceof Element)
+    || e.target.closest('button, a, input, select, textarea, label, .info, [role="button"]')) return;
+  const row = e.target.closest(SWITCH_ROWS);
+  const sw = row && row.querySelectorAll('.toggle');
+  if (sw && sw.length === 1) sw[0].click();
 });
 
 /* Escape puts a sheet away the same way its close button does.
