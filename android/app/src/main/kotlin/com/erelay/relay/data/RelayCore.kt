@@ -1300,11 +1300,18 @@ class RelayCore(private val app: Application) {
      */
     fun multiAdd(file: String, relay: Boolean = false): String? {
         if (_multi.value.size >= PhoneExport.MAX_SERVERS) return "At most ${PhoneExport.MAX_SERVERS} at once."
-        var port = 9101
-        while (portProblem(port) != null) port++
-        putSlots(_multi.value + MultiSlot(port, file, relay && _tunnel.value.ready))
+        putSlots(_multi.value + MultiSlot(multiNext(), file, relay && _tunnel.value.ready))
         return null
     }
+
+    /** The port the next server added would get. */
+    fun multiNext(): Int {
+        var port = 9101
+        while (portProblem(port) != null) port++
+        return port
+    }
+
+    private val portMeter = PortMeter()
 
     /**
      * Sends one row through the relay server, or straight again. Only while
@@ -1409,13 +1416,18 @@ class RelayCore(private val app: Application) {
     private fun readMulti() {
         val open = try {
             val a = JSONArray(Relay.portProxiesJSON())
-            List(a.length()) { a.getJSONObject(it) }.associate { it.getInt("port") to it.getInt("clients") }
+            val now = android.os.SystemClock.elapsedRealtime()
+            List(a.length()) { a.getJSONObject(it) }.associate { o ->
+                val port = o.getInt("port")
+                val (up, down) = portMeter.read(port, o.optLong("up"), o.optLong("down"), now)
+                port to MultiLive("on", o.getInt("clients"), down = down, up = up)
+            }.also { portMeter.keep(it.keys) }
         } catch (e: Exception) {
             emptyMap()
         }
         _multiLive.value = _multi.value.associate { s ->
             s.port to when {
-                s.port in open -> MultiLive("on", open[s.port] ?: 0)
+                s.port in open -> open.getValue(s.port)
                 multiErrors.containsKey(s.port) -> MultiLive("failed", error = multiErrors[s.port].orEmpty())
                 else -> MultiLive()
             }

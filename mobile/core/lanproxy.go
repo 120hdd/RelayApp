@@ -91,6 +91,9 @@ type LANProxy struct {
 
 	live atomic.Int32
 	wg   sync.WaitGroup
+
+	// What its clients have sent and been sent since it started.
+	up, down atomic.Int64
 }
 
 // NewLANProxy builds one that is not listening yet. Without guests it cannot
@@ -157,6 +160,10 @@ func (p *LANProxy) Port() int {
 
 // Clients is how many connections are being carried right now.
 func (p *LANProxy) Clients() int { return int(p.live.Load()) }
+
+// Moved is how many bytes its clients have sent and been sent since it
+// started, the few of the proxy's own handshake with them included.
+func (p *LANProxy) Moved() (up, down int64) { return p.up.Load(), p.down.Load() }
 
 // Close stops listening and closes every connection in flight. Safe to call
 // twice. Waits for the goroutines to finish, which they do promptly: every
@@ -317,21 +324,27 @@ func LocalAddrs() []string {
 type idleConn struct {
 	net.Conn
 	d atomic.Int64
+
+	in, out *atomic.Int64 // bytes read and written are added here
 }
 
 func (c *idleConn) Read(b []byte) (int, error) {
 	_ = c.Conn.SetDeadline(time.Now().Add(time.Duration(c.d.Load())))
-	return c.Conn.Read(b)
+	n, err := c.Conn.Read(b)
+	c.in.Add(int64(n))
+	return n, err
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.Conn.SetDeadline(time.Now().Add(time.Duration(c.d.Load())))
-	return c.Conn.Write(b)
+	n, err := c.Conn.Write(b)
+	c.out.Add(int64(n))
+	return n, err
 }
 
 // serve is one client, start to finish.
 func (p *LANProxy) serve(raw net.Conn, clientIP string) {
-	conn := &idleConn{Conn: raw}
+	conn := &idleConn{Conn: raw, in: &p.up, out: &p.down}
 	conn.d.Store(int64(lanHandshake))
 	if !p.track(conn) {
 		raw.Close()

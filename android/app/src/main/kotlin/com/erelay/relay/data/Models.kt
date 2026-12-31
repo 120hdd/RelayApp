@@ -202,8 +202,30 @@ data class PoolServer(val country: String, val countryName: String, val exit: Ex
 /** One Multi connection row: its port, its server, and whether it is reached through the relay. */
 data class MultiSlot(val port: Int, val file: String, val relay: Boolean = false)
 
-/** How one Multi connection port stands: `off`, `on` or `failed`, and who is using it. */
-data class MultiLive(val state: String = "off", val clients: Int = 0, val error: String = "")
+/** How one Multi connection port stands: `off`, `on` or `failed`, who is using it, and the bytes a second it moves. */
+data class MultiLive(val state: String = "off", val clients: Int = 0, val error: String = "", val down: Long = 0, val up: Long = 0)
+
+/** What each Multi connection port is moving, out of the bytes it has moved since it was opened. */
+class PortMeter {
+    private class Seen(val at: Long, val up: Long, val down: Long, val upRate: Long, val downRate: Long)
+    private val seen = HashMap<Int, Seen>()
+
+    /** Bytes a second, up and down, at [now] in milliseconds. Asked twice within a moment, the answer is the same. */
+    @Synchronized
+    fun read(port: Int, up: Long, down: Long, now: Long): Pair<Long, Long> {
+        val was = seen[port]
+        if (was != null && now - was.at in 0 until 700) return was.upRate to was.downRate
+        // Fewer bytes than before: closed and opened again since.
+        val same = was != null && now > was.at && up >= was.up && down >= was.down
+        val upRate = if (same) (up - was!!.up) * 1000 / (now - was.at) else 0
+        val downRate = if (same) (down - was!!.down) * 1000 / (now - was.at) else 0
+        seen[port] = Seen(now, up, down, upRate, downRate)
+        return upRate to downRate
+    }
+
+    @Synchronized
+    fun keep(open: Set<Int>) { seen.keys.retainAll(open) }
+}
 
 /** One row of what the log sheet lists: a destination, and who went there. */
 data class HostRow(

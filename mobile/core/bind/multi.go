@@ -126,17 +126,21 @@ func StopAllPortProxies() {
 	}
 }
 
-// PortProxiesJSON is [{"port":9101,"clients":2}, ...], by port - cheap enough
-// to ask every second or two while the screen is open.
+// PortProxiesJSON is [{"port":9101,"clients":2,"up":1200,"down":98000}, ...],
+// by port, the bytes since each was opened - cheap enough to ask every second
+// or two while the screen is open.
 func PortProxiesJSON() string {
 	type row struct {
-		Port    int `json:"port"`
-		Clients int `json:"clients"`
+		Port    int   `json:"port"`
+		Clients int   `json:"clients"`
+		Up      int64 `json:"up"`
+		Down    int64 `json:"down"`
 	}
 	portMu.Lock()
 	out := make([]row, 0, len(portsUp))
 	for port, p := range portsUp {
-		out = append(out, row{port, p.Clients()})
+		up, down := p.Moved()
+		out = append(out, row{port, p.Clients(), up, down})
 	}
 	portMu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })

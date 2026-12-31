@@ -615,11 +615,13 @@ fun Toggle(on: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
                 feel = if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn) { onChange(!on) }
             .clip(CircleShape)
             .background(if (on) Tone.teal else Tone.wash.copy(alpha = 0.13f))
-            .alpha(if (enabled) 1f else 0.45f)
+            // A layer that stays: with one that comes and goes, the track was
+            // not drawn again when a switch became one that can be pressed.
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .padding(3.dp),
     ) {
         Box(Modifier.offset(x = x).size(18.dp).clip(CircleShape)
-            .background(if (on) Tone.tealInk else Color(0xFFC9CCD2)))
+            .background(if (on) Tone.tealInk else if (Tone.light) Color.White else Color(0xFFC9CCD2)))
     }
 }
 

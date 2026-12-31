@@ -3835,7 +3835,9 @@ const multiPane = (() => {
       }
       p.flowSet.hidden = s.state !== 'on';
       if (s.state === 'on' && s.traffic) {
-        p.flow.textContent = `${rateWords(s.traffic.downRate)} down, ${rateWords(s.traffic.upRate)} up`;
+        const down = rateWords(s.traffic.downRate);
+        const up = rateWords(s.traffic.upRate);
+        p.flow.textContent = down === 'idle' && up === 'idle' ? 'Idle' : `${down} down, ${up} up`;
       }
       p.cpText.textContent = `Copy 127.0.0.1:${s.port}`;
       p.rm.disabled = busy.has(s.port);

@@ -46,7 +46,6 @@ import com.erelay.relay.PhoneExport
 import com.erelay.relay.data.Mode
 import com.erelay.relay.data.NO_SS
 import com.erelay.relay.data.Way
-import com.erelay.relay.data.MultiLive
 import com.erelay.relay.data.PoolServer
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
@@ -56,11 +55,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-// Three screens the desktop has and the phone did not: the connection shared
-// on the Wi-Fi or hotspot, servers exported as a file for another phone, and
-// several servers at once on ports of their own. Each is a Settings screen.
+// Two screens the desktop has and the phone did not: the connection shared on
+// the Wi-Fi or hotspot, and servers exported as a file for another phone. Each
+// is a Settings screen. The third, Multi connection, is Multi.kt.
 
-// -- the server list the export and multi connection screens pick from -----------
+// -- the server list the export screen picks from -----------
 
 /** How many rows are drawn before the search has to narrow it: a scroll, not a census. */
 private const val SHOWN = 60
@@ -305,152 +304,6 @@ fun ExportScreen(core: RelayCore) {
         said = null
         if (s.exit.file in picks) picks.remove(s.exit.file)
         else if (picks.size < PhoneExport.MAX_SERVERS) picks.add(s.exit.file)
-    }
-}
-
-// -- multi connection -----------------------------------------------------------
-
-@Composable
-fun MultiScreen(core: RelayCore) {
-    val scope = rememberCoroutineScope()
-    val slots by core.multi.collectAsStateWithLifecycle()
-    val live by core.multiLive.collectAsStateWithLifecycle()
-    var pool by remember { mutableStateOf<List<PoolServer>?>(null) }
-    var said by remember { mutableStateOf<Said?>(null) }
-    var busy by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) { pool = core.everyServer() }
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            core.refreshMulti()
-            delay(1500)
-        }
-    }
-    val byFile = remember(pool) { pool.orEmpty().associateBy { it.exit.file } }
-    val open = live.values.count { it.state == "on" }
-    val plan by core.tunnel.collectAsStateWithLifecycle()
-    val way by core.way.collectAsStateWithLifecycle()
-
-    Pane(icon = Glyph.layers, title = "Ports",
-        pill = if (slots.isEmpty()) "none" else "$open of ${slots.size} open", pillGood = open > 0,
-        help = "Each row is one server on one port of this phone. Nothing is routed into them: " +
-            "an app you point at 127.0.0.1 and that port goes out by that server, and " +
-            "everything else stays where it was - connected through Relay or not. HTTP and " +
-            "SOCKS5 on the same port. Only apps on this phone can reach them.") {
-        if (slots.isEmpty()) {
-            Text("Add a server below. It gets a port of its own, from 9101 up.", style = Type.small)
-        }
-        slots.forEachIndexed { i, slot ->
-            if (i > 0) Divider()
-            SlotRow(slot.port, byFile[slot.file], live[slot.port] ?: MultiLive(), busy,
-                relay = slot.relay, relayHost = plan.domain.takeIf { plan.ready },
-                onRelay = { on -> said = core.multiSetRelay(slot.port, on)?.let { Said(false, it) } },
-                onPort = { p -> scope.launch { said = core.multiSetPort(slot.port, p)?.let { Said(false, it) } } },
-                onStart = { scope.launch { busy = true; core.multiStart(slot.port); busy = false } },
-                onStop = { scope.launch { core.multiStop(slot.port) } },
-                onRemove = { scope.launch { core.multiRemove(slot.port) } })
-        }
-        if (slots.isNotEmpty()) ButtonRow {
-            Btn("Open all", {
-                scope.launch {
-                    busy = true
-                    // One at a time: each signs in on its own, and a burst
-                    // of sign-ins is what a provider is suspicious of.
-                    for (s in slots) if (live[s.port]?.state != "on") core.multiStart(s.port)
-                    busy = false
-                }
-            }, strong = true, enabled = !busy && open < slots.size)
-            Btn("Close all", { scope.launch { core.multiStopAll() } }, enabled = open > 0, danger = true)
-        }
-        said?.let { SaidLine(it.text, bad = !it.ok) }
-    }
-
-    Spacer(Modifier.height(14.dp))
-    Text("ADD A SERVER", style = Type.eyebrow, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-    ServerPicker(pool, slots.map { it.file }.toSet(), slots.size >= PhoneExport.MAX_SERVERS) { s ->
-        val existing = slots.firstOrNull { it.file == s.exit.file }
-        said = if (existing != null) {
-            Said(false, "Already on port ${existing.port}.")
-        } else {
-            // Through the relay when the relay is what this phone is using.
-            core.multiAdd(s.exit.file, relay = way != Way.PROVIDER)?.let { Said(false, it) }
-        }
-    }
-}
-
-@Composable
-private fun SlotRow(
-    port: Int, server: PoolServer?, live: MultiLive, busy: Boolean,
-    relay: Boolean, relayHost: String?, onRelay: (Boolean) -> Unit,
-    onPort: (Int) -> Unit, onStart: () -> Unit, onStop: () -> Unit, onRemove: () -> Unit,
-) {
-    var typed by remember(port) { mutableStateOf(port.toString()) }
-    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (server != null) Flag(server.country, 20.dp) else Spacer(Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(server?.place() ?: "Not in the list any more", style = Type.strong.copy(fontSize = 14.sp),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (server != null) ProviderMark(server.exit.provider)
-            Spacer(Modifier.width(8.dp))
-            when (live.state) {
-                "on" -> Pill(if (live.clients > 0) "${live.clients} using" else "open", dot = true)
-                "failed" -> Pill("failed", color = Tone.fail)
-                else -> Pill("closed", good = false)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("127.0.0.1:", style = Type.mono.copy(color = Tone.textOff))
-            Field(typed, { typed = it.filter(Char::isDigit).take(5) }, "port",
-                modifier = Modifier.width(92.dp), mono = true, keyboard = KeyboardType.Number)
-            if (typed != port.toString()) {
-                IconButton(Glyph.check, "Use this port", { typed.toIntOrNull()?.let(onPort) }, size = 40.dp, tint = Tone.ok)
-            }
-            // Shown once a relay key is saved, or while a row still says
-            // relay after the key was removed - so it can be switched back.
-            if (relayHost != null || relay) {
-                ViaChip(relay, enabled = live.state != "on" && !busy && (relay || relayHost != null),
-                    onToggle = { onRelay(!relay) })
-            }
-            Spacer(Modifier.weight(1f))
-            if (live.state == "on") {
-                IconButton(Glyph.minus, "Close this port", onStop, size = 40.dp)
-            } else {
-                IconButton(Glyph.bolt, "Open this port", onStart, size = 40.dp, tint = Tone.ok,
-                    enabled = !busy && server != null)
-            }
-            IconButton(Glyph.x, "Remove", onRemove, size = 40.dp, tint = Tone.fail)
-        }
-        if (relay && relayHost != null) {
-            Text("through $relayHost", style = Type.mono.copy(fontSize = 11.sp, color = Tone.textOff),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-        }
-        if (live.state == "failed" && live.error.isNotEmpty()) SaidLine(live.error, bad = true)
-    }
-}
-
-/**
- * The desktop's "relay" toggle on a Multi row: teal and filled when the row
- * goes through the relay, a hairline outline when it goes straight. Locked
- * while the port is open, because an open port holds its way to the exit.
- */
-@Composable
-private fun ViaChip(on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
-    val shape = RoundedCornerShape(50)
-    val c = if (on) Tone.teal else Tone.textOff
-    Box(
-        Modifier
-            .height(26.dp)
-            .clip(shape)
-            .background(if (on) Tone.teal.copy(alpha = 0.10f) else Tone.bg.copy(alpha = 0f))
-            .border(1.dp, if (on) Tone.teal.copy(alpha = 0.55f) else Tone.textOff.copy(alpha = 0.35f), shape)
-            .press(enabled, shape, onClick = onToggle)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("relay", style = Type.small.copy(color = c.copy(alpha = if (enabled || on) 1f else 0.5f),
-            fontSize = 11.5.sp, fontWeight = FontWeight.W600), maxLines = 1, softWrap = false)
     }
 }
 

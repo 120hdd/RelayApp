@@ -128,16 +128,21 @@ fun Prefs(
     var prov by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(open, screen) { if (!open || screen != Screen.ACCOUNTS) prov = "" }
 
+    // Multi connection has a tray that comes up over it, put down first.
+    var picking by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(open, screen) { if (!open || screen != Screen.MULTI) picking = false }
+
     Sheet(
         open, "", if (screen == Screen.ACCOUNTS && prov.isNotEmpty()) providerName(prov) else screen.title, onClose,
         onBack = when {
             screen == Screen.MENU -> null
             prov.isNotEmpty() -> ({ prov = "" })
+            screen == Screen.MULTI && picking -> ({ picking = false })
             screen == Screen.APPS || screen == Screen.SITES || screen == Screen.IRAN -> ({ screen = Screen.ROUTING })
             else -> ({ screen = Screen.MENU })
         },
-        // The apps and the Iranian sites are long lists of their own, scrolled lazily.
-        scroll = screen != Screen.APPS && screen != Screen.IRAN && screen != Screen.SITES,
+        // These are long lists of their own, scrolled lazily.
+        scroll = screen != Screen.APPS && screen != Screen.IRAN && screen != Screen.SITES && screen != Screen.MULTI,
     ) {
         when (screen) {
             Screen.MENU -> Menu(core, cards, accounts, tunnel, serverCount, feel, onLinkTv) { screen = it }
@@ -160,7 +165,7 @@ fun Prefs(
                 deadCount, asideCount, onImport, onDrop)
             Screen.SHARE -> ShareScreen(core)
             Screen.EXPORT -> ExportScreen(core)
-            Screen.MULTI -> MultiScreen(core)
+            Screen.MULTI -> MultiScreen(core, picking) { picking = it }
             Screen.LOOK -> Look(feel, onFeel)
             Screen.ABOUT -> About(core)
         }
