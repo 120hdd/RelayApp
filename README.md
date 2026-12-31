@@ -4,7 +4,7 @@
 
 [English](README.md) · [فارسی](README.fa.md)
 
-Relay gets your Surfshark, Windscribe, NordVPN, Proton VPN or Firefox VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
+Relay gets your Surfshark, Windscribe, NordVPN, Proton VPN, TunnelBear or Firefox VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
 
 **[Download the newest version](https://github.com/120hdd/RelayApp/releases/latest)** for Windows, Android, Android TV or Ubuntu. All of them are on that one page.
 
@@ -43,6 +43,7 @@ Any one of these is enough.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
 - **Proton VPN:** your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets Proton's free servers, in a handful of countries; a paid one gets all the others.
+- **TunnelBear:** your email and password, and your two-step code if you have one. Free accounts work too, with a monthly data limit.
 - **Firefox VPN:** your Firefox account, on Mozilla's own page. It is free, with 50 GB a month, and carries web pages only.
 
 On a TV you don't type any of this: the accounts [come from your phone](#on-a-tv).
@@ -167,7 +168,7 @@ The same APK runs on Android TV, Google TV, TV boxes and Fire TV, from Android 7
 
 1. Put the `.apk` on the TV: with a USB stick and a file manager, or with an app such as **Downloader** or **Send Files to TV**. The TV asks once to allow installing from that app.
 2. Set up Relay on your phone first. Then open Relay on the TV; it shows a code.
-3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send. Proton VPN asks you to sign in once more on the phone, for the TV.
+3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send. Proton VPN and TunnelBear ask you to sign in once more on the phone, for the TV.
 4. Not on the same Wi-Fi? Press **Not on the same Wi-Fi** on the TV, then on the phone open **Settings → Link a TV** and scan. The phone joins the TV's own Wi-Fi for a moment. Before Android 10 you join it by hand, with the name and password the TV shows.
 5. Press **See the servers**. **OK** on a country, a city or a server connects to it. **Right** opens a country's cities, then a city's servers.
 

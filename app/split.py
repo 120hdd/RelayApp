@@ -263,7 +263,7 @@ FRESH = {'iran': 'line'}      # where nothing was ever set
 
 
 def from_modes(old):
-    """The rules a split tunnel of before 0.6 stands for. It had one list and
+    """The rules a split tunnel of before 0.5.1 stands for. It had one list and
     one switch over all of it: off, everything through the exit except the
     list ('bypass'), or only the list through it. Off kept the list for later,
     and Iranian sites went straight all the same."""

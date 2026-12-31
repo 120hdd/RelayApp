@@ -338,7 +338,7 @@ data class ProxyPlan(
 
 /**
  * Leak protection as saved, and where nobody has ever set it, on whenever the
- * switch for Iranian sites of before 0.6 is, which started on: what goes
+ * switch for Iranian sites of before 0.5.1 is, which started on: what goes
  * straight to an Iranian address over UDP shows it this phone's own. Whoever
  * has moved that rule since has had this saved with it (RelayCore.setIran).
  */

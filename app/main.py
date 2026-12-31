@@ -2401,7 +2401,7 @@ class Api:
             return {'ok': False, 'split': split.clean(was)[0],
                     'rejected': rejected,
                     'error': tun.explain(e) or str(e)[:200]}
-        # Beside the `split` of before 0.6, which stays as it was: going back
+        # Beside the `split` of before 0.5.1, which stays as it was: going back
         # to an older version finds what it had.
         self._settings['rules'] = cleaned
         # Never set before: kept as it is now, or switching Iranian sites off

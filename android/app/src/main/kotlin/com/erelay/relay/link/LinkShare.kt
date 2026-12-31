@@ -25,7 +25,7 @@ object LinkShare {
 
     /**
      * The rules, less those for apps, which are other apps on a television.
-     * The names of before 0.6 go along, for a television that knows only
+     * The names of before 0.5.1 go along, for a television that knows only
      * those. Leak protection goes only when somebody has set it, or has set
      * the rules: unset it means "as Iranian sites is" (guardWanted), and has
      * to stay unset.
@@ -56,7 +56,7 @@ object LinkShare {
 
     /**
      * What to write of [got] over the settings in [saved]: the phone's rules
-     * with this television's own for its apps. A phone of before 0.6 sends
+     * with this television's own for its apps. A phone of before 0.5.1 sends
      * what its rules come from, and nothing about ads.
      */
     fun sitesOver(saved: Map<String, *>, got: Map<String, Any>): Map<String, Any> {

@@ -1,26 +1,40 @@
 [
   {
     "platform": "android",
-    "version": "0.6.0",
-    "date": "2026-12-30",
+    "version": "0.5.1",
+    "date": "2026-12-31",
     "items": [
       "Every app and every site can have a rule of its own in Settings, Routing: Relay, Direct (your own line) or Blocked. Everything else has one rule too. Your old split tunnel became rules by itself and does what it did.",
       "Relay can block ads and trackers. It is off until you turn it on in Settings, Routing. Ads inside YouTube and Instagram stay, because they come from the same place as the videos.",
       "If a page breaks with ads blocked, open What went where, then Blocked, and press Allow. It works at once, without connecting again.",
       "Torrent apps have a rule of their own. Set to Direct, the other people in a torrent see your real address. They can be blocked too. Blocking an app takes Android 10 or newer.",
-      "A TV has the same rules in Settings, Routing. Rules for single sites are made on the phone and sent with Link a TV."
+      "A TV has the same rules in Settings, Routing. Rules for single sites are made on the phone and sent with Link a TV.",
+      "TunnelBear works in Relay, with a free or a paid account: your email, your password and the code if you have two steps. A free account has a monthly data limit.",
+      "Through Cloudflare, for a line that blocks the servers: Relay reaches them through Cloudflare's WARP, with no other app. It is off until you turn it on, and Relay offers it when nothing connects. On phones only.",
+      "Another app that works on your line, such as PattNG, can carry Relay to the servers: Settings, Your own proxy, SOCKS5 or HTTP. On phones only.",
+      "Multi connection is drawn again. The port is the large number, a press copies its address, and each row shows how fast it is.",
+      "Settings, Servers asks how long you have: pick a time on the ruler, and Relay tests the servers that fit it. The ones that opened a site you named can be picked to connect through.",
+      "The phone app moves with your finger: pull a card down to close it, swipe a settings page to go back, drag a switch, or press anywhere on its row. Any of it can be turned back halfway.",
+      "Windscribe's servers are tried with and without their name, so uploads work on more lines. Updating Proton VPN keeps the servers that answer and changes the rest."
     ]
   },
   {
     "platform": "desktop",
-    "version": "0.6.0",
-    "date": "2026-12-30",
+    "version": "0.5.1",
+    "date": "2026-12-31",
     "items": [
       "Every program and every site can have a rule of its own in Settings, Routing: Relay, Direct (your own line) or Blocked. Everything else has one rule too. Your old split tunnel became rules by itself and does what it did.",
       "Relay can block ads and trackers. It is off until you turn it on in Settings, Routing. Ads inside YouTube and Instagram stay, because they come from the same place as the videos.",
       "If a page breaks with ads blocked, open What went where, then Blocked, and press Allow.",
       "Torrent programs have a rule of their own. Set to Direct, the other people in a torrent see your real address. They can be blocked too.",
-      "The desktop widget sits on the desktop now, under your windows, instead of over them."
+      "TunnelBear works in Relay, with a free or a paid account: your email, your password and the code if you have two steps. A free account has a monthly data limit.",
+      "Through Cloudflare, for a line that blocks the servers: Relay reaches them through Cloudflare's WARP, with no other program. It is off until you turn it on in Settings, Proxy, and Relay offers it when nothing connects.",
+      "A proxy of your own can be a SOCKS5 one now, not only HTTP. It is in Settings, Proxy.",
+      "Multi connection is drawn again: the port is the large number, and a press copies its address. Export for phones is chosen by country, with a tray for what you chose.",
+      "Settings, Servers asks how long you have: pick a time on the ruler, and Relay tests the servers that fit it. Servers that did not answer can be tested again or hidden.",
+      "Windscribe's servers are tried with and without their name, so uploads work on more lines. Updating Proton VPN keeps the servers that answer and changes the rest.",
+      "The desktop widget sits on the desktop now, under your windows, instead of over them.",
+      "Menus, rows and buttons move softly, a press anywhere on a switch's row turns it, and the back button on the side of a mouse goes back in the settings."
     ]
   },
   {

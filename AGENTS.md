@@ -222,7 +222,7 @@ everything else, and the list of ads.
   reaches it. Leave it that way: bank apps refuse to run inside a VPN.
 - While everything else goes straight out, the line's own DNS is asked nothing:
   its answer for a filtered name is forged, and another app may need the name.
-- The settings of before 0.6 (`split` on the desktop, `split*` on Android) stay
+- The settings of before 0.5.1 (`split` on the desktop, `split*` on Android) stay
   in the file, and an update must change what nobody asked to change: nothing.
   A phone still sends the old names to a TV (`RulePlan.old`).
 - A change on Android is taken by the running tunnel unless the apps let in

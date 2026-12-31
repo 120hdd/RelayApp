@@ -18,7 +18,7 @@ import java.util.zip.GZIPInputStream
 
 /**
  * The rules, against the table every app of ours is held to
- * (lists/rule-cases.json): the settings of before 0.6, and the division of
+ * (lists/rule-cases.json): the settings of before 0.5.1, and the division of
  * the rules between the interface and the core.
  */
 class RulesTest {
@@ -30,7 +30,7 @@ class RulesTest {
     private fun JSONObject?.acts() = this?.let { o -> o.keys().asSequence().associateWith { Act.of(o.getString(it))!! } }.orEmpty()
     private fun lines(name: String) = File(lists, name).readLines().filter { it.isNotBlank() && !it.startsWith("#") }
 
-    // -- the settings of before 0.6 -------------------------------------------------
+    // -- the settings of before 0.5.1 -------------------------------------------------
 
     private fun before(split: JSONObject): Map<String, Any> = mapOf("splitMode" to split.getString("mode"),
         "splitIran" to split.getBoolean("iran"), "splitApps" to split.getJSONArray("apps").words().joinToString("\n"),
@@ -231,7 +231,7 @@ class RulesTest {
         val now = RulePlan.of(tv + LinkShare.sitesOver(tv, LinkShare.sitesIn(sent)))
         assertEquals(RulePlan(Act.LINE, true, Act.RELAY, Act.OFF, mapOf("tv.app" to Act.LINE),
             mapOf("a.com" to Act.RELAY, "b.com" to Act.BLOCK)), now)
-        // One from before 0.6 takes what it knows of the same package.
+        // One from before 0.5.1 takes what it knows of the same package.
         val old = LinkShare.sitesIn(sent)
         assertEquals("only", old["splitMode"]); assertEquals(true, old["splitIran"])
         assertEquals("a.com", old["splitDomains"]); assertEquals(true, old["webrtcGuard"])

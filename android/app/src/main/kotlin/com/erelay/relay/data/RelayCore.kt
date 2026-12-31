@@ -2195,8 +2195,8 @@ class RelayCore(private val app: Application) {
             startedAt = System.currentTimeMillis())
         scope.launch {
             val c = timingClient()
-            // A run takes longer than two of the providers' logins last.
-            val quick = listOf(Accounts.FIREFOX, Accounts.PROTON).filter { usable(it) != null }
+            // A run takes longer than some of the providers' logins last.
+            val quick = listOf(Accounts.FIREFOX, Accounts.PROTON, Accounts.TUNNELBEAR).filter { usable(it) != null }
             fun renew() {
                 for (p in quick) {
                     freshLogin(p)

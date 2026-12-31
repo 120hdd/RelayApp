@@ -2,7 +2,7 @@
 """The rules on the desktop: what is kept of them, the adapter's config built
 from them, and the worker deciding a connection by them. What they have to
 answer is rules-test.py's. Some are written here the way they were kept
-before 0.6 (mode, domains), which has to go on being read.
+before 0.5.1 (mode, domains), which has to go on being read.
 
     python app/split-test.py
 

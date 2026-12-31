@@ -47,8 +47,8 @@ android {
         minSdk = 24
         targetSdk = 36
         // Above the Flutter build's 1, or Android refuses the upgrade.
-        versionCode = 20
-        versionName = "0.6.0-beta.1"
+        versionCode = 21
+        versionName = "0.5.1"
     }
 
     // Android identifies an app by the key that signed it, so a release has

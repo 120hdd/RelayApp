@@ -109,7 +109,12 @@ func TestPortProxyCountsWhatItMoves(t *testing.T) {
 	if _, err := io.ReadFull(br, make([]byte, n)); err != nil {
 		t.Fatal(err)
 	}
+	// Counted once it is written, so the last piece is here a moment before its
+	// count is.
 	up, down := p.Moved()
+	for end := time.Now().Add(5 * time.Second); down < n && time.Now().Before(end); up, down = p.Moved() {
+		time.Sleep(time.Millisecond)
+	}
 	if up < n || up > n+500 || down < n || down > n+500 {
 		t.Fatalf("moved %d both ways, counted %d up and %d down", n, up, down)
 	}

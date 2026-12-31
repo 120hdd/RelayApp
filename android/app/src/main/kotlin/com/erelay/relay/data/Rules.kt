@@ -73,7 +73,7 @@ data class RulePlan(
     }
 
     /**
-     * The settings of before 0.6 that come nearest, for a television that has
+     * The settings of before 0.5.1 that come nearest, for a television that has
      * not been updated: it knows one list and one way to read it.
      */
     fun old(): Map<String, Any> {
@@ -97,7 +97,7 @@ data class RulePlan(
 
         /**
          * Out of the prefs, or of what a phone sent. Without `rules` it is what
-         * the split tunnel of before 0.6 stands for: one list and one switch
+         * the split tunnel of before 0.5.1 stands for: one list and one switch
          * over all of it, off, everything through the exit except the list, or
          * only the list. Off, the preset was off with it, unlike the desktop's.
          * Those settings stay as they are, for whoever goes back.
