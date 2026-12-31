@@ -8770,7 +8770,9 @@ canvas.blob__body {
 #prefs .xt__who button[aria-pressed='false'] { opacity: 0.35; }
 #prefs .xt__who button:hover { opacity: 1; }
 
-#prefs .xt__list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 24px 14px; scrollbar-gutter: stable; }
+/* `scroll`, not `auto` with a gutter kept: WebKit on Linux keeps none while the
+   list is short, and its rows then end past the button under them. */
+#prefs .xt__list { flex: 1; min-height: 0; overflow-y: scroll; overscroll-behavior: contain; padding: 0 4px 24px 14px; }
 #prefs :is(.xt__list, .xt__picks, .xt__face)::-webkit-scrollbar { width: 10px; }
 #prefs :is(.xt__list, .xt__picks, .xt__face)::-webkit-scrollbar-thumb {
   border: 3px solid transparent; border-radius: 5px; background: rgb(var(--wash) / 0.2) padding-box;
@@ -8908,7 +8910,7 @@ canvas.blob__body {
    The port is what a program is given, so it is the headline of its row and
    the largest thing on the screen. Export's tray and list of servers (.xt)
    under it. */
-#prefs .mc__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 24px 14px; scrollbar-gutter: stable; }
+#prefs .mc__body { flex: 1; min-height: 0; overflow-y: scroll; overscroll-behavior: contain; padding: 0 8px 24px 14px; }
 #prefs .mc__body::-webkit-scrollbar { width: 6px; }
 #prefs .mc__body::-webkit-scrollbar-thumb { border: 1px solid transparent; border-radius: 3px; background: rgb(var(--wash) / 0.2) padding-box; }
 #prefs .mc [hidden] { display: none; }
