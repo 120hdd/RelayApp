@@ -25,12 +25,16 @@ def fake(argv):
     plan = json.loads(os.environ['FAKE_HOP'])
     at = {a: argv[i + 1] if i + 1 < len(argv) else ''
           for i, a in enumerate(argv)}
-    with open(plan['log'], 'a', encoding='utf-8') as f:
-        f.write(json.dumps({'argv': argv, 'pid': os.getpid(),
-                            'stdin': sys.stdin.read() if sys.stdin else '',
-                            'env': [k for k in os.environ
-                                    if k.startswith('AETHER_')
-                                    or k.lower().endswith('_proxy')]}) + '\n')
+    # A file for each start: several come up at once, and on Windows two that
+    # add to one file write over each other.
+    os.makedirs(plan['log'], exist_ok=True)
+    mine = os.path.join(plan['log'], f'{time.time_ns()}-{os.getpid()}')
+    with open(mine, 'w', encoding='utf-8') as f:
+        json.dump({'argv': argv, 'pid': os.getpid(),
+                   'stdin': sys.stdin.read() if sys.stdin else '',
+                   'env': [k for k in os.environ if k.startswith('AETHER_')
+                           or k.lower().endswith('_proxy')]}, f)
+    os.replace(mine, mine + '.json')
     root = os.path.splitext(at['--config'])[0]
 
     def key(kind):
@@ -55,8 +59,7 @@ def fake(argv):
     host, port = at['--bind'].split(':')
     listener = socket.create_server((host, int(port)))
     # Up, and with no way out but to Cloudflare, for so many starts.
-    with open(plan['log'], encoding='utf-8') as f:
-        starts = sum('--wg' in l for l in f)
+    starts = sum('--wg' in r['argv'] for r in started(plan['log']))
     if does == 'up' and starts <= plan.get('stuck', 0):
         does = 'stuck'
     slow = 0 if os.path.exists(last) else plan.get('search', 0)
@@ -67,6 +70,16 @@ def fake(argv):
         client, _ = listener.accept()
         threading.Thread(target=serve, args=(client, does, up),
                          daemon=True).start()
+
+
+def started(folder):
+    """Every start of the stand-in so far, the first one first."""
+    out = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith('.json'):
+            with open(os.path.join(folder, name), encoding='utf-8') as f:
+                out.append(json.load(f))
+    return out
 
 
 def serve(c, does, up):
@@ -125,12 +138,7 @@ class Fake(hop.Hop):
         return super()._run([argv[0], HERE, '--fake', *argv[1:]], log)
 
     def ran(self, tunnels=True):
-        try:
-            with open(self.plan['log'], encoding='utf-8') as f:
-                got = [json.loads(l) for l in f]
-        except OSError:
-            return []
-        return [r for r in got if ('--register' in r['argv']) != tunnels]
+        return [r for r in started(self.plan['log']) if ('--register' in r['argv']) != tunnels]
 
 
 def rig(plan, on='net-1'):
