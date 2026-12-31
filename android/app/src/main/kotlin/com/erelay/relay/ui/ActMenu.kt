@@ -108,7 +108,8 @@ fun ActButton(label: String, act: Act?, acts: List<Act?>, hints: Map<Act, String
                 .border(1.dp, Tone.wash.copy(alpha = 0.16f), card).padding(5.dp)) {
                 for (o in acts) Row(
                     Modifier.fillMaxWidth().heightIn(min = 54.dp)
-                        .press(shape = RoundedCornerShape(11.dp)) { shown = false; if (o != act) onPick(o) }
+                        .press(shape = RoundedCornerShape(11.dp),
+                            feel = androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) { shown = false; if (o != act) onPick(o) }
                         .clip(RoundedCornerShape(11.dp))
                         .background(if (o == act) Tone.wash.copy(alpha = 0.1f) else Color.Transparent)
                         .padding(horizontal = 12.dp, vertical = 7.dp),

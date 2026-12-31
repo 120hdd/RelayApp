@@ -576,7 +576,8 @@ private fun WayChip(way: Way, ways: List<Way>, enabled: Boolean, onWay: (Way) ->
                     val on = w == way
                     Row(
                         Modifier.fillMaxWidth()
-                            .press(shape = RoundedCornerShape(11.dp)) { open = false; if (!on) onWay(w) }
+                            .press(shape = RoundedCornerShape(11.dp),
+                                feel = androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) { open = false; if (!on) onWay(w) }
                             .clip(RoundedCornerShape(11.dp))
                             .background(if (on) Tone.wash.copy(alpha = 0.06f) else Color.Transparent)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -665,7 +666,8 @@ private fun Side(
     icon: androidx.compose.ui.graphics.vector.ImageVector, cap: String, ip: String, place: String,
     ipColor: Color, struck: Boolean, modifier: Modifier, onCopy: () -> Unit,
 ) {
-    Column(modifier.press(shape = RoundedCornerShape(8.dp), onClick = onCopy)) {
+    Column(modifier.press(shape = RoundedCornerShape(8.dp),
+        feel = androidx.compose.ui.hapticfeedback.HapticFeedbackType.ContextClick, onClick = onCopy)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(14.dp), tint = Tone.textMuted)
             Spacer(Modifier.width(7.dp))

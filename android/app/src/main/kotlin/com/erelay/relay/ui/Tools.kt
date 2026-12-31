@@ -507,7 +507,8 @@ private fun CopyLine(value: String, label: String? = null, big: Boolean = false,
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(900); copied = false } }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).tap { onCopy(); copied = true }
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).press(
+            feel = androidx.compose.ui.hapticfeedback.HapticFeedbackType.ContextClick) { onCopy(); copied = true }
             .padding(vertical = if (big) 8.dp else 11.dp, horizontal = if (big) 4.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

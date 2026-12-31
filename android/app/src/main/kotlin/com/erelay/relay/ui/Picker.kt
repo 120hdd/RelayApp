@@ -692,7 +692,8 @@ private fun Badge(text: String, color: Color) {
 @Composable
 private fun Star(starred: Boolean, width: Dp, onClick: () -> Unit) =
     LedButton(if (starred) Glyph.starFilled else Glyph.star, Led.STAR, if (starred) "Unstar" else "Star", onClick,
-        color = Tone.star, tint = if (starred) Tone.star else Tone.textOff, width = width)
+        color = Tone.star, tint = if (starred) Tone.star else Tone.textOff, width = width,
+        feel = if (starred) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
 
 /** Asks this row's servers. While it does, a light goes round the bolt's own outline. */
 @Composable

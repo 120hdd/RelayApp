@@ -107,6 +107,8 @@ fun LedButton(
     icon: ImageVector, led: Led, label: String, onClick: () -> Unit,
     color: Color = Tone.ok, tint: Color = Tone.textOff, running: Boolean = false,
     width: Dp = 38.dp, height: Dp = 44.dp,
+    /** For one that changes something: see [press]. */
+    feel: androidx.compose.ui.hapticfeedback.HapticFeedbackType? = null,
 ) {
     val source = remember { MutableInteractionSource() }
     val run = remember { Animatable(0f) }
@@ -133,7 +135,7 @@ fun LedButton(
     val piece = remember { Path() }
     Box(
         Modifier.size(width, height)
-            .press(shape = RoundedCornerShape(12.dp), sink = true, wash = false, source = source, onClick = onClick),
+            .press(shape = RoundedCornerShape(12.dp), sink = true, wash = false, source = source, feel = feel, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(18.dp).drawWithContent {

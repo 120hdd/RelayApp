@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -126,7 +127,12 @@ fun RelayChip(state: RelayState, enabled: Boolean, host: String, onClick: () -> 
     Box(
         Modifier
             .height(34.dp)
-            .press(enabled, shape, sink = true, onClick = onClick)
+            // Switched, and not when it opens the panel that asks for a key.
+            .press(enabled, shape, sink = true, feel = when (state) {
+                RelayState.NOKEY -> null
+                RelayState.OFF -> HapticFeedbackType.ToggleOn
+                RelayState.ON -> HapticFeedbackType.ToggleOff
+            }, onClick = onClick)
             .clip(shape)
             .background(lerp(Color.Black.copy(alpha = 0.45f), Tone.mint.copy(alpha = 0.12f), fill))
             .drawWithContent {

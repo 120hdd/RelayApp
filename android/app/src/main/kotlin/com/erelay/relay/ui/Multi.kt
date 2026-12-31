@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -446,7 +447,8 @@ private fun PortRow(
 
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(back).padding(horizontal = 8.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 76.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.widthIn(min = 90.dp).heightIn(min = 48.dp).press(shape = RoundedCornerShape(8.dp)) { copied++; onCopy() }
+            Box(Modifier.widthIn(min = 90.dp).heightIn(min = 48.dp).press(shape = RoundedCornerShape(8.dp),
+                    feel = HapticFeedbackType.ContextClick) { copied++; onCopy() }
                 .semantics(mergeDescendants = true) { contentDescription = "Copy 127.0.0.1:${slot.port}" },
                 contentAlignment = Alignment.CenterStart) {
                 Crossfade(copied > 0, animationSpec = tween(120), label = "copied") { said ->
@@ -519,7 +521,8 @@ private fun PortRow(
                     Value(if (down == "idle" && up == "idle") "Idle" else "$down down, $up up")
                 }
                 SetLine(null) {
-                    Row(Modifier.heightIn(min = 40.dp).press(shape = RoundedCornerShape(8.dp)) { copied++; onCopy() },
+                    Row(Modifier.heightIn(min = 40.dp).press(shape = RoundedCornerShape(8.dp),
+                    feel = HapticFeedbackType.ContextClick) { copied++; onCopy() },
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Glyph.copy, null, Modifier.size(16.dp), tint = Tone.textMuted)
                         Spacer(Modifier.width(9.dp))
@@ -592,7 +595,8 @@ private fun Stepper(port: Int, enabled: Boolean, taken: (Int) -> Boolean, onPort
 
 @Composable
 private fun StepButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(34.dp).press(enabled, RoundedCornerShape(10.dp), sink = true, onClick = onClick)
+    Box(Modifier.size(34.dp).press(enabled, RoundedCornerShape(10.dp), sink = true,
+        feel = HapticFeedbackType.SegmentTick, onClick = onClick)
         .clip(RoundedCornerShape(10.dp)).background(Tone.card2).semantics { contentDescription = label },
         contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(16.dp), tint = Tone.text) }
 }

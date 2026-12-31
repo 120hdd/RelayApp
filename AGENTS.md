@@ -281,6 +281,8 @@ at a film of every one of these.
 - The country list: `animateItem` springs rows only when the order changes.
   While a row opens, the ones under it have no spring (`LocalOpens`), or they
   land on top of what opened.
+- Haptics are few: `press` has none of its own. A tick is for something that
+  changed under the finger, a buzz for the tunnel. Do not give one to every tap.
 - The Android TV screens use none of this.
 
 ## The log (Android)

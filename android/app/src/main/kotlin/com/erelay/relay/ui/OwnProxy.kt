@@ -208,7 +208,8 @@ private fun <T> Dropdown(options: List<T>, chosen: T, label: (T) -> String, what
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 44.dp)
-                        .press(shape = RoundedCornerShape(7.dp)) { open = false; if (o != chosen) onPick(o) }
+                        .press(shape = RoundedCornerShape(7.dp),
+                            feel = androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) { open = false; if (o != chosen) onPick(o) }
                         .clip(RoundedCornerShape(7.dp))
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,

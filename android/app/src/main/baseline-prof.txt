@@ -1,0 +1,11 @@
+# What Android compiles as it installs the app, so that the first time a page
+# slides or a card comes up is as smooth as the tenth. The libraries bring
+# their own; this is Relay's window. The television's is left to be learned.
+HSPLcom/erelay/relay/MainActivity;->**(**)**
+HSPLcom/erelay/relay/ui/*;->**(**)**
+HSPLcom/erelay/relay/ui/theme/**;->**(**)**
+HSPLcom/erelay/relay/orb/**;->**(**)**
+Lcom/erelay/relay/MainActivity;
+Lcom/erelay/relay/ui/*;
+Lcom/erelay/relay/ui/theme/**;
+Lcom/erelay/relay/orb/**;

@@ -1083,7 +1083,7 @@ private fun Look(feel: com.erelay.relay.data.Feel, onFeel: (com.erelay.relay.dat
     // the desktop; whatever was chosen before still applies.
     Pane(icon = Glyph.activity, title = "Touch") {
         ToggleRow("Haptic feedback",
-            "A light tick under each press, and a buzz when the tunnel comes up or fails.",
+            "A light tick when something changes under your finger, and a buzz when the tunnel comes up or fails.",
             feel.haptics) { onFeel(feel.copy(haptics = it)) }
         Spacer(Modifier.height(8.dp))
         ToggleRow("Tap the orb",
