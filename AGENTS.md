@@ -147,6 +147,7 @@ It is all in `app/ui/app.js`, in the block that starts at `EASE_IN`.
   leaving the screen. What reads `hidden` needs to know nothing of the motion.
 - A row or a message that comes and goes: `reveal`. A menu closing: `putAway`.
   The tray of Multi connection and Export: `trayUp` and `trayDown`.
+  The words of a button that is in sight: `reword`, not `textContent`.
 - The pages of the settings change as they always did. The user turned down
   having them come in from the side, as they do on the phone.
 - Everything can be turned back halfway, and goes on from where it is. Do not

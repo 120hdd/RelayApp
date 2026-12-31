@@ -9588,3 +9588,12 @@ canvas.blob__body {
 @media (prefers-reduced-motion: reduce) {
   .home-card__top::after { transition: none; }
 }
+
+/* The words a button had, going while the new ones come (reword in app.js). */
+[data-was]::before {
+  content: attr(data-was);
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: var(--was-at);
+  white-space: nowrap; pointer-events: none;
+  color: var(--was);
+}

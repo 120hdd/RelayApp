@@ -979,6 +979,43 @@ function reveal(el, on) {
   resize(el, from, NO_ROOM, it.drop);
 }
 
+/* The words of a button that change while it is looked at: the old ones go,
+   the new ones come, and the button takes their width without a jump. The new
+   words are in it at once; the old are drawn over it by ::before, from
+   data-was. A count in them only counts. */
+const uncounted = (t) => t.replace(/[\d.,]+/g, '');
+function reword(el, text) {
+  const was = el.textContent;
+  if (was === text) return;
+  const plain = !was || !text || uncounted(was) === uncounted(text) || still() || !drawn(el);
+  if (plain) { el.textContent = text; return; }
+  const look = getComputedStyle(el);
+  const color = look.color;
+  const from = look.width;             // as it is now, also halfway
+  settle(el);
+  el.textContent = text;
+  const to = getComputedStyle(el).width;
+  const ms = 220;
+  const parts = [];
+  if (from !== to && parseFloat(from) && parseFloat(to)) {
+    parts.push(el.animate([{ width: from }, { width: to }], { duration: ms, easing: EASE_IN }));
+    el.style.whiteSpace = 'nowrap';
+  }
+  if (getComputedStyle(el, '::before').content === 'none') {
+    if (look.position === 'static') el.style.position = 'relative';
+    el.style.setProperty('--was', color);
+    el.style.setProperty('--was-at', el.matches('button') ? 'center' : 'flex-start');
+    el.dataset.was = was;
+    parts.push(el.animate([{ opacity: 1 }, { opacity: 0 }],
+      { duration: 80, easing: 'linear', fill: 'both', pseudoElement: '::before' }));
+  }
+  moved(el, [{ color: 'transparent' }, { color: 'transparent', offset: 0.36 }, {}], ms, 'linear', () => {
+    for (const a of parts) a.cancel();
+    delete el.dataset.was;
+    for (const k of ['white-space', 'position', '--was', '--was-at']) el.style.removeProperty(k);
+  });
+}
+
 /* The tray under a list: up over it with the list of servers or the look over
    in it, and down again. `swap` draws the face it ends on; going down that is
    the last thing that happens, and the finger may be elsewhere by then. */
@@ -2272,7 +2309,7 @@ const log = {
       b.addEventListener('click', () => {
         splitPane.allow(g.host);
         b.disabled = true;
-        b.textContent = 'Allowed';
+        reword(b, 'Allowed');
       });
       el.append(name, sub, b);
       return el;
@@ -2698,7 +2735,7 @@ const actMenu = (() => {
     b.append(word, icon('#i-chev-down', 'ico'));
     b.set = (act) => {
       b.dataset.act = act;
-      word.textContent = ACTS[act][0];
+      reword(word, ACTS[act][0]);
       b.setAttribute('aria-label', `${label}: ${ACTS[act][0]}`);
     };
     b.addEventListener('click', () => show(b, acts, hints, pick));
@@ -4457,8 +4494,8 @@ const exportPane = (() => {
     const next = $('xpNext');
     next.dataset.quiet = String(!n);
     next.disabled = !n && !five.length;
-    next.textContent = n ? 'Continue'
-      : timed ? `Add the ${five.length} quickest for me` : `Add ${five.length || 5} for me`;
+    reword(next, n ? 'Continue'
+      : timed ? `Add the ${five.length} quickest for me` : `Add ${five.length || 5} for me`);
 
     $('xpTitle').textContent = `${many(n, 'server')} for your phone`;
     $('xpPicks').replaceChildren(...got.map((r) => {
@@ -6235,12 +6272,12 @@ $('netReset').addEventListener('click', async () => {
   const wasOn = state.mode === 'on';
   if (wasOn && b.dataset.ask !== 'true') {
     b.dataset.ask = 'true';
-    b.textContent = 'Disconnect and reset';
+    reword(b, 'Disconnect and reset');
     said($('netResetSaid'), 'Relay is connected. This disconnects it first.', 'work');
     return;
   }
   delete b.dataset.ask;
-  b.textContent = 'Reset';
+  reword(b, 'Reset');
   busy(b, true);
   said($('netResetSaid'), 'Windows will ask for administrator rights…', 'work');
   let r;
@@ -6267,7 +6304,7 @@ function paintUpdate(u) {
   if (!barUpdate.newer) return;
   b.disabled = !!barUpdate.busy;
   b.classList.remove('is-bad');
-  $('barUpdateText').textContent = barUpdate.busy ? 'Updating…' : `Update ${barUpdate.latest || ''}`.trim();
+  reword($('barUpdateText'), barUpdate.busy ? 'Updating…' : `Update ${barUpdate.latest || ''}`.trim());
   b.title = barUpdate.canInstall
     ? `Relay ${barUpdate.latest} is out. Download it, restart Relay on it.`
     : `Relay ${barUpdate.latest} is out. Opens the release page.`;
@@ -6278,16 +6315,16 @@ window.onUpdateProgress = (p) => {
   if (p.error) {
     b.disabled = false;
     b.classList.add('is-bad');
-    $('barUpdateText').textContent = 'Update failed';
+    reword($('barUpdateText'), 'Update failed');
     b.title = p.error;
     return;
   }
   b.disabled = true;
   const said = p.phase === 'restarting' ? 'Restarting…'
     : p.total ? `Downloading ${Math.floor((100 * p.done) / p.total)}%` : 'Downloading…';
-  $('barUpdateText').textContent = said;
+  reword($('barUpdateText'), said);
   // About's own line, when that is where the button was pressed.
-  if ($('updateSay')) $('updateSay').textContent = said.toLowerCase();
+  if ($('updateSay')) reword($('updateSay'), said.toLowerCase());
 };
 /* Both buttons - the title bar's and About's - do the same thing: replace this
    copy with the newer one and start it, with no zip to find and unpack. Only a
@@ -6296,12 +6333,12 @@ async function runUpdate() {
   const b = $('barUpdate');
   b.disabled = true;
   b.classList.remove('is-bad');
-  $('barUpdateText').textContent = barUpdate.canInstall ? 'Downloading…' : 'Opening…';
+  reword($('barUpdateText'), barUpdate.canInstall ? 'Downloading…' : 'Opening…');
   const r = await window.pywebview.api.installUpdate();
   if (!r || !r.ok) {
     b.disabled = false;
     b.classList.add('is-bad');
-    $('barUpdateText').textContent = 'Update failed';
+    reword($('barUpdateText'), 'Update failed');
     b.title = (r && r.error) || 'Nothing happened.';
     return r;
   }
@@ -6364,7 +6401,7 @@ async function showUpdateResult() {
   b.hidden = false;
   b.disabled = false;
   b.classList.add('is-bad');
-  $('barUpdateText').textContent = 'Update failed';
+  reword($('barUpdateText'), 'Update failed');
   b.title = r.why || 'The update did not finish.';
 }
 
@@ -6373,28 +6410,28 @@ let updateUrl = '';
 $('updateCheck').addEventListener('click', async () => {
   const b = $('updateCheck');
   b.disabled = true;
-  $('updateSay').textContent = 'asking GitHub…';
+  reword($('updateSay'), 'asking GitHub…');
   let r;
   try { r = await window.pywebview.api.checkUpdate(); } catch (e) { r = null; }
   b.disabled = false;
   if (!r || r.ok === false) {
-    $('updateSay').textContent = (r && r.error) || 'GitHub did not answer. Try again later.';
+    reword($('updateSay'), (r && r.error) || 'GitHub did not answer. Try again later.');
     $('updateOpen').hidden = true;
     return;
   }
   if (r.newer) {
     updateUrl = r.url || '';
-    $('updateTitle').textContent = `Version ${r.latest || r.tag} is out`;
-    $('updateSay').textContent = `this copy is ${r.current || 'older'}`;
+    reword($('updateTitle'), `Version ${r.latest || r.tag} is out`);
+    reword($('updateSay'), `this copy is ${r.current || 'older'}`);
     $('updateTag').textContent = r.tag || '';
     // The real update where this copy can do it; the page only where it
     // cannot (run from source).
     barUpdate.canInstall = !!r.canInstall;
-    $('updateOpenText').textContent = r.canInstall ? 'Update now' : 'Open the release page';
+    reword($('updateOpenText'), r.canInstall ? 'Update now' : 'Open the release page');
     $('updateOpen').hidden = false;
   } else {
-    $('updateTitle').textContent = 'Check for a newer version';
-    $('updateSay').textContent = `up to date${r.latest ? ` · newest is ${r.latest}` : ''}`;
+    reword($('updateTitle'), 'Check for a newer version');
+    reword($('updateSay'), `up to date${r.latest ? ` · newest is ${r.latest}` : ''}`);
     $('updateOpen').hidden = true;
   }
 });
@@ -6404,12 +6441,12 @@ $('updateOpen').addEventListener('click', async () => {
     const r = await runUpdate();
     if (!r || !r.ok) {
       $('updateOpen').disabled = false;
-      $('updateSay').textContent = (r && r.error) || 'The update did not start.';
+      reword($('updateSay'), (r && r.error) || 'The update did not start.');
     }
     return;
   }
   const r = await window.pywebview.api.openReleases(updateUrl);
-  if (r && !r.ok) $('updateSay').textContent = r.error;
+  if (r && !r.ok) reword($('updateSay'), r.error);
 });
 
 function paintAbout(info) {
@@ -8047,7 +8084,7 @@ function acctSetProvider(which) {
   $('acctSafeTo').textContent = name;
   $('acctSafeKept').hidden = which === 'proton';
   $('acctSafeProof').hidden = which !== 'proton';
-  $('acctSave').textContent = spec.go;
+  reword($('acctSave'), spec.go);
   // Surfshark's is a service credential off a web page; Windscribe's is the
   // account you log in with. Saying which is the difference between pasting
   // the right thing and being refused with no idea why.
@@ -8065,7 +8102,7 @@ function acctSetProvider(which) {
   sf.manual = false;
   sf.need2fa = false;
   $('acctOther').hidden = which !== 'surfshark';
-  $('acctOther').textContent = 'Paste the service login instead';
+  reword($('acctOther'), 'Paste the service login instead');
   $('acctUserWrap').hidden = onTheirPage;
   $('acctPassWrap').hidden = onTheirPage;
   $('acctSafeTo').closest('.addacct__safe').hidden = onTheirPage;
@@ -8083,9 +8120,9 @@ function sfManual(on) {
   sf.need2fa = false;
   $('acctTwoWrap').hidden = true;
   $('acctNewSay').textContent = on ? spec.sayManual : spec.say;
-  $('acctSave').textContent = on ? spec.goManual : spec.go;
-  $('acctOther').textContent = on ? 'Sign in on Surfshark’s page instead'
-    : 'Paste the service login instead';
+  reword($('acctSave'), on ? spec.goManual : spec.go);
+  reword($('acctOther'), on ? 'Sign in on Surfshark’s page instead'
+    : 'Paste the service login instead');
   $('acctUserWrap').hidden = !on;
   $('acctPassWrap').hidden = !on;
   $('acctSafeTo').closest('.addacct__safe').hidden = !on;
@@ -8123,7 +8160,7 @@ async function sfSignIn() {
   if (!r || !r.ok) {
     sf.need2fa = !!(r && r.need2fa);
     $('acctTwoWrap').hidden = !sf.need2fa;
-    $('acctSave').textContent = sf.need2fa ? 'Continue with the code' : ACCT_HERO.surfshark.go;
+    reword($('acctSave'), sf.need2fa ? 'Continue with the code' : ACCT_HERO.surfshark.go);
     said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
       r && (r.cancelled || (r.need2fa && !r.bad2fa)) ? '' : 'bad');
     $('acctTwo').value = '';
@@ -8174,7 +8211,7 @@ async function nvSignIn() {
     $('acctUserWrap').hidden = false;
     $('acctUser').value = '';
     $('acctUser').focus();
-    $('acctSave').textContent = 'Finish';
+    reword($('acctSave'), 'Finish');
     said($('acctNewSaid'), r.error, 'bad');
     return;
   }
@@ -8281,7 +8318,7 @@ function pvAsk2fa(on) {
   $('acctTwoHint').hidden = on;
   $('acctTwo').placeholder = on ? 'from your authenticator app' : 'only if it is on';
   $('acctTwo').value = '';
-  $('acctSave').textContent = on ? 'Continue with the code' : ACCT_HERO.proton.go;
+  reword($('acctSave'), on ? 'Continue with the code' : ACCT_HERO.proton.go);
   if (on) { $('acctPass').value = ''; $('acctTwo').focus(); }
 }
 
@@ -8431,7 +8468,7 @@ function acctAsk2fa(r) {
   busy($('acctSave'), false);
   $('acctTwoWrap').hidden = false;
   $('acctTwo').value = '';
-  $('acctSave').textContent = 'Continue with the code';
+  reword($('acctSave'), 'Continue with the code');
   said($('acctNewSaid'), r.error, r.bad2fa ? 'bad' : '');
   $('acctTwo').focus();
 }
@@ -8440,7 +8477,7 @@ function acctAsk2fa(r) {
 function acctNo2fa() {
   if (!ws.need2fa) return;
   ws.need2fa = false;
-  $('acctSave').textContent = ACCT_HERO.windscribe.go;
+  reword($('acctSave'), ACCT_HERO.windscribe.go);
   try { window.pywebview.api.windscribeCancel(); } catch (_) { /* gone */ }
 }
 
@@ -9203,7 +9240,7 @@ function paintUse(info) {
     const go = $('use' + cap + 'Do');
     go.dataset.step = step;
     go.dataset.lead = spec.lead ? '1' : '0';
-    go.textContent = step === 'pin' ? `Pin ${has.waiting}` : spec.label;
+    reword(go, step === 'pin' ? `Pin ${has.waiting}` : spec.label);
     go.hidden = false;
 
     // Account, servers, pinned - ticked off in the card as each is done.
@@ -10482,8 +10519,8 @@ function paintSort() {
   for (const b of $('sortBy').querySelectorAll('.pair__opt')) {
     b.setAttribute('aria-selected', String(b.dataset.sort === (state.sortBy || 'name')));
   }
-  $('sortWord').textContent = state.sortBy === 'load' ? 'Load'
-    : state.sortBy === 'ping' ? 'Ping' : 'A–Z';
+  reword($('sortWord'), state.sortBy === 'load' ? 'Load'
+    : state.sortBy === 'ping' ? 'Ping' : 'A–Z');
   slideSort();
 }
 $('sortToggle').addEventListener('click', () => {
@@ -10645,10 +10682,10 @@ function deadRow(x, hidden) {
 function paintDropActs() {
   const mine = state.testing === 'dead';
   $('dropActs').hidden = !drop.dead;
-  $('dropTest').textContent = mine ? (drop.stopping ? 'Stopping…' : 'Stop testing')
-    : drop.dead === 1 ? 'Test it again' : `Test these ${drop.dead.toLocaleString()} again`;
+  reword($('dropTest'), mine ? (drop.stopping ? 'Stopping…' : 'Stop testing')
+    : drop.dead === 1 ? 'Test it again' : `Test these ${drop.dead.toLocaleString()} again`);
   $('dropTest').disabled = mine && drop.stopping;
-  $('dropGo').textContent = drop.dead === 1 ? 'Hide it' : 'Hide them';
+  reword($('dropGo'), drop.dead === 1 ? 'Hide it' : 'Hide them');
   // Nothing is moved from under a test that is asking it.
   $('dropGo').disabled = !!state.testing;
   $('dropRestore').disabled = !!state.testing;
@@ -10925,7 +10962,7 @@ function runIntro() {
         s.style.setProperty('--tint', s.dataset.tint);
       });
       dots.forEach((d, i) => d.classList.toggle('is-here', i === at));
-      $('introNext').textContent = at === slides.length - 1 ? 'Get started' : 'Next';
+      reword($('introNext'), at === slides.length - 1 ? 'Get started' : 'Next');
     };
     const finish = () => {
       window.pywebview.api.markIntroSeen();
@@ -10994,7 +11031,7 @@ function setupFail(why) {
   $('setupWhyCap').textContent = 'WHAT WENT WRONG';
   $('setupError').textContent = why || 'Something went wrong.';
   $('setupWhyKeep').hidden = true;
-  $('setupRetry').textContent = 'Try again';
+  reword($('setupRetry'), 'Try again');
   setup.retry = () => prepareServers(setup.provider);
   setupEnd('bad');
 }
@@ -11010,7 +11047,7 @@ function setupProxyDown(where) {
     '. Pin directly instead?');
   $('setupWhyKeep').textContent = 'Just this once. Your proxy setting stays as it is.';
   $('setupWhyKeep').hidden = false;
-  $('setupRetry').textContent = 'Pin directly';
+  reword($('setupRetry'), 'Pin directly');
   setup.retry = () => setupPin('direct');
   setupEnd('warn');
 }
