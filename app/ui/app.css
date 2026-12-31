@@ -8896,160 +8896,128 @@ canvas.blob__body {
   #prefs .xt__face { gap: 11px; }
 }
 
-/* ==== The list of servers to add from (Multi connection) ====
-   The rows are lighter than the picker's: this is choosing, not
-   connecting, so there is no state to show beyond the time it answered in. */
-#prefs .xp__lede { margin: 2px 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--text-off); }
-#prefs .xp__lede b { color: inherit; font-weight: 700; }
-#prefs [data-screen='multi'] .setcap { display: flex; justify-content: space-between; align-items: baseline; }
-#prefs .xp__count { letter-spacing: 0.04em; color: var(--text-off); }
-#prefs .xp__count[data-full='true'] { color: #f2b45c; }
-#prefs .xp { padding: 0; overflow: hidden; }
-#prefs .xp__find {
-  display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 12px;
-  border-bottom: 1px solid var(--set-line, rgb(var(--wash) / 0.08));
-}
-#prefs .xp__find .ico { width: 14px; height: 14px; color: var(--text-off); flex: none; }
-#prefs .xp__search {
-  flex: 1; min-width: 0; height: 28px; border: 0; background: none; color: inherit;
-  font: inherit; font-size: 13px; outline: none;
-}
-#prefs .xp__list { max-height: 296px; overflow-y: auto; overscroll-behavior: contain; }
-#prefs .xp__row {
-  display: grid; grid-template-columns: 18px 20px minmax(0, 1fr) auto;
-  align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer;
-}
-#prefs .xp__row + .xp__row { border-top: 1px solid rgb(var(--wash) / 0.05); }
-#prefs .xp__row:hover { background: rgb(var(--wash) / 0.04); }
-#prefs .xp__row[data-on='true'] { background: color-mix(in srgb, var(--set-teal) 8%, transparent); }
-#prefs .xp__row[data-dead='true'] .xp__copy { opacity: 0.55; }
-#prefs .xp__row:has(input:disabled) { cursor: default; }
-#prefs .xp__row:has(input:disabled) .xp__copy,
-#prefs .xp__row:has(input:disabled) .xp__flag { opacity: 0.4; }
-#prefs .xp__row input { width: 15px; height: 15px; margin: 0; accent-color: var(--set-teal); cursor: inherit; }
+/* A country's flag and a provider's mark, in the lists of Export and Multi
+   connection. */
 #prefs .xp__flag {
   width: 20px; height: 14px; border-radius: 3px; background: center / cover no-repeat;
   box-shadow: 0 0 0 1px rgb(var(--wash) / 0.12);
 }
-#prefs .xp__copy { min-width: 0; display: grid; gap: 1px; }
-#prefs .xp__copy b { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#prefs .xp__copy small { font-size: 11px; color: var(--text-off); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
-#prefs .xp__meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-off); }
-/* The provider, as its own mark rather than two letters. Surfshark's in its
-   teal, Windscribe's in its blue; both at a size that reads as a stamp on
-   the row, not a second icon competing with the flag. */
-#prefs .xp__by { display: grid; place-items: center; width: 18px; height: 18px; }
 #prefs .xp__logo { width: 15px; height: 15px; flex: none; }
-#prefs .xp__logo--surfshark { color: #1ec5b6; }
-#prefs .xp__logo--windscribe { color: #4d9bf0; }
-:root[data-theme='white'] #prefs .xp__logo--surfshark { color: #0f9488; }
-:root[data-theme='white'] #prefs .xp__logo--windscribe { color: #2f6fc0; }
-#prefs .xp__row[hidden] { display: none; }
-#prefs .xp__who {
-  display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px;
-  border-bottom: 1px solid var(--set-line, rgb(var(--wash) / 0.08));
-}
-#prefs .xp__who button {
-  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px;
-  border-radius: 999px; border: 1px solid var(--set-line, rgb(var(--wash) / 0.12));
-  background: none; color: var(--text-off); font: inherit; font-size: 12px; font-weight: 600;
-  cursor: pointer; white-space: nowrap;
-}
-#prefs .xp__who button:hover { color: inherit; }
-#prefs .xp__who button[aria-pressed='true'] {
-  color: inherit; border-color: color-mix(in srgb, var(--set-teal) 70%, transparent);
-  background: color-mix(in srgb, var(--set-teal) 10%, transparent);
-}
-#prefs .xp__who .xp__logo { width: 13px; height: 13px; }
-#prefs .xp__n { font-size: 10.5px; font-weight: 500; color: var(--text-off); }
-#prefs .xp__empty { padding: 14px 12px; margin: 0; }
-#prefs .xp__why { margin: 8px 0 14px; font-size: 11.5px; line-height: 1.45; color: var(--text-off); }
-#prefs .xp__clear {
-  border: 0; background: none; padding: 6px 2px; cursor: pointer;
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--text-off);
-}
-#prefs .xp__clear:hover { color: inherit; }
 
-/* ---- Multi connection ----------------------------------------------------
-   Each row two lines: what it is and its switch, then where it listens and
-   what it is moving. The port is a field that reads as part of the address
-   - 127.0.0.1:9101 - and only looks like a field when it can be changed. */
-#prefs .mc__row {
-  display: grid; grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center; column-gap: 10px; row-gap: 6px; padding: 10px 12px;
+/* ==== Multi connection ====
+   The port is what a program is given, so it is the headline of its row and
+   the largest thing on the screen. Export's tray and list of servers (.xt)
+   under it. */
+#prefs .mc__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 24px 14px; scrollbar-gutter: stable; }
+#prefs .mc__body::-webkit-scrollbar { width: 6px; }
+#prefs .mc__body::-webkit-scrollbar-thumb { border: 1px solid transparent; border-radius: 3px; background: rgb(var(--wash) / 0.2) padding-box; }
+#prefs .mc [hidden] { display: none; }
+#prefs .mc__lead { margin: 0 0 8px; font-size: 13.5px; line-height: 20px; color: var(--text-off); }
+#prefs .mc__lead b { font-weight: 600; color: var(--text); }
+#prefs .mc__foot { margin: 14px 0 0; font-size: 12.5px; line-height: 18px; color: var(--text-off); }
+
+/* the first visit */
+#prefs .mc__first { margin-top: clamp(4px, 7vh, 56px); }
+#prefs .mc__first b {
+  display: block; margin-left: -5px; font-size: clamp(56px, 13.4vh, 104px); line-height: 1; font-weight: 600;
+  letter-spacing: -0.048em; font-variant-numeric: tabular-nums; color: rgb(var(--wash) / 0.19);
 }
-#prefs .mc__row + .mc__row { border-top: 1px solid rgb(var(--wash) / 0.06); }
-#prefs .mc__row[data-state='on'] { background: color-mix(in srgb, var(--set-teal) 6%, transparent); }
-#prefs .mc__line {
-  grid-column: 2 / -1; display: flex; align-items: center; gap: 4px; min-width: 0;
-  font-size: 12px; color: var(--text-off);
+#prefs .mc__first p { margin: 10px 0 0; font-size: 15px; line-height: 21px; color: var(--text-muted); }
+
+/* a port */
+#prefs .mc__row { margin: 0 -8px; padding: 0 8px; scroll-margin-bottom: 30px; border-radius: 14px; transition: background var(--enter); }
+#prefs .mc__row[data-open='true'] { padding-bottom: 6px; background: rgb(var(--wash) / 0.055); }
+#prefs .mc__row[data-new='true'] { animation: mcIn 260ms var(--ease); }
+@keyframes mcIn { from { transform: translateY(10px); opacity: 0; } }
+#prefs .mc__top { display: grid; grid-template-columns: 90px minmax(0, 1fr) 36px; align-items: center; column-gap: 12px; height: 76px; }
+#prefs .mc__row[data-state='failed'] .mc__top { height: 68px; }
+#prefs .mc__list[data-wide='true'] .mc__top { grid-template-columns: 98px minmax(0, 1fr) 36px; }
+#prefs .mc__num {
+  position: relative; height: 44px; text-align: left; color: var(--text); font-size: 33px; line-height: 44px;
+  font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; border-radius: 8px;
+  transition: color var(--fade);
 }
-#prefs .mc__dot { width: 6px; height: 6px; border-radius: 50%; background: rgb(var(--wash) / 0.25); margin-right: 4px; flex: none; }
-#prefs .mc__row[data-state='on'] .mc__dot { background: var(--set-teal); }
-#prefs .mc__row[data-state='starting'] .mc__dot { background: #f2b45c; animation: mcPulse 0.9s ease-in-out infinite alternate; }
-#prefs .mc__row[data-state='failed'] .mc__dot { background: #ef6b6b; }
-@keyframes mcPulse { to { opacity: 0.3; } }
-@media (prefers-reduced-motion: reduce) { #prefs .mc__row[data-state='starting'] .mc__dot { animation: none; } }
-#prefs .mc__addr { color: var(--text-off); }
-#prefs .mc__port {
-  width: 6.2ch; height: 24px; padding: 0 5px; margin-left: -1px;
-  border: 1px solid rgb(var(--wash) / 0.14); border-radius: 6px;
-  background: rgb(var(--wash) / 0.04); color: inherit; font-size: 12px; outline: none;
+#prefs .mc__list[data-wide='true'] .mc__num { font-size: 30px; }
+#prefs .mc__num > span { display: flex; overflow: hidden; transition: opacity var(--fade); }
+#prefs .mc__num i { font-style: normal; }
+#prefs .mc__num i[data-roll='up'] { animation: mcUp 220ms var(--ease); }
+#prefs .mc__num i[data-roll='down'] { animation: mcDown 220ms var(--ease); }
+@keyframes mcUp { from { transform: translateY(70%); opacity: 0; } }
+@keyframes mcDown { from { transform: translateY(-70%); opacity: 0; } }
+#prefs .mc__row:is([data-state='off'], [data-state='starting']) .mc__num { color: color-mix(in srgb, var(--text-off) 76%, transparent); }
+#prefs .mc__row[data-state='failed'] .mc__num { color: var(--fail); }
+#prefs .mc__row .mc__num:hover { color: var(--set-teal); }
+#prefs .mc__num::after {
+  content: 'Copied'; position: absolute; inset: 0; font-size: 19px; letter-spacing: -0.01em; color: var(--set-teal);
+  opacity: 0; transform: translateY(6px); transition: opacity var(--fade), transform var(--enter); pointer-events: none;
 }
-#prefs .mc__row[data-state='on'] .mc__port { color: var(--set-teal); }
-#prefs .mc__port:focus { border-color: rgba(74, 229, 195, 0.6); }
-#prefs .mc__port[readonly] { border-color: transparent; background: none; padding: 0 1px; cursor: default; }
-#prefs .mc__icon {
-  display: grid; place-items: center; width: 24px; height: 24px; padding: 0; flex: none;
-  border: 0; border-radius: 6px; background: none; color: var(--text-off); cursor: pointer;
-}
-#prefs .mc__icon .ico { width: 13px; height: 13px; }
-#prefs .mc__icon:hover:not(:disabled) { color: inherit; background: rgb(var(--wash) / 0.06); }
-#prefs .mc__icon.copied { color: var(--set-teal); }
-#prefs .mc__rm:hover:not(:disabled) { color: #ef6b6b; }
-/* Through the relay or not: a mark that is also the switch, since it can
-   only change while the port is stopped and then means one click. */
-#prefs .mc__sub { display: flex; align-items: center; gap: 8px; min-width: 0; }
-#prefs .mc__sub small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#prefs #mcViaWhy[hidden] { display: none; }
-#prefs .mc__via {
-  flex: none; height: 20px; padding: 0 7px;
-  border: 1px solid rgb(var(--wash) / 0.14); border-radius: 999px;
-  background: none; color: var(--text-off); cursor: pointer;
-  font: inherit; font-size: 10.5px; font-weight: 600; line-height: 18px;
-  transition: color 160ms var(--ease), border-color 160ms var(--ease), background-color 160ms var(--ease);
-}
-#prefs .mc__via[aria-pressed='true'] {
-  color: var(--set-teal);
-  border-color: color-mix(in srgb, var(--set-teal) 55%, transparent);
-  background: color-mix(in srgb, var(--set-teal) 9%, transparent);
-}
-#prefs .mc__via:hover:not(:disabled) { color: inherit; }
-#prefs .mc__via[aria-pressed='true']:hover:not(:disabled) { color: var(--set-teal); border-color: var(--set-teal); }
-#prefs .mc__via:disabled { cursor: default; }
-#prefs .mc__via:disabled[aria-pressed='false'] { opacity: 0.5; }
-#prefs .mc__meta { flex: 1; min-width: 0; text-align: right; font-size: 11px; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
-#prefs .mc__row[data-state='failed'] .mc__meta { color: #ef6b6b; }
-#prefs .mc__name { display: flex; align-items: center; gap: 6px; min-width: 0; }
-#prefs .mc__name b { min-width: 0; }
-#prefs .mc__name .xp__logo { width: 13px; height: 13px; }
-#prefs .mc__why { grid-column: 2 / -1; margin: 0; font-size: 11.5px; line-height: 1.4; color: #ef6b6b; }
-#prefs .scard.mc > .mc__none { padding: 14px 12px; margin: 0; }
-#prefs .mc__acts { padding-top: 10px; border-top: 1px solid rgb(var(--wash) / 0.06); justify-content: flex-end; gap: 14px; }
-#prefs .mc__sum { margin-right: auto; font-size: 11.5px; color: var(--text-off); }
-#prefs .mc__said { padding: 0 12px; margin: 0; }
+#prefs .mc__num.copied > span { opacity: 0; }
+#prefs .mc__num.copied::after { opacity: 1; transform: none; }
+
+#prefs .mc__head { display: flex; align-items: center; gap: 10px; min-width: 0; height: 60px; text-align: left; border-radius: 8px; }
+#prefs .mc__copy { flex: 1; min-width: 0; }
+#prefs .mc__copy b { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 21px; font-weight: 600; color: var(--text); transition: color var(--fade); }
+#prefs .mc__copy b span, #prefs .mc__copy small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#prefs .mc__copy small { display: block; margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--text-off); font-variant-numeric: tabular-nums; }
+#prefs .mc .mc__copy .xp__flag { flex: none; width: 20px; height: 14px; border-radius: 3px; }
+#prefs .mc__row[data-state='off'] .mc__copy b { color: var(--text-muted); }
+#prefs .mc__row[data-state='off'] .mc__copy .xp__flag { opacity: 0.55; }
+#prefs .mc__head:hover .mc__copy b { color: var(--set-teal); }
+#prefs .mc__line { flex: none; width: 56px; height: 26px; overflow: visible; }
+#prefs .mc__line path { fill: none; stroke: rgb(var(--wash) / 0.13); stroke-width: 1.6; stroke-linecap: round; }
+#prefs .mc__line polyline { fill: none; stroke: var(--set-teal); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+#prefs .mc__why { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0 0 0 102px; padding-bottom: 14px; font-size: 13px; line-height: 18px; color: var(--fail); }
+#prefs .mc__list[data-wide='true'] .mc__why { margin-left: 110px; }
+#prefs .mc__why span { min-width: 0; overflow-wrap: anywhere; }
+#prefs .mc__why button { flex: none; margin: -3px 0; padding: 3px 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); }
+#prefs .mc__why button:hover:not(:disabled) { color: var(--set-teal); }
+
+/* what a row opens into */
+#prefs .mc__more { animation: unfold var(--enter); }
+#prefs .mc__set { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; border-top: 1px solid var(--set-line); font-size: 14px; }
+#prefs .mc__set small { display: block; font-size: 12.5px; line-height: 17px; color: var(--text-off); }
+#prefs .mc__val { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#prefs .mc__stepper { display: flex; align-items: center; gap: 2px; }
+#prefs .mc__step { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--set-card2); color: var(--text); transition: transform 60ms var(--ease), color var(--fade); }
+#prefs .mc__step .ico { width: 14px; height: 14px; }
+#prefs .mc__step:hover:not(:disabled) { color: var(--set-teal); }
+#prefs .mc__step:active:not(:disabled) { transform: scale(0.92); }
+#prefs .mc__field { width: 64px; height: 28px; border: 0; border-radius: 8px; background: none; outline: none; text-align: center; color: var(--text); font: inherit; font-size: 15.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#prefs .mc__field:hover:not(:disabled) { background: var(--set-card2); }
+#prefs .mc__field:focus { outline: 1.5px solid var(--set-teal); outline-offset: -1.5px; }
+#prefs :is(.mc__step, .mc__field, .mc__set .toggle):disabled { opacity: 0.4; cursor: default; }
+:root[data-theme='white'] #prefs .mc .toggle[aria-checked='false'] span { background: #ffffff; }
+#prefs .mc__copyall { display: flex; align-items: center; gap: 9px; height: 32px; font-size: 14px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#prefs .mc__copyall .ico { width: 15px; height: 15px; }
+#prefs .mc__copyall:hover { color: var(--text); }
+#prefs .mc__copyall.copied { color: var(--set-teal); }
+#prefs .mc__rm { height: 32px; font-size: 14px; color: var(--fail); }
+#prefs .mc__rm:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+#prefs .mc__lock { margin: 0; padding-bottom: 8px; font-size: 12.5px; line-height: 17px; color: var(--text-off); }
+
+/* the tray */
+#prefs .mc__peek { display: grid; gap: 14px; }
+#prefs .mc__all { display: flex; gap: 18px; }
+#prefs .mc__quick > b { display: block; margin-bottom: 4px; font-size: 15px; line-height: 20px; font-weight: 600; }
+#prefs .mc .xt__btn { display: flex; align-items: center; justify-content: center; gap: 8px; }
+#prefs .mc .xt__btn .ico { width: 17px; height: 17px; }
+#prefs .mc__said { margin: 0; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 #prefs .mc__said:empty { display: none; }
-#prefs .mc__said:not(:empty) { padding-bottom: 12px; }
-#prefs .mc__pick { cursor: default; }
-#prefs .mc__add {
-  display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
-  border: 1px solid rgb(var(--wash) / 0.18); border-radius: 6px;
-  background: none; color: var(--text-off); cursor: pointer;
+#prefs .mc__said.is-bad { color: var(--fail); }
+#prefs .mc .xt__tray[data-view='add'] { top: 34px; padding-bottom: 0; }
+#prefs .mc__pick { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#prefs .mc__pick h3 { margin: 0 0 12px; font-size: 15px; line-height: 40px; font-weight: 400; color: var(--text-muted); }
+#prefs .mc__pick h3 b { margin-right: 6px; font-size: 33px; font-weight: 600; letter-spacing: -0.03em; color: var(--text); font-variant-numeric: tabular-nums; }
+#prefs .mc__pick .xt__find { margin: 0 0 6px; }
+#prefs .mc__pick .xt__list { margin: 0 -14px; }
+@media (max-height: 640px) {
+  #prefs .mc__top, #prefs .mc__row[data-state='failed'] .mc__top { height: 66px; }
+  #prefs .mc__quick .xt__head { height: 46px; }
 }
-#prefs .mc__add .ico { width: 12px; height: 12px; }
-#prefs .mc__add:hover:not(:disabled) { color: var(--set-teal); border-color: var(--set-teal); }
-#prefs .mc__add:disabled { opacity: 0.35; cursor: default; }
-#prefs .mc__pick[data-on='true'] .mc__add { color: var(--set-teal); border-color: color-mix(in srgb, var(--set-teal) 50%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  #prefs :is(.mc__row, .mc__more, .mc__num i) { animation: none; }
+}
 
 /* The foot of the favourites: what the list is, and the way back to all. */
 .favfoot {

@@ -588,7 +588,7 @@ def _install_multi():
     import multi
     live = {}
 
-    def _launch(self, ip, host, port, auth):
+    def _launch(self, ip, host, port, auth, via=None, exit_at=None):
         time.sleep(0.4)
         child = FakeChild()
         live[int(port)] = {'pid': -int(port), 'host': paths.LOOPBACK_HOST,

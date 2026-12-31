@@ -31,13 +31,6 @@ html[data-soft] :is(.rig__glow, .rig__dark, .rig__pale, .rig__edge, .rig__keyrin
 /* The countries are a hundred at most. Left out until they are in sight, they
    came a moment after the scroll, and the list was empty until then. */
 html[data-soft] .sheet__list .row { content-visibility: visible; }
-/* Six hundred servers laid out again at every letter typed: only those in
-   sight are. */
-html[data-soft] #prefs .xp__row {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 46px;
-}
-
 /* The space under Proxy | Tunnel: it is in the page's own sheet, and falls
    through the bottom of the card, which has nothing to hold it. */
 #prefs #prefRouteWith { display: flow-root; }

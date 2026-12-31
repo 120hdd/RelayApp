@@ -4839,10 +4839,12 @@ class Api:
 
     def multiList(self):
         """The servers to pick from (the same rows as the export screen) and
-        the list as it stands."""
+        the list as it stands. `next` is the port the next one would get; it is
+        found by trying ports, so the page asks for it with the list and with
+        a change, not with every reading."""
         return {'ok': True, 'max': multi.MAX_SLOTS, 'rows': self._server_rows(),
                 'slots': self._multi.status(), 'mainPort': self._engine.port,
-                'relay': self._relay_brief()}
+                'next': self._multi.free_port(), 'relay': self._relay_brief()}
 
     def multiStatus(self):
         return {'ok': True, 'slots': self._multi.status(),
@@ -4853,14 +4855,16 @@ class Api:
             slot = self._multi.add(file, port, relay=bool(relay))
         except multi.Refused as e:
             return self._multi_refused(e)
-        return {'ok': True, 'slot': slot, 'slots': self._multi.status()}
+        return {'ok': True, 'slot': slot, 'slots': self._multi.status(),
+                'next': self._multi.free_port()}
 
     def multiPort(self, old, new):
         try:
             port = self._multi.set_port(old, new)
         except multi.Refused as e:
             return self._multi_refused(e)
-        return {'ok': True, 'port': port, 'slots': self._multi.status()}
+        return {'ok': True, 'port': port, 'slots': self._multi.status(),
+                'next': self._multi.free_port()}
 
     def multiRelay(self, port, on):
         """Whether that port reaches its exit through the relay."""
@@ -4889,7 +4893,8 @@ class Api:
             self._multi.remove(port)
         except multi.Refused as e:
             return self._multi_refused(e)
-        return {'ok': True, 'slots': self._multi.status()}
+        return {'ok': True, 'slots': self._multi.status(),
+                'next': self._multi.free_port()}
 
     def multiStart(self, port):
         try:

@@ -44,8 +44,6 @@ INDEX = [
      '        asks for your password, once, to open the port. Turning it off\n'
      '        may ask again.'),
     ('Allow in Windows Firewall', 'Allow in the firewall'),
-    ('each on a port of its own. Windows\n      is not pointed',
-     'each on a port of its own. This PC\n      is not pointed'),
     ("sealed with your Windows account's key", 'sealed with a key of your own account'),
 ]
 

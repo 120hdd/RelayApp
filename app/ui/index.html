@@ -2117,48 +2117,54 @@
     </section>
     </section>
 
-    <section class="screen" data-screen="multi" data-title="Multi connection" hidden>
-    <p class="xp__lede">Several exits at once, each on a port of its own. Windows
-      is not pointed at any of them: give a browser profile, a download manager
-      or a script <b>127.0.0.1</b> and the port, and only that program goes out
-      through that exit.</p>
-
-    <p class="setcap"><span>PORTS</span><span class="xp__count mono" id="mcCount">0 / 12</span></p>
-    <section class="pane scard xp mc" id="mcCard">
+    <!-- Multi connection: the ports, each row headed by its number, and a tray
+         that adds one. The tray's two faces are the button with what is on,
+         and the list of servers, which is Export's (serverPicker). -->
+    <section class="screen xt mc" data-screen="multi" data-title="Multi connection" hidden>
+    <div class="mc__body" id="mcBody">
+      <p class="mc__lead" id="mcLead" hidden>Give a program <b>127.0.0.1</b> and one
+        of these ports. Only that program goes out there.</p>
+      <p class="mc__lead" id="mcLeadFirst">Each server you add gets a port of its
+        own on this PC. A program pointed at that port goes out through that
+        server. Nothing else changes.</p>
+      <div class="mc__first" id="mcFirst" hidden>
+        <b id="mcGhost"></b>
+        <p>is your first port. Where should it go out?</p>
+      </div>
       <div class="mc__list" id="mcSlots" role="list" aria-label="Ports"></div>
-      <p class="note snote mc__none" id="mcNone">Nothing here yet. Add a server
-        from the list below; it gets the next free port, which you can change.</p>
-      <div class="sacts mc__acts" id="mcActs" hidden>
-        <span class="mc__sum mono" id="mcSum"></span>
-        <button class="xp__clear" id="mcStopAll" type="button">Stop all</button>
-        <button class="btn btn--quiet btn--auto btn--teal" id="mcStartAll" type="button">Start all</button>
-      </div>
+      <p class="mc__foot" id="mcFoot" hidden>HTTP and SOCKS5 both work, from this PC
+        only. Each port that is on signs in to your account, and a provider can
+        lock an account that has too many on at once.</p>
+      <p class="sr-only" id="mcHeard" role="status"></p>
+    </div>
+    <div class="xt__scrim" id="mcScrim" hidden></div>
+    <section class="xt__tray" id="mcTray" data-view="peek" aria-label="Add a server">
+      <button class="xt__grab" id="mcDown" type="button" aria-label="Back to the ports" hidden></button>
       <p class="note snote mc__said" id="mcSaid" role="status" aria-live="polite"></p>
-    </section>
-    <p class="snote xp__why">This PC only, HTTP and SOCKS5 on the same port. Each
-      one signs in to your account separately, and a provider can lock an
-      account that holds too many at once.<span id="mcViaWhy" hidden> A port
-      marked <b>relay</b> reaches its exit through your relay server and still
-      comes out at its own exit; click the mark on a stopped port to change
-      it.</span></p>
-
-    <p class="setcap">ADD</p>
-    <section class="pane scard xp" id="mcPick">
-      <div class="xp__find">
-        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
-        <input class="xp__search" id="mcSearch" type="search" spellcheck="false"
-               placeholder="Country, city or address" aria-label="Search servers">
+      <div class="mc__peek" id="mcPeek">
+        <div class="xt__line" id="mcLine" hidden>
+          <b id="mcSum"></b>
+          <span class="mc__all">
+            <button class="xt__text" id="mcStartAll" type="button">All on</button>
+            <button class="xt__text" id="mcStopAll" type="button">All off</button>
+          </span>
+        </div>
+        <div class="mc__quick" id="mcQuick" hidden>
+          <b id="mcQuickCap"></b>
+          <div id="mcThree"></div>
+        </div>
+        <button class="xt__btn" id="mcOpen" type="button"></button>
       </div>
-      <div class="xp__who" id="mcWho" role="group" aria-label="Provider">
-        <button type="button" data-who="all" aria-pressed="true">All <span class="xp__n mono"></span></button>
-        <button type="button" data-who="surfshark" aria-pressed="false"><svg class="xp__logo xp__logo--surfshark" aria-hidden="true"><use href="#i-ss"/></svg>Surfshark <span class="xp__n mono"></span></button>
-        <button type="button" data-who="windscribe" aria-pressed="false"><svg class="xp__logo xp__logo--windscribe" aria-hidden="true"><use href="#i-ws"/></svg>Windscribe <span class="xp__n mono"></span></button>
-        <button type="button" data-who="nordvpn" aria-pressed="false"><svg class="xp__logo xp__logo--nordvpn" aria-hidden="true"><use href="#i-nv"/></svg>NordVPN <span class="xp__n mono"></span></button>
-        <button type="button" data-who="firefox" aria-pressed="false"><svg class="xp__logo xp__logo--firefox" aria-hidden="true"><use href="#i-ff"/></svg>Firefox VPN <span class="xp__n mono"></span></button>
-        <button type="button" data-who="proton" aria-pressed="false"><svg class="xp__logo xp__logo--proton" aria-hidden="true"><use href="#i-pv"/></svg>Proton VPN <span class="xp__n mono"></span></button>
+      <div class="mc__pick" id="mcPick" hidden>
+        <h3><b id="mcNext"></b> goes out through</h3>
+        <div class="xt__find">
+          <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="mcSearch" type="search" spellcheck="false" autocomplete="off"
+                 placeholder="Country or city" aria-label="Search servers">
+          <div class="xt__who" id="mcWho" role="group" aria-label="Providers shown"></div>
+        </div>
+        <div class="xt__list" id="mcList" aria-label="Servers"></div>
       </div>
-      <div class="xp__list" id="mcList" role="list" aria-label="Servers"></div>
-      <p class="note snote xp__empty" id="mcEmpty" hidden>Nothing matches.</p>
     </section>
     </section>
 

@@ -1006,53 +1006,31 @@ def _orb_lost(p):
         " gap: !!document.querySelector('#hero .orb-none')})")))
 
 
-# Export and Multi connection with a relay key saved: the route strip and
-# the per-port mark only exist then, and a test copy has no key. The
-# backend's answers are wrapped rather than replaced, so the servers are the
-# real list; the ports are made up from its first three rows.
+# Export with a relay key saved: its switch only exists then, and a test copy
+# has no key. The backend's answer is wrapped rather than replaced, so the
+# servers are the real list.
 _RELAY_STUB = """(() => {
   const api = window.pywebview.api;
-  window.__relayStub = { exportList: api.exportList, multiList: api.multiList,
-                         multiStatus: api.multiStatus };
+  window.__relayStub = { exportList: api.exportList };
   const relay = { hasKey: true, host: '46.29.34.53', ss: %s, on: true };
-  let slots = null;
-  const fake = (rows) => {
-    if (slots) return slots;
-    const f = rows.slice(0, 3).map((r) => r.file);
-    slots = [
-      { file: f[0], port: 9101, known: true, relay: true, state: 'on',
-        traffic: { downRate: 4200000, upRate: 380000 } },
-      { file: f[1] || f[0], port: 9102, known: true, relay: false, state: 'off' },
-      { file: f[2] || f[0], port: 9103, known: true, relay: true, state: 'failed',
-        error: 'Your relay did not come up: it did not answer on 443.' },
-    ];
-    return slots;
-  };
   api.exportList = async () => ({ ...(await window.__relayStub.exportList()), relay });
-  api.multiList = async () => {
-    const r = await window.__relayStub.multiList();
-    return { ...r, relay, slots: fake(r.rows || []) };
-  };
-  api.multiStatus = async () => ({ ok: true, slots: slots || [] });
 })()"""
 _RELAY_UNSTUB = ("(() => { const api = window.pywebview.api, o = window.__relayStub;"
                  " if (o) Object.assign(api, o); delete window.__relayStub; })()")
 
 
-def _relay_screen(slug, ss=True):
+def _export_relay(ss=True):
     def enter(p):
         _prefs(p)
         p.do(_RELAY_STUB % ('true' if ss else 'false'), 0.2)
-        p.click(f'.menu__row[data-goto="{slug}"]', 1.6)
-        if slug == 'export':
-            # The switch is on the tray, once it is up.
-            p.click('#xpNext', 0.4)
-            p.click('#xpNext', 0.6)
+        p.click('.menu__row[data-goto="export"]', 1.6)
+        # The switch is on the tray, once it is up.
+        p.click('#xpNext', 0.4)
+        p.click('#xpNext', 0.6)
 
     def leave(p):
         p.do(_RELAY_UNSTUB, 0.1)
-        if slug == 'export':
-            p.click('#xpClear', 0.3)      # which puts the tray down too
+        p.click('#xpClear', 0.3)          # which puts the tray down too
         p.click('#prefsBack', 0.4)
         _shut_prefs(p)
     return enter, leave
@@ -1061,10 +1039,7 @@ def _relay_screen(slug, ss=True):
 # Export, on servers made up here: enough countries to scroll, one with cities,
 # a city with several servers, one that did not answer, and Windscribe's, whose
 # name the tray asks about.
-_EXPORT_STUB = """(() => {
-  const api = window.pywebview.api;
-  window.__relayStub = { exportList: api.exportList, exportConfigs: api.exportConfigs,
-                         showExport: api.showExport };
+_MADE_ROWS = """
   const rows = [];
   let n = 0;
   const put = (country, cityName, ms, provider = 'surfshark') => {
@@ -1082,7 +1057,12 @@ _EXPORT_STUB = """(() => {
   put('tr', 'Istanbul', 431); put('uk', 'London', 447); put('se', 'Stockholm', 462);
   put('ch', 'Zurich', 470, 'windscribe'); put('fi', 'Helsinki', 488);
   put('ba', 'Sarajevo', 502); put('jp', 'Tokyo', null);
-  api.exportList = async () => ({ ok: true, max: 12, rows, left: ['firefox', 'proton'],
+"""
+_EXPORT_STUB = """(() => {
+  const api = window.pywebview.api;
+  window.__relayStub = { exportList: api.exportList, exportConfigs: api.exportConfigs,
+                         showExport: api.showExport };
+""" + _MADE_ROWS + """  api.exportList = async () => ({ ok: true, max: 12, rows, left: ['firefox', 'proton'],
     relay: %s, named: true });
   api.exportConfigs = async (files, name, through, named) => {
     window.__exported = { files, name, through, named };
@@ -1119,6 +1099,79 @@ def _export_add(n):
 _EXPORT_OPEN = ('#xpNext', '#xpList .xt__group:first-child > .xt__row .xt__head',
                 '#xpList .xt__under > .xt__group:nth-child(2) > .xt__row .xt__add',
                 '#xpList .xt__under > .xt__group:nth-child(2) > .xt__row .xt__head')
+
+
+# Multi connection on the same made-up servers, with a list that keeps what is
+# done to it: one that is on, two on through the relay, one off, one that failed.
+_MULTI_STUB = """(() => {
+  const api = window.pywebview.api;
+  const names = ['multiList', 'multiStatus', 'multiAdd', 'multiPort', 'multiRelay',
+                 'multiRemove', 'multiStart', 'multiStop', 'multiStopAll'];
+  window.__relayStub = Object.fromEntries(names.map((n) => [n, api[n]]));
+  """ + _MADE_ROWS + """
+  const at = (city) => rows.find((r) => r.cityName === city).file;
+  const on = (down, up) => ({ state: 'on', traffic: { downRate: down, upRate: up } });
+  const made = {
+    first: [],
+    some: [
+      { file: at('Frankfurt'), port: 9101, relay: false, ...on(4200000, 380000) },
+      { file: at('Amsterdam'), port: 9102, relay: true, ...on(635000, 49000) },
+      { file: at('New York'), port: 9103, relay: true, ...on(0, 0) },
+      { file: at('Berlin'), port: 9104, relay: false, state: 'off' },
+      { file: at('Tokyo'), port: 9105, relay: false, state: 'failed',
+        error: 'It did not come up: this server turned your account away just now. Try another one.' },
+    ],
+    full: rows.slice(0, 12).map((r, i) => ({ file: r.file, port: i === 11 ? 54321 : 9101 + i,
+      relay: i %% 3 === 0, ...(i < 7 ? on(90000 * i * i, 9000) : { state: 'off' }) })),
+  };
+  let slots = made['%s'].map((s) => ({ known: true, ...s }));
+  const free = () => { let p = 9101; while (slots.some((s) => s.port === p)) p += 1; return p; };
+  const say = (more) => ({ ok: true, slots: slots.map((s) => ({ ...s })), mainPort: 8877,
+                           next: free(), ...more });
+  const no = (error) => ({ ok: false, error });
+  const set = (port, to) => { slots = slots.map((s) => (s.port === port ? { ...s, ...to } : s)); };
+  const wobble = () => { for (const s of slots) {
+    if (s.traffic && s.traffic.downRate) s.traffic.downRate *= 0.7 + Math.random() * 0.6; } };
+  api.multiList = async () => say({ max: 12, rows, relay: %s });
+  api.multiStatus = async () => { wobble(); return say(); };
+  api.multiAdd = async (file, port, relay) => {
+    const slot = { file, port: free(), relay, known: true, state: 'off' };
+    slots.push(slot);
+    return say({ slot });
+  };
+  api.multiPort = async (old, want) => {
+    if (slots.some((s) => s.port === Number(want))) return no(`${want} is already in the list.`);
+    if (!(Number(want) >= 1024 && Number(want) <= 65535)) return no('Use a port from 1024 to 65535.');
+    set(old, { port: Number(want), state: 'off', error: null });
+    return say({ port: Number(want) });
+  };
+  api.multiRelay = async (port, relay) => { set(port, { relay }); return say(); };
+  api.multiRemove = async (port) => { slots = slots.filter((s) => s.port !== port); return say(); };
+  api.multiStart = async (port) => {
+    await new Promise((r) => setTimeout(r, 400));
+    set(port, on(900000, 70000)); return say();
+  };
+  api.multiStop = async (port) => { set(port, { state: 'off', traffic: null }); return say(); };
+  api.multiStopAll = async () => {
+    slots = slots.map((s) => ({ ...s, state: 'off', traffic: null })); return say();
+  };
+})()"""
+
+
+def _multi(made, *steps, wait=0, relay=_EXPORT_RELAY):
+    """Multi connection with that list of ports, after those clicks."""
+    def enter(p):
+        _prefs(p)
+        p.do(_MULTI_STUB % (made, relay), 0.2)
+        p.click('.menu__row[data-goto="multi"]', 1.0 + wait)
+        for sel in steps:
+            p.click(sel, 0.5)
+
+    def leave(p):
+        p.do('showSettingsMenu()', 0.3)
+        p.do(_RELAY_UNSTUB, 0.1)
+        _shut_prefs(p)
+    return enter, leave
 
 
 def _own_proxy(p):
@@ -1374,9 +1427,14 @@ SCENES = [
     ('export-full', *_export('#xpNext', *(_export_add(n) for n in range(6, 13)),
                              '#xpNext', relay=_EXPORT_RELAY)),
     ('export-done', *_export('#xpNext', '#xpNext', '#xpGo')),
-    ('export-relay', *_relay_screen('export')),
-    ('export-relay-ws', *_relay_screen('export', ss=False)),
-    ('multi-relay', *_relay_screen('multi')),
+    ('export-relay', *_export_relay()),
+    ('export-relay-ws', *_export_relay(ss=False)),
+    ('multi-first', *_multi('first')),
+    ('multi-ports', *_multi('some', wait=5)),
+    ('multi-open', *_multi('some', '.mc__row[data-port="9104"] .mc__head')),
+    ('multi-open-on', *_multi('some', '.mc__row[data-port="9102"] .mc__head')),
+    ('multi-add', *_multi('some', '#mcOpen')),
+    ('multi-full', *_multi('full')),
     ('orb-lost', _orb_lost, None),
 ]
 
