@@ -670,7 +670,7 @@
       <div class="setgroup">
         <button class="menu__row" type="button" data-goto="servers">
           <svg class="ico menu__ico menu__ico--teal" aria-hidden="true"><use href="#i-mappin"/></svg>
-          <span class="menu__copy"><span class="menu__name">Servers</span><span class="menu__note">folder, pinning and pinging exits</span></span>
+          <span class="menu__copy"><span class="menu__name">Servers</span><span class="menu__note">which are quick, and how new ones are added</span></span>
           <span class="setrow__tag" id="setServersTag"></span><svg class="ico menu__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
         </button>
         <button class="menu__row" type="button" data-goto="export">
@@ -1646,271 +1646,90 @@
       </section>
     </section>
 
-    <section class="screen" data-screen="servers" hidden>
+    <!-- Servers: one question, how long you have. The ruler's stops are the
+         ways of choosing which servers are timed, and the number is what the
+         one under the handle takes. While it runs the same place counts down,
+         with a bar for each server. -->
+    <section class="screen xt tm" data-screen="servers" data-title="Servers" hidden>
+    <div class="mc__body tm__body" id="tmBody">
+      <p class="tm__big"><b id="tmNum">&mdash;</b> <span id="tmUnit"></span></p>
 
-
-
-
-
-    <!-- 5 · a folder in, a folder out, and the one decision in between.
-         Shaped as the route it describes rather than as another form: three
-         nodes on a line, which is what the operation is. -->
-    <p class="setcap"><span id="pinCap">PINNING</span></p>
-    <section class="pane scard sv" id="prefPin">
-      <p class="help" data-help-at="pinCap">A config you download points at a <b>hostname</b>,
-        and on a censored line that is the weak link: the resolver answers
-        with an address on your own network, OpenVPN dials it, and nothing
-        ever leaves the building. This asks over DoH instead, throws away the
-        forged answers and writes the address into the file. A hostname with
-        four addresses gives you four files.</p>
-      <!-- Which way the lookups go is chosen in Proxy, with the
-           rest of "which way out"; this line only says what it is now. -->
-      <p class="note snote" id="pinVia"></p>
-      <div class="srow">
-        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-layers"/></svg>
-        <span class="srow__copy"><b id="pinMaxCap">Addresses per name</b><small>a name with several gives a file each</small></span>
-        <span class="stepper">
-            <input class="field__in mono" id="pinMax" type="number"
-                   min="1" max="32" step="1" inputmode="numeric"
-                   aria-label="How many addresses to keep per config">
-            <span class="stepper__keys">
-              <button class="stepper__key" id="pinMaxUp" type="button"
-                      aria-label="One more">
-                <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
-              </button>
-              <button class="stepper__key" id="pinMaxDown" type="button"
-                      aria-label="One fewer">
-                <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
-              </button>
-            </span>
-          </span>
-      </div>
-      <div class="srow">
-        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-check"/></svg>
-        <span class="srow__copy"><b id="pinTestCap">Check each address</b><small>marks a dead one as it is written</small></span>
-        <p class="help" data-help-at="pinTestCap">Knock on each address once it is
-          written, so a dead one is marked here rather than found later. UDP
-          cannot be knocked on and says so.</p>
-        <button class="toggle" id="pinTest" type="button"
-                role="switch" aria-checked="true"><span></span></button>
-      </div>
-    </section>
-
-    <!-- 5½ · the light one. One exit per country, timed by how quickly its
-         proxy answers - what the list's Fastest first is made of. -->
-    <p class="setcap">PING</p>
-    <section class="pane scard sv" id="prefQuick">
-      <div class="srow">
-        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-bolt"/></svg>
-        <span class="srow__copy"><b id="quickTitle">The bolt on a country</b><small>the real ping, by hand</small></span>
-      </div>
-      <p class="help" data-help-at="quickTitle">The bolt signs in to a country's exits
-        with your account and times them, so what it shows is what connecting
-        will get. Each sign-in counts against the account, so it only asks the
-        exits that Testing servers (in the country list) found alive, a
-        few of each provider at a time. Run Testing servers first. The number
-        below is how many exits of one provider the handshake stage asks at
-        once; providers still run side by side.</p>
-      <div class="srow">
-        <span class="srow__copy"><b id="reachPerCap">At once, per provider</b></span>
-        <span class="help" data-help-at="reachPerCap">Fewer is gentler on your line, more is quicker.</span>
-        <span class="stepper">
-            <input class="field__in mono" id="reachPer" type="number"
-                   min="1" max="24" step="1" inputmode="numeric"
-                   aria-label="How many exits of one provider are tested at once">
-            <span class="stepper__keys">
-              <button class="stepper__key" id="reachPerUp" type="button"
-                      aria-label="One more">
-                <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
-              </button>
-              <button class="stepper__key" id="reachPerDown" type="button"
-                      aria-label="One fewer">
-                <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
-              </button>
-            </span>
-          </span>
-      </div>
-      <p class="note snote" id="reachPerSaid"></p>
-    </section>
-
-    <!-- 6 · the heavy one -->
-    <p class="setcap">TIMING</p>
-    <section class="pane scard sv" id="prefSweep">
-      <div class="srow">
-        <svg class="ico srow__ico" aria-hidden="true"><use href="#i-gauge"/></svg>
-        <span class="srow__copy"><b id="sweepTitle">Time the servers properly</b><small>orders the list by real handshakes</small></span>
-      </div>
-      <p class="help" id="sweepWhy" data-help-at="sweepTitle">Connects to each one for real, writes how long its
-        handshake took on the front of its name, and drops it again. That is the
-        number the list is ordered by, and the only way to know it. Your
-        connection goes down and up once per server, so reckon in minutes.</p>
-
-      <!-- Four decisions, and until now four open lists stacked on top of
-           each other: three routes, four groupings, a row of companies and a
-           field of sites, each with its own paragraph. All of it was on
-           screen and none of it was legible - somebody who came to change one
-           of the four had to read all four to find which.
-
-           So each one is shut, and each says its own answer. Reading the four
-           lines is reading what the run is about to do, which is the question
-           actually being asked at the moment you reach for Start. Open one
-           and the choice is exactly where it was. -->
-      <div class="folds" id="sweepFolds">
-
-      <section class="fold" data-fold="route">
-        <button class="fold__cap" type="button" aria-expanded="false">
-          <svg class="ico fold__ico" aria-hidden="true"><use href="#i-route"/></svg>
-          <span class="fold__what">Which leg to measure</span>
-          <span class="fold__now" id="routeNow">&mdash;</span>
-          <span class="fold__side" id="routeSide"></span>
-          <svg class="ico fold__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-        </button>
-        <div class="fold__body">
-          <!-- The route is the first choice because it changes what the rest
-               of the pane means. A time taken by dialling an exit from this
-               line. -->
-          <ul class="scope" id="sweepRoute">
-            <li><button class="scope__row" type="button" data-route="provider" aria-pressed="true">
-              <span class="scope__name">Straight at the exit</span>
-              <span class="scope__why">from this line · needs administrator</span>
-              <span class="scope__count">&mdash;</span></button></li>
-          </ul>
-          <p class="help" id="routeSaid" data-help-label="About this route"></p>
+      <div id="tmPlan">
+        <div class="tm__rule" id="tmRule" role="slider" tabindex="0" aria-label="How long it may take"
+             aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <div class="tm__bars" id="tmBars"></div>
+          <div class="tm__bars tm__bars--lit" id="tmLit"></div>
+          <i class="tm__grip"></i>
         </div>
-      </section>
+        <div class="tm__stops" id="tmStops"></div>
+        <p class="tm__what"><b id="tmWhat"></b><small id="tmOf"></small></p>
 
-      <section class="fold" data-fold="scope">
-        <button class="fold__cap" type="button" aria-expanded="false">
-          <svg class="ico fold__ico" aria-hidden="true"><use href="#i-layers"/></svg>
-          <span class="fold__what">How many of them</span>
-          <span class="fold__now" id="scopeNow">&mdash;</span>
-          <span class="fold__side" id="scopeSide"></span>
-          <svg class="ico fold__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-        </button>
-        <div class="fold__body">
-          <!-- The counts are the decision, so they sit on the choices rather
-               than in a sentence underneath them. -->
-          <ul class="scope" id="sweepScope">
-            <li><button class="scope__row" type="button" data-scope="all" aria-pressed="true">
-              <span class="scope__name">Every address</span>
-              <span class="scope__why">the whole folder</span>
-              <span class="scope__count">&mdash;</span></button></li>
-            <li><button class="scope__row" type="button" data-scope="location" aria-pressed="false">
-              <span class="scope__name">One per location</span>
-              <span class="scope__why">a hostname resolves to several, and you got a file for each</span>
-              <span class="scope__count">&mdash;</span></button></li>
-            <li><button class="scope__row" type="button" data-scope="company-location" aria-pressed="false">
-              <span class="scope__name">One per company, per location</span>
-              <span class="scope__why">HostRoyale in Paris says nothing about HostRoyale in Lisbon</span>
-              <span class="scope__count">&mdash;</span></button></li>
-            <li><button class="scope__row" type="button" data-scope="company" aria-pressed="false">
-              <span class="scope__name">One per company</span>
-              <span class="scope__why">the quickest answer to whose addresses still work</span>
-              <span class="scope__count">&mdash;</span></button></li>
-          </ul>
-        </div>
-      </section>
-
-      <section class="fold" data-fold="lords">
-        <button class="fold__cap" type="button" aria-expanded="false">
-          <svg class="ico fold__ico" aria-hidden="true"><use href="#i-building"/></svg>
-          <span class="fold__what">Who they are rented from</span>
-          <span class="fold__now" id="lordsNow">&mdash;</span>
-          <span class="fold__side" id="lordsSide"></span>
-          <svg class="ico fold__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-        </button>
-        <div class="fold__body">
-          <p class="help" data-help-label="Why by company">Being blocked is mostly a
-            property of the company rather than of the address &mdash; a site that
-            refuses the first M247 address usually refuses the rest. Pick none
-            and all of them are swept.</p>
-          <ul class="chips" id="sweepLords"></ul>
-          <p class="note" id="lordsSaid"></p>
-          <div class="pane__row" id="lookUpRow" hidden>
-            <button class="btn btn--quiet btn--auto" id="lookUpOwners" type="button">
-              <svg class="ico ico--sm" aria-hidden="true"><use href="#i-tower"/></svg>Look the rest up</button>
+        <div class="tm__rows">
+          <button class="tm__row tm__row--open" id="tmLordsRow" type="button" aria-expanded="false" aria-controls="tmLords">
+            <b>Companies</b><span class="tm__val" id="tmLordsVal"></span>
+            <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg></button>
+          <div class="tm__under" id="tmLords" hidden>
+            <p class="tm__note">The companies the addresses are rented from. A site that
+              refuses one address of a company often refuses the rest of them.</p>
+            <ul class="tm__chips" id="sweepLords"></ul>
+            <p class="tm__note" id="lordsSaid" role="status"></p>
           </div>
-        </div>
-      </section>
-
-      <section class="fold" data-fold="sites">
-        <button class="fold__cap" type="button" aria-expanded="false">
-          <svg class="ico fold__ico" aria-hidden="true"><use href="#i-globe"/></svg>
-          <span class="fold__what">Sites to check from each exit</span>
-          <span class="fold__now" id="sitesNow">&mdash;</span>
-          <span class="fold__side" id="sitesSide"></span>
-          <svg class="ico fold__chev" aria-hidden="true"><use href="#i-chev-down"/></svg>
-        </button>
-        <div class="fold__body">
-          <label class="field">
-            <input class="field__in mono" id="sweepSites" type="text"
-                   placeholder="chatgpt.com, youtube.com"
+          <button class="tm__row tm__row--open" id="tmSitesRow" type="button" aria-expanded="false" aria-controls="tmSites">
+            <b>Sites to open from each</b><span class="tm__val" id="tmSitesVal"></span>
+            <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg></button>
+          <div class="tm__under" id="tmSites" hidden>
+            <input class="tm__field" id="sweepSites" type="text" placeholder="chatgpt.com, youtube.com"
+                   aria-label="Sites to open from each server"
                    autocomplete="off" autocapitalize="off" spellcheck="false">
-          </label>
-          <p class="help" data-help-label="Why these sites">Cloudflare's rules are set per
-            customer, so <i>clean</i> is a statement about Cloudflare and not
-            about the web &mdash; an exit that serves it happily can still hand
-            you a challenge page on the one site you opened this for. Each name
-            here gets a folder of the servers that really served it.</p>
-          <ul class="chips" id="siteFolders" hidden></ul>
+            <p class="tm__note">Each site gets a folder of the servers that opened it.
+              <span id="siteFoldersCap" hidden>Pick one to connect only through those.</span></p>
+            <ul class="tm__chips" id="siteFolders" hidden></ul>
+          </div>
+          <div class="tm__row">
+            <span><b>Addresses kept per server</b><small>when new servers are added</small></span>
+            <span class="mc__stepper">
+              <button class="mc__step" id="pinMaxDown" type="button" aria-label="One fewer"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <input class="mc__field tm__count" id="pinMax" type="text" inputmode="numeric" maxlength="2"
+                     aria-label="Addresses kept per server">
+              <button class="mc__step" id="pinMaxUp" type="button" aria-label="One more"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </span>
+          </div>
+          <div class="tm__row">
+            <span><b id="pinTestCap">Check new addresses</b><small>marks the ones that do not answer</small></span>
+            <button class="toggle" id="pinTest" type="button" role="switch" aria-checked="true"
+                    aria-labelledby="pinTestCap"><span></span></button>
+          </div>
+          <div class="tm__row" id="prefQuick">
+            <span><b>Tested at once, per provider</b><small>by Test in the country list</small></span>
+            <span class="mc__stepper">
+              <button class="mc__step" id="reachPerDown" type="button" aria-label="One fewer"><svg class="ico" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <input class="mc__field tm__count" id="reachPer" type="text" inputmode="numeric" maxlength="2"
+                     aria-label="Tested at once, per provider">
+              <button class="mc__step" id="reachPerUp" type="button" aria-label="One more"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </span>
+          </div>
+          <p class="tm__note tm__saved" id="reachPerSaid" role="status"></p>
         </div>
-      </section>
-
       </div>
 
-      <div class="pane__go">
-        <div class="btn-shell">
-          <button class="spark" id="sweepGo" type="button" data-mode="idle">
-            <span class="spark__track">
-              <span class="spark__word" data-for="idle"
-                    ><b>S</b><b>t</b><b>a</b><b>r</b><b>t</b></span>
-              <span class="spark__word" data-for="running"
-                    ><b>T</b><b>e</b><b>s</b><b>t</b><b>i</b><b>n</b><b>g</b></span>
-              <!-- Running, this is also the way to stop, and a button that
-                   only ever says what it is doing never says that. Reaching
-                   for it is the moment to tell you. -->
-              <span class="spark__word" data-for="stop"
-                    ><b>S</b><b>t</b><b>o</b><b>p</b></span>
-            </span>
-          </button>
-        </div>
-        <!-- The browser's own number spinner is two grey nubs the size of a
-             thumbnail, drawn to its own taste and none of this page's. It is
-             turned off in the stylesheet and these two take its place. -->
-        <span class="cap-field">
-          <span class="cap-field__cap">stop after</span>
-          <span class="stepper">
-            <input class="field__in mono" id="sweepFirst" type="number"
-                   min="0" step="1" placeholder="all" inputmode="numeric"
-                   aria-label="Stop after this many servers">
-            <span class="stepper__keys">
-              <button class="stepper__key" id="sweepFirstUp" type="button"
-                      aria-label="One more">
-                <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
-              </button>
-              <button class="stepper__key" id="sweepFirstDown" type="button"
-                      aria-label="One fewer">
-                <svg class="ico" aria-hidden="true"><use href="#i-chev-down"/></svg>
-              </button>
-            </span>
-          </span>
-        </span>
+      <div id="tmRun" hidden>
+        <canvas class="tm__run" id="tmChart" aria-hidden="true"></canvas>
+        <p class="tm__lead" id="tmLead"></p>
+        <p class="tm__note tm__where" id="sweepWhere" hidden></p>
+        <ol class="tm__got" id="sweepTally"></ol>
       </div>
-
-      <p class="note" id="sweepSaid"></p>
-      <!-- "Seven came up" is only half an answer: seven files went somewhere,
-           and the window used to leave you to guess where. -->
-      <p class="path path--bare mono" id="sweepWhere" hidden></p>
-      <div class="meter" id="sweepMeter" hidden><i id="sweepBar"></i></div>
-      <ol class="tally" id="sweepTally" hidden></ol>
+    </div>
+    <section class="xt__tray" data-view="peek" aria-label="Timing">
+      <p class="note snote mc__said" id="sweepSaid" role="status" aria-live="polite"></p>
+      <button class="xt__btn" id="sweepGo" type="button">Start timing</button>
     </section>
-
 
     <!-- Folders are not chosen in the app any more (About shows where they
          are). The old controls stay, hidden, for the code that still
          enables and disables them. -->
     <div class="gone" hidden>
       <span class="pill" id="pinCount"></span>
+      <p id="pinVia"></p>
       <div class="sacts sgo">
         <div class="btn-shell">
           <button class="spark spark--pin" id="pinGo" type="button" data-mode="idle">
@@ -1933,10 +1752,9 @@
       <button id="resetFolder" type="button"></button>
       <button id="pinPick" type="button"></button>
       <button id="pinOutPick" type="button"></button>
-      <button id="sweepPick" type="button"></button>
       <p id="sweepFolder"></p>
     </div>
-        </section>
+    </section>
 
     <!-- The tray menu's switches, here as well: a setting only reachable by
          right-clicking an icon in the corner of the taskbar is one most

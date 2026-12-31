@@ -460,63 +460,6 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 
 .field__cap--free { margin-top: 14px; }
 
-/* Four ways to cut five hundred servers down, each with what it comes to.
-   A list rather than a segmented control: the count is the whole decision and
-   there is no room for four of them side by side in a 400px window. */
-.scope { list-style: none; margin-top: 2px; }
-.scope li + li { margin-top: 3px; }
-
-.scope__row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0 10px;
-  padding: 8px 10px;
-  text-align: left;
-  border-radius: 9px;
-  background: transparent;
-  box-shadow: inset 0 0 0 1px transparent;
-  transition: background var(--fade), box-shadow var(--fade);
-}
-.scope__row:hover { background: rgb(var(--wash) / 0.035); }
-.scope__row:disabled { opacity: 0.4; cursor: default; }
-.scope__row:disabled:hover { background: transparent; }
-/* Every position is stated. An item with a definite grid-row is placed before
-   the ones without, so leaving the count's column to auto had it take the
-   first one and push the name across - the row read "533 ....... Every
-   address", with the description wrapping in a column the width of a number. */
-.scope__name {
-  grid-column: 1; grid-row: 1;
-  font-size: 12px; color: var(--text-muted);
-}
-.scope__why {
-  grid-column: 1; grid-row: 2;
-  font-size: 10px; line-height: 14px; color: var(--text-off);
-}
-.scope__count {
-  grid-column: 2; grid-row: 1 / 3;
-  align-self: center; justify-self: end;
-  font-size: 12px; color: var(--text-off);
-  font-variant-numeric: tabular-nums;
-}
-
-.scope__row[aria-pressed='true'] {
-  background: rgb(var(--wash) / 0.05);
-  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.09),
-              inset 2px 0 0 var(--ok);
-}
-.scope__row[aria-pressed='true'] .scope__name { color: var(--text); }
-.scope__row[aria-pressed='true'] .scope__count { color: var(--ok); }
-
-
-
-/* Which of the named sites this server actually served. Ticks and crosses
-   rather than words: there is one line per server and the name has to keep
-   the room. */
-.tally__sites { flex: none; letter-spacing: 0.06em; }
-.tally__sites b { color: var(--ok); font-weight: 400; }
-.tally__sites s { color: var(--fail); text-decoration: none; }
-
 /* ------------------------------------------------- how far the test has got */
 
 /* A bar rather than a percentage on its own: the count is exact and the bar
@@ -2060,7 +2003,6 @@ canvas.blob__body {
 
 .sheet__body { padding: 4px 16px 16px; }
 
-
 .toggle {
   background: rgb(var(--wash) / 0.06);
   box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.12);
@@ -2102,7 +2044,6 @@ canvas.blob__body {
   --ink: #06281D;            /* text on jade */
   --swing: 500ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-
 
 /* ------------------------------------------------------------- connect */
 
@@ -2632,10 +2573,6 @@ canvas.blob__body {
 }
 .path--bare { margin: 0; padding: 0; background: none; box-shadow: none; font-size: 10px; }
 
-#sweepWhere { margin-top: 6px; color: var(--text-off); }
-#sweepWhere span { display: block; }
-#sweepWhere span + span { margin-top: 2px; }
-
 .note { font-size: 10px; line-height: 15px; color: var(--text-off); margin-top: 9px; }
 .note.is-bad { color: var(--fail); }
 .note.is-good { color: var(--ok); }
@@ -2793,180 +2730,6 @@ canvas.blob__body {
   transition: color var(--fade), background var(--fade);
 }
 .field__peek:hover { background: rgb(var(--wash) / 0.09); color: var(--text-muted); }
-
-
-/* ------------------------------------------------------- narrowing rows */
-
-.scope { list-style: none; }
-.scope li + li { margin-top: 2px; }
-
-.scope__row {
-  position: relative;
-  width: 100%;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0 10px;
-  padding: 8px 11px;
-  text-align: left;
-  border-radius: 9px;
-  background: transparent;
-  transition: background 200ms var(--ease);
-}
-.scope__row:hover:not(:disabled) { background: rgb(var(--wash) / 0.04); }
-.scope__row:disabled { opacity: 0.38; cursor: default; }
-
-/* The rail grows from nothing rather than appearing, which is what makes the
-   selection feel like it moved down the list instead of jumping. */
-.scope__row::before {
-  content: '';
-  position: absolute;
-  left: 0; top: 50%;
-  width: 2px; height: 0;
-  transform: translateY(-50%);
-  border-radius: 2px;
-  background: var(--ok);
-  transition: height 260ms var(--ease);
-}
-.scope__row[aria-pressed='true']::before { height: calc(100% - 14px); }
-
-.scope__name {
-  grid-column: 1; grid-row: 1;
-  font-size: 12px; color: var(--text-muted);
-  transition: color 200ms var(--ease);
-}
-.scope__why {
-  grid-column: 1; grid-row: 2;
-  font-size: 10px; line-height: 14px; color: var(--text-off);
-}
-.scope__count {
-  grid-column: 2; grid-row: 1 / 3;
-  align-self: center; justify-self: end;
-  font-size: 12px; color: var(--text-off);
-  font-variant-numeric: tabular-nums;
-  transition: color 200ms var(--ease);
-}
-.scope__row[aria-pressed='true'] { background: rgb(var(--wash) / 0.05); }
-.scope__row[aria-pressed='true'] .scope__name { color: var(--text); }
-.scope__row[aria-pressed='true'] .scope__count { color: var(--ok); }
-
-/* The number itself changed, so the number itself says so. */
-.scope__count.turned { animation: pop 220ms var(--ease); }
-
-/* ---------------------------------------------------------------- folds
-
-   A decision, shut, saying what it decided.
-
-   The sweep asks four questions and used to ask all four out loud at once:
-   three routes with a line of prose each, four groupings, a row of
-   companies, a field of sites. Nine hundred pixels of choices in a window
-   six hundred tall, every one of them the same weight, so the one you came
-   to change was somewhere in the middle of the ones you did not.
-
-   Shut, each is a line: what it is asking, in the dim caption, and the
-   answer under it in the bright one. Four lines is the whole run - which is
-   the question a person is actually asking by the time they reach Start, and
-   the one this pane could not answer before.
-
-   A .step wraps half a job that happens somewhere else. This wraps a choice
-   already made, so it is lighter than a step: no inner wall until it opens,
-   because four walled boxes in a column is the crowding again in a
-   different costume. */
-
-.folds { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; }
-
-.fold { border-radius: 10px; }
-.fold[data-open] {
-  background: rgb(0 0 0 / calc(0.22 * var(--shade)));
-  box-shadow: inset 0 0 0 1px rgb(var(--wash) / 0.045);
-}
-
-/* Two rows and four columns: the glyph and the chevron span both rows, the
-   caption sits above the answer, and the number keeps the right-hand column
-   so that four of these line up down the pane rather than each ending
-   wherever its own answer happens to stop. */
-.fold__cap {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 15px minmax(0, 1fr) auto 13px;
-  grid-template-rows: auto auto;
-  align-items: center;
-  gap: 1px 9px;
-  padding: 9px 11px;
-  text-align: left;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  cursor: pointer;
-  transition: background var(--fade);
-}
-.fold__cap:hover { background: rgb(var(--wash) / 0.035); }
-.fold[data-open] .fold__cap:hover { background: transparent; }
-
-.fold__ico {
-  grid-column: 1; grid-row: 1 / span 2;
-  width: 15px; height: 15px;
-  color: var(--text-off);
-}
-.fold__what {
-  grid-column: 2 / span 2; grid-row: 1;
-  font-size: 10px; line-height: 14px;
-  letter-spacing: 0.07em; text-transform: uppercase;
-  color: var(--text-off);
-}
-/* The answer, and the only bright thing on the line. Clipped rather than
-   wrapped: two of these can be long enough to take a second line, and a row
-   whose height depends on which route is chosen makes the column of four
-   jump every time one of them is answered. */
-.fold__now {
-  grid-column: 2; grid-row: 2;
-  min-width: 0;
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  font-size: 12px; line-height: 17px;
-  color: var(--text);
-}
-.fold__side {
-  grid-column: 3; grid-row: 2;
-  font-size: 11px; line-height: 17px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-off);
-}
-.fold__chev {
-  grid-column: 4; grid-row: 1 / span 2;
-  width: 13px; height: 13px;
-  color: var(--text-off);
-  transition: transform var(--enter);
-}
-.fold[data-open] .fold__chev { transform: rotate(180deg); }
-
-/* Shut is display:none rather than a height of zero: a collapsed box still
-   holds its contents in the layout, and the picker learned once already what
-   that costs. */
-.fold__body { display: none; }
-.fold[data-open] .fold__body {
-  display: block;
-  padding: 0 11px 11px;
-  animation: foldIn var(--enter) both;
-}
-@keyframes foldIn {
-  from { opacity: 0; transform: translateY(-4px); }
-  to   { opacity: 1; transform: none; }
-}
-
-/* Inside a fold the rhythm is the fold's. The lists arrive with their own
-   top margins from when they each sat under a heading of their own. */
-.fold__body > .scope { margin-top: 2px; }
-.fold__body > .field { margin-top: 0; }
-.fold__body > .pane__why--tight { margin-top: 8px; }
-.fold__body > .chips { margin-top: 9px; }
-.fold__body > .note { margin-top: 7px; }
-
-/* Open, the answer is in the list below rather than on the line, and saying
-   it twice makes the line read as a fifth choice. Gone rather than faded:
-   the row collapses and the space goes to the list, which is what was asked
-   for by opening it. */
-.fold[data-open] .fold__now,
-.fold[data-open] .fold__side { display: none; }
-
 /* --------------------------------------------------------------- chips
 
    One per company the addresses are rented from, and one per site the sweep
@@ -3160,12 +2923,6 @@ canvas.blob__body {
 
 /* ------------------------------------------------------------- the stepper */
 
-/* The browser's own number spinner is two grey nubs drawn to its own taste,
-   and at this size they are half the field. Off, and replaced with two
-   chevrons that belong to this page. */
-.cap-field { display: flex; align-items: center; gap: 8px; }
-.cap-field__cap { font-size: 10px; color: var(--text-off); }
-
 .stepper { position: relative; display: flex; }
 .stepper .field__in {
   width: 74px;
@@ -3245,13 +3002,6 @@ canvas.blob__body {
 }
 .tally__took { flex: none; color: var(--text-off); font-variant-numeric: tabular-nums; }
 .tally li[data-outcome='up'] .tally__took { color: var(--ok); }
-
-/* Ticks and crosses rather than words: one line per server, and the name has
-   to keep the room. */
-.tally__sites { flex: none; display: flex; gap: 3px; }
-.tally__sites .ico { width: 11px; height: 11px; stroke-width: 2.6; }
-.tally__sites .is-served { color: var(--ok); }
-.tally__sites .is-refused { color: var(--fail); opacity: 0.8; }
 
 /* -------------------------------------------------- fitting the old buttons */
 
@@ -3493,7 +3243,6 @@ canvas.blob__body {
   box-shadow: none;
 }
 .port .field__in:hover, .port .field__in:focus { background: none; box-shadow: none; }
-
 
 /* ----------------------------------------------------- a footnote with a switch */
 
@@ -5822,7 +5571,6 @@ canvas.blob__body {
 .quick__row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .quick__cap { flex: 1; display: grid; gap: 2px; font-size: 12px; color: var(--text); }
 .quick__sub { font-size: 10.5px; color: var(--text-off); }
-#prefQuick .note:empty { display: none; }
 
 /* ------------------------------------------------- a window made wide */
 
@@ -6973,7 +6721,7 @@ canvas.blob__body {
 #prefs .pane__glyph .ico { width: 18px; height: 18px; }
 #prefs .pane__title { font-size: 13.5px; font-weight: 600; }
 #prefs .pane__why { font-size: 11px; color: var(--text-off); }
-#prefs .step, #prefs .kv, #prefs .path, #prefs .tip, #prefs .fold {
+#prefs .step, #prefs .kv, #prefs .path, #prefs .tip {
   background: var(--set-card2); border: 0; border-radius: 10px;
 }
 #prefs .home-waylist, #prefs .qr { background: var(--set-card2); }
@@ -7121,7 +6869,6 @@ canvas.blob__body {
 #prefs .setgroup--panes .pane__glyph { display: none; }
 #prefs .setgroup--panes .pane__why { font-size: 11px; }
 /* routing: the proxy/tunnel answer belongs to the switch above it */
-
 
 /* appearance: the caption names the part, so its pane does not */
 #prefs .screen[data-screen="look"] > .pane .pane__glyph,
@@ -7909,8 +7656,6 @@ canvas.blob__body {
 #prefs .sv .spark[data-mode='running'], #prefs .sv .spark[data-mode='stop'] { background: var(--set-card2); color: var(--text); }
 #prefs .sv .spark:disabled { opacity: 0.45; }
 #prefs .sv .spark__word b { color: inherit; }
-#prefs .sv .cap-field { display: flex; align-items: center; gap: 8px; flex: none; }
-#prefs .sv .cap-field__cap { font-size: 11.5px; color: var(--text-off); }
 #prefs .stepper { display: inline-flex; align-items: center; height: 34px; border-radius: 9px; background: var(--set-card2); border: 0; }
 #prefs .stepper .field__in { width: 44px; height: 32px; border: 0; background: none; text-align: center; padding: 0; }
 #prefs .stepper__keys { display: grid; }
@@ -7919,22 +7664,9 @@ canvas.blob__body {
 #prefs .sv > .note { margin: 0; padding: 0 12px 12px; }
 #prefs .sv > .note:empty { display: none; }
 #prefs .sv > .meter, #prefs .sv > .tally, #prefs .sv > .chips, #prefs .sv > .path { margin: 0 12px 12px; }
-#prefs .sv .folds { margin: 0; border-top: 1px solid var(--set-line); }
-#prefs .sv .fold { margin: 0; border: 0; border-radius: 0; background: none; }
-#prefs .sv .fold + .fold { border-top: 1px solid var(--set-line); }
-#prefs .sv .fold__cap { padding: 12px; border: 0; border-radius: 0; background: none; }
-#prefs .sv .fold__cap:hover { background: var(--set-card2); }
-#prefs .sv .fold__what { font-size: 13.5px; font-weight: 600; color: var(--text); }
-#prefs .sv .fold__now { font-size: 11px; color: var(--text-off); }
-#prefs .sv .fold__ico { color: var(--set-teal); }
-#prefs .sv .fold__body { padding: 0 12px 12px; }
-#prefs .sv .scope__row { border-radius: 9px; background: var(--set-card2); border: 1.5px solid transparent; }
-#prefs .sv .scope__row[aria-pressed='true'] { border-color: var(--set-teal); }
 #prefs .sv .pill--quiet { color: var(--text-muted); }
 #prefs #aboutCard #folderCount:empty { display: none; }
 #prefs .srow__count { margin-left: 6px; font-size: 11px; font-weight: 500; color: var(--text-off); }
-#prefs .sv .fold__what { text-transform: none; letter-spacing: 0; }
-#prefs .sv .fold__cap { gap: 12px; }
 
 /* ==== The redesigned location list (Nov 2026), switched off: the list is
    back to the look it had before, by request. Every rule below is scoped
@@ -9040,7 +8772,6 @@ canvas.blob__body {
 }
 .favfoot__all:hover { text-decoration: underline; text-underline-offset: 3px; }
 
-
 /* ================================================== the upstream relay */
 
 /* The chip beside Change. Three states in one shape, the same width in each,
@@ -9597,3 +9328,104 @@ canvas.blob__body {
   white-space: nowrap; pointer-events: none;
   color: var(--was);
 }
+
+/* ==== Servers: how long you have ====
+   The number is the largest thing on the page and the ruler under it is how
+   it is changed. A run puts a bar for each server where the ruler was. */
+#prefs .tm { --dim: #33353b; }
+:root[data-theme='white'] #prefs .tm { --dim: #d3d6dc; }
+#prefs .tm [hidden] { display: none; }
+#prefs .tm__big { display: flex; align-items: baseline; gap: 12px; margin: 0 0 0 -5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#prefs .tm__big b { font-size: clamp(64px, 13vh, 100px); line-height: 1; font-weight: 600; letter-spacing: -0.05em; color: var(--text); }
+#prefs .tm__big span { font-size: 27px; line-height: 1.1; font-weight: 500; letter-spacing: -0.01em; color: var(--text-off); }
+
+#prefs .tm__rule {
+  --x: 0; position: relative; height: 82px; margin: 10px 0 0; cursor: ew-resize; touch-action: none;
+  outline: none; border-radius: 10px; user-select: none; -webkit-user-select: none;
+}
+#prefs .tm__bars { position: absolute; inset: 0 0 7px; display: flex; align-items: flex-end; justify-content: space-between; pointer-events: none; }
+#prefs .tm__bars i { width: 2.4px; border-radius: 1.2px; background: var(--dim); }
+#prefs .tm__bars--lit { clip-path: inset(0 calc(100% - var(--x) * 100%) 0 0); transition: clip-path var(--enter); }
+#prefs .tm__bars--lit i { background: var(--set-teal); }
+/* The ground's own colour round it, so no bar touches it. */
+#prefs .tm__grip {
+  position: absolute; top: 5px; bottom: 0; left: calc(var(--x) * (100% - 8px)); width: 8px; border-radius: 4px;
+  background: var(--text); outline: 4px solid var(--bg); transition: left var(--enter), transform var(--fade);
+}
+#prefs .tm__rule[data-drag='true'] :is(.tm__bars--lit, .tm__grip) { transition: none; }
+#prefs .tm__rule[data-drag='true'] .tm__grip { transform: scaleY(1.06); }
+#prefs .tm__rule:focus-visible .tm__grip { background: var(--set-teal); }
+#prefs .tm__stops { position: relative; height: 24px; margin-top: 4px; }
+#prefs .tm__stops button {
+  position: absolute; top: 0; height: 24px; padding: 0 2px; transform: translateX(-50%); white-space: nowrap;
+  font-size: 12.5px; color: var(--text-off); font-variant-numeric: tabular-nums; transition: color var(--fade);
+}
+#prefs .tm__stops button[data-edge='start'] { transform: none; }
+#prefs .tm__stops button[data-edge='end'] { transform: translateX(-100%); }
+#prefs .tm__stops button:hover { color: var(--text-muted); }
+#prefs .tm__stops button[data-on='true'] { color: var(--text); font-weight: 600; }
+#prefs .tm__what { margin: 16px 0 0; }
+#prefs .tm__what b { display: block; font-size: 18px; line-height: 25px; font-weight: 600; color: var(--text); }
+#prefs .tm__what small { display: block; font-size: 13.5px; line-height: 20px; color: var(--text-off); font-variant-numeric: tabular-nums; }
+
+#prefs .tm .mc__said { padding: 0; }
+#prefs .tm__rows { margin-top: 16px; }
+#prefs .tm__row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 50px;
+  padding: 5px 0; border-top: 1px solid var(--set-line); text-align: left;
+}
+#prefs .tm__row b { display: block; font-size: 14.5px; line-height: 19px; font-weight: 500; color: var(--text); transition: color var(--fade); }
+#prefs .tm__row small { display: block; font-size: 12.5px; line-height: 17px; color: var(--text-off); }
+#prefs .tm__row--open b { flex: none; }
+#prefs .tm__row--open:hover b { color: var(--set-teal); }
+#prefs .tm__val { flex: 1; min-width: 0; margin-right: -6px; text-align: right; font-size: 14px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#prefs .tm__val[data-on='true'] { color: var(--set-teal); }
+/* The green of a button is too light for words on white. */
+:root[data-theme='white'] #prefs :is(.tm__val[data-on='true'], .tm__opened .is-served) { color: #0a7a5f; }
+#prefs .tm__row--open .ico { flex: none; width: 14px; height: 14px; color: var(--text-off); transform: rotate(-90deg); transition: transform var(--fade); }
+#prefs .tm__row--open[aria-expanded='true'] .ico { transform: rotate(180deg); }
+#prefs .tm__count { width: 36px; padding: 0; }
+#prefs .tm__under { padding: 2px 0 14px; scroll-margin-bottom: 30px; }
+#prefs .tm__note { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--text-off); font-variant-numeric: tabular-nums; }
+#prefs .tm__note:empty { display: none; }
+#prefs .tm__note.is-bad { color: var(--fail); }
+#prefs .tm__chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; padding: 0; }
+#prefs .tm__chips li { min-width: 0; max-width: 100%; }
+#prefs .tm__chip {
+  display: flex; align-items: center; gap: 7px; max-width: 100%; height: 30px; padding: 0 10px; border-radius: 9px;
+  background: var(--set-card2); color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums;
+  transition: background var(--fade), color var(--fade), transform 60ms var(--ease);
+}
+#prefs .tm__chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#prefs .tm__chip em { flex: none; font-style: normal; color: var(--text-off); }
+#prefs .tm__chip:hover:not(:disabled) { color: var(--text); }
+#prefs .tm__chip:active:not(:disabled) { transform: scale(0.97); }
+#prefs .tm__chip[aria-pressed='true'], #prefs .tm__chip[aria-pressed='true']:hover { background: var(--set-teal); color: var(--set-ink); font-weight: 600; }
+#prefs .tm__chip[aria-pressed='true'] em { color: inherit; opacity: 0.72; }
+#prefs .tm__link { font-size: inherit; line-height: inherit; font-weight: 600; color: var(--text); }
+#prefs .tm__link:hover { color: var(--set-teal); }
+#prefs .tm__field {
+  width: 100%; height: 40px; margin-bottom: 10px; padding: 0 12px; border: 0; border-radius: 10px; outline: none;
+  background: var(--set-card2); color: var(--text); font: inherit; font-size: 14px;
+}
+#prefs .tm__field:focus { outline: 1.5px solid var(--set-teal); outline-offset: -1.5px; }
+
+/* a run */
+#prefs .tm__run { display: block; width: 100%; height: 82px; margin: 18px 0 0; }
+#prefs .tm__lead { margin: 12px 0 0; font-size: 13.5px; line-height: 20px; color: var(--text-off); font-variant-numeric: tabular-nums; }
+#prefs .tm__lead b { font-weight: 600; color: var(--text); }
+#prefs .tm__where { margin-top: 8px; overflow-wrap: anywhere; }
+#prefs .tm__where span { display: block; }
+#prefs .tm__got { list-style: none; margin: 16px 0 0; padding: 0; }
+#prefs .tm__got li { display: flex; align-items: center; gap: 12px; height: 40px; font-size: 14.5px; animation: tmGot var(--enter); }
+#prefs .tm__got li[data-again='true'] { animation: none; }
+@keyframes tmGot { from { opacity: 0; transform: translateY(-8px); } }
+#prefs .tm .tm__got .xp__flag { flex: none; width: 24px; height: 17px; }
+#prefs .tm__got span:not(.tm__opened) { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#prefs .tm__got em { flex: none; min-width: 58px; text-align: right; font-style: normal; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#prefs .tm__got li[data-up='false'] :is(span, em) { color: var(--text-off); }
+#prefs .tm__got li[data-up='false'] .xp__flag { opacity: 0.45; }
+#prefs .tm__opened { flex: none; display: flex; gap: 4px; }
+#prefs .tm__opened .ico { width: 14px; height: 14px; }
+#prefs .tm__opened .is-served { color: var(--set-teal); }
+#prefs .tm__opened .is-refused { color: var(--fail); }

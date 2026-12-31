@@ -174,12 +174,12 @@ private const val READ_MS = 1500L
 
 /** The page's largest type grows with the phone's font setting, but not past its column. */
 @Composable
-private fun figure(size: Dp): TextUnit = with(LocalDensity.current) { size.toSp() * fontScale.coerceIn(0.9f, 1.15f) }
+internal fun figure(size: Dp): TextUnit = with(LocalDensity.current) { size.toSp() * fontScale.coerceIn(0.9f, 1.15f) }
 
-private val tray get() = if (Tone.light) Tone.surface else Tone.control
+internal val tray get() = if (Tone.light) Tone.surface else Tone.control
 
 /** The colour of a tray carried on under the navigation bar, which the sheet keeps clear of. */
-private fun Modifier.toTheEdge(): Modifier = composed {
+internal fun Modifier.toTheEdge(): Modifier = composed {
     val under = WindowInsets.navigationBars.getBottom(LocalDensity.current)
     val color = tray
     drawBehind { drawRect(color, Offset(0f, size.height - 1f), Size(size.width, under + 1f)) }

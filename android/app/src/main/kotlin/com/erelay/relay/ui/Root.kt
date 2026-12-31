@@ -337,7 +337,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         Prefs(
             open = over == Over.PREFS, core = core, accounts = accounts, cards = cards,
             tunnel = tunnel, allowLan = allowLan, serverCount = serverCount,
-            countryCount = countries.size, pinPlan = pinPlan, pinRun = pinRun,
+            pinPlan = pinPlan, pinRun = pinRun,
             deadCount = dead.dead, asideCount = dead.aside,
             onClose = { over = Over.NONE; notice = "" },
             onAddAccount = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },

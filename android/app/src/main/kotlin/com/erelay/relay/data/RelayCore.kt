@@ -73,6 +73,9 @@ const val DEFAULT_PICK = "de"
 /** A name the core matches to no file: "offer nothing", where "" would mean everything. */
 private const val NOTHING = "\u0000none"
 
+/** A pool of the servers that opened one site: `site:chatgpt.com`. */
+const val SITE = "site:"
+
 /** The most of a Proton city's servers that are kept (core maxProtonPerCity). */
 const val PROTON_PER_MAX = 50
 
@@ -335,6 +338,12 @@ class RelayCore(private val app: Application) {
     private val _quickAt = MutableStateFlow(prefs.getLong("quickAt", 0L)) // quickKey() once the vantage is set
     /** When one exit per country was last timed, in epoch milliseconds; 0 for never. */
     val quickAt: StateFlow<Long> = _quickAt.asStateFlow()
+
+    private val _timePlan = MutableStateFlow(TimePlan())
+    val timePlan: StateFlow<TimePlan> = _timePlan.asStateFlow()
+
+    private val _timing = MutableStateFlow(TimeRun())
+    val timing: StateFlow<TimeRun> = _timing.asStateFlow()
 
     private val _reach = MutableStateFlow(ReachRun())
     val reach: StateFlow<ReachRun> = _reach.asStateFlow()
@@ -1055,8 +1064,8 @@ class RelayCore(private val app: Application) {
             Log.i(RelayVpnService.TAG, "nothing to read yet: ${e.message}")
         }
         var only: List<String>? = null
-        if (_source.value == "starred") {
-            val files = starredFiles(c)
+        if (_source.value != "all") {
+            val files = sourceFiles(c, _source.value)
             if (files.isNotEmpty()) only = files.lines().filter { it.isNotBlank() }
         }
         if (PROVIDERS.any { !providerOn(it) }) {
@@ -1106,6 +1115,15 @@ class RelayCore(private val app: Application) {
         }
     }
 
+    /** The servers a pool holds: the starred places, or `site:host`, those that opened a site. */
+    private fun sourceFiles(c: Client, key: String): String {
+        if (!key.startsWith(SITE)) return starredFiles(c)
+        // Of the ones still here: a server written down may have been re-pinned since.
+        val here = c.everythingFiles().lines().toSet()
+        return Relay.siteFiles(key.removePrefix(SITE)).lines()
+            .filter { it.isNotBlank() && it in here }.joinToString("\n")
+    }
+
     private fun counts(c: Client, files: String): JSONObject = try {
         JSONObject(c.countsJSON(files))
     } catch (e: Exception) {
@@ -1131,13 +1149,26 @@ class RelayCore(private val app: Application) {
                 "${starred.optInt("exits")} exits · only the places you picked out",
                 starred.optInt("places"))
         }
+        // One that opened a site is offered only while it is in use: they are
+        // picked in Settings, Servers, where each site is.
+        if (_source.value.startsWith(SITE)) {
+            val files = sourceFiles(c, _source.value)
+            val held = if (files.isBlank()) JSONObject() else counts(c, files)
+            if (held.optInt("exits") > 0) {
+                val host = _source.value.removePrefix(SITE)
+                rows += Source(_source.value, "Opens $host",
+                    "${held.optInt("exits")} exits · the ones $host opened from", held.optInt("places"))
+            }
+        }
         if (rows.none { it.key == _source.value }) _source.value = "all"
         return rows
     }
 
     suspend fun setSource(key: String): Said = withContext(io) {
-        if (key != "all" && key != "starred") return@withContext Said.no("There is nothing in that one.")
-        if (key == "starred" && starredFiles(catalogue()).isBlank()) {
+        if (key != "all" && key != "starred" && !key.startsWith(SITE)) {
+            return@withContext Said.no("There is nothing in that one.")
+        }
+        if (key != "all" && sourceFiles(catalogue(), key).isBlank()) {
             return@withContext Said.no("There is nothing in that one.")
         }
         prefs.edit().putString("source", key).apply()
@@ -1742,7 +1773,7 @@ class RelayCore(private val app: Application) {
             val c = catalogue()
             val only = when {
                 code != "auto" -> try { c.poolFiles(code) } catch (e: Exception) { "" }
-                _source.value == "starred" -> starredFiles(c)
+                _source.value != "all" -> sourceFiles(c, _source.value)
                 // A provider switched off: "everything" is the rest.
                 PROVIDERS.any { !providerOn(it) } -> c.everythingFiles().lines()
                     .filter { it.isNotBlank() && providerOn(providerOfFile(it)) }.joinToString("\n")
@@ -1849,6 +1880,7 @@ class RelayCore(private val app: Application) {
         val relayed = relayed() || vantageSet == "own proxy" || vantageSet == "first hop"
         val wait = if (relayed) maxOf(timeoutMs, if (code == QUICK) 6000L else 8000L) else timeoutMs
         if (_reach.value.running) return Said.no("A test is already running.")
+        if (_timing.value.running) return Said.no("The servers are being timed. Stop that first, in Settings → Servers.")
         if (otherVpn()) {
             return Said.no("Another VPN is on. Its tunnel would answer for every server - " +
                 "turn it off first.")
@@ -1983,6 +2015,149 @@ class RelayCore(private val app: Application) {
         _reach.update { if (it.running) it.copy(stopping = true) else it }
         scope.launch { try { catalogue().cancelReach() } catch (e: Exception) { } }
     }
+
+    // -- timing the servers ----------------------------------------------------------
+
+    /**
+     * The servers there are to time: all of them, whatever the list is
+     * narrowed to, but for the providers that are switched off.
+     */
+    private fun timingClient(): Client {
+        val c = Relay.newClient("", "")
+        for (name in PROVIDERS) usable(name)?.let { (user, password) -> c.setCredentials(name, user, password) }
+        try { c.load() } catch (e: Exception) { Log.i(RelayVpnService.TAG, "nothing to time yet: ${e.message}") }
+        return c
+    }
+
+    private fun timeSites() = prefs.getString("time:sites", "").orEmpty()
+    private fun timeChosen() = prefs.getString("time:chosen", "").orEmpty()
+
+    suspend fun refreshTimePlan() = withContext(io) { planTiming(timingClient()) }
+
+    private fun planTiming(c: Client): JSONObject {
+        val o = try {
+            JSONObject(c.timingPlan(prefs.getString("time:scope", "").orEmpty(), timeChosen(), timeSites()))
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        if (o.optBoolean("ok")) _timePlan.value = parseTimePlan(o)
+        return o
+    }
+
+    suspend fun setTimeScope(scope: String) = withContext(io) {
+        prefs.edit().putString("time:scope", scope).apply()
+        // The rest of the plan does not hang on it.
+        _timePlan.update { if (it.stops.any { s -> s.scope == scope }) it.copy(scope = scope) else it }
+    }
+
+    /** Only the servers at that company, or no longer only those. */
+    suspend fun flipCompany(name: String) {
+        val now = _timePlan.value.chosen
+        withContext(io) {
+            prefs.edit().putString("time:chosen", (if (name in now) now - name else now + name).joinToString("\n")).apply()
+        }
+        refreshTimePlan()
+    }
+
+    /** What was typed as the sites to open from each. Gives back the pieces that are none. */
+    suspend fun setTimeSites(text: String): List<String> {
+        val dropped = withContext(io) {
+            val o = JSONObject(Relay.splitSites(text))
+            fun of(key: String) = o.optJSONArray(key)?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
+            prefs.edit().putString("time:sites", of("kept").joinToString("\n")).apply()
+            of("dropped")
+        }
+        refreshTimePlan()
+        return dropped
+    }
+
+    /** Ask whose the addresses are that have no company yet. A minute, for a full list. */
+    suspend fun lookUpOwners(): Said = withContext(io) {
+        val c = timingClient()
+        val o = try { JSONObject(c.lookUpOwners()) } catch (e: Exception) { JSONObject() }
+        planTiming(c)
+        if (o.optBoolean("ok")) Said(true, "") else Said.no(o.optString("error", "The lookup did not answer."))
+    }
+
+    /** Why nothing can be timed now, or "". */
+    fun noTiming(): String = when {
+        (_conn.value.mode == Mode.ON || _conn.value.mode == Mode.BUSY) && !relayed() ->
+            "Disconnect first: through the tunnel, the times would be the tunnel's."
+        _timePlan.value.read && _timePlan.value.total == 0 ->
+            "No servers to time yet. Add an account in Settings → Accounts, or a folder of your own below."
+        else -> ""
+    }
+
+    /** Time the ones the ruler is on. */
+    fun startTiming(): Said {
+        val plan = _timePlan.value
+        val stop = plan.stops.getOrNull(plan.at) ?: return Said.no("No servers to time.")
+        noTiming().let { if (it.isNotEmpty()) return Said.no(it) }
+        if (_timing.value.running) return Said.OK
+        if (_reach.value.running) return Said.no("A test is already running.")
+        if (otherVpn()) {
+            return Said.no("Another VPN is on. Its tunnel would answer for every server - turn it off first.")
+        }
+        _timing.value = TimeRun(running = true, total = stop.count, minutes = stop.minutes,
+            startedAt = System.currentTimeMillis())
+        scope.launch {
+            val c = timingClient()
+            // A run takes longer than two of the providers' logins last.
+            val quick = listOf(Accounts.FIREFOX, Accounts.PROTON).filter { usable(it) != null }
+            fun renew() {
+                for (p in quick) {
+                    freshLogin(p)
+                    usable(p)?.let { (user, password) -> c.setCredentials(p, user, password) }
+                }
+            }
+            renew()
+            val kept = launch {
+                while (quick.isNotEmpty()) {
+                    delay(60_000)
+                    renew()
+                }
+            }
+            // Connected in the middle of it: the rest would be timed through the tunnel.
+            val watch = launch {
+                _conn.collect { if ((it.mode == Mode.ON || it.mode == Mode.BUSY) && !relayed()) cancelTiming() }
+            }
+            val o = if (_timing.value.stopping) JSONObject() else try {
+                JSONObject(c.timeServers(stop.scope, plan.chosen.joinToString("\n"), plan.sites.joinToString("\n"),
+                    object : ReachProgress {
+                        override fun onReach(payload: String) {
+                            // Stop pressed before the core had a run to stop.
+                            if (_timing.value.stopping) c.cancelReach()
+                            val p = try { JSONObject(payload) } catch (e: Exception) { return }
+                            _timing.update { it.copy(total = p.optInt("total", it.total), rows = it.rows + parseTimedRow(p)) }
+                        }
+                    }))
+            } catch (e: Exception) {
+                JSONObject().put("error", e.message ?: e.toString())
+            }
+            kept.cancel()
+            watch.cancel()
+            refreshList()
+            if (_timing.value.up > 0 && _sort.value != Sort.PING) setSort(Sort.PING)
+            refreshDead()
+            planTiming(c)
+            val why = o.optString("error").let {
+                if (it.startsWith(com.erelay.relay.Hop.FAULT)) com.erelay.relay.ui.hopSaid(it)
+                else if (it == "no-servers") "None of these servers has an account to sign in with."
+                else if (it == "busy") "A test is already running."
+                else it.replaceFirstChar(Char::uppercase).let { s -> if (s.isEmpty() || s.endsWith(".")) s else "$s." }
+            }
+            _timing.update { it.copy(running = false, stopping = false, done = it.rows.isNotEmpty(), error = why) }
+        }
+        return Said.OK
+    }
+
+    fun cancelTiming() {
+        _timing.update { if (it.running) it.copy(stopping = true) else it }
+        if (_timing.value.running) scope.launch { try { catalogue().cancelReach() } catch (e: Exception) { } }
+    }
+
+    /** What the last run found was looked at. */
+    fun timingSeen() = _timing.update { if (it.running) it else TimeRun() }
 
     suspend fun refreshDead() = withContext(io) {
         _dead.value = parseDead(try { catalogue().deadExitsJSON() } catch (e: Exception) { "{}" })

@@ -479,8 +479,13 @@ def install():
         return n
     guard.set_firefox = set_firefox
 
+    import signtest
     import sweep
     sweep.LIBRARY = 'resolve-ovpn-remote.sh'
+    # Windows connects each server with openvpn to time it; here they are
+    # signed in to, the way Relay reaches them on Linux.
+    sweep.Sweep = signtest.SignTest
+    sweep.look_up_owners = signtest.look_up_owners
     from lin import gproxy
     import pin
     pin.RUNS_HERE = True

@@ -184,6 +184,12 @@ func (c *Catalogue) cityOf(s Server) (key, name string) {
 	return CityKey(name), name
 }
 
+// PlaceOf is the name of the city an exit is in.
+func (c *Catalogue) PlaceOf(s Server) string {
+	_, name := c.cityOf(s)
+	return name
+}
+
 // In is every exit in one country, quickest-known first.
 func (c *Catalogue) In(country string) []Server {
 	country = Canon(country)

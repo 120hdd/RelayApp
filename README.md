@@ -201,7 +201,7 @@ The first run and connecting are the same as [on Windows](#first-run).
 
 - **Proxy** sets Ubuntu's own proxy setting. On Xfce, Chrome and its relatives do not look at it, and KDE keeps its proxy somewhere else: use **Tunnel** there.
 - **Tunnel** asks for your password when it connects.
-- **Internet only through Relay** and **Time the servers properly** are not there yet.
+- **Internet only through Relay** is not there yet.
 - Without a graphics card, in a virtual machine for one, the moving parts of the window are drawn more simply.
 
 ### From the terminal
