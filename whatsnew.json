@@ -19,7 +19,8 @@
       "Every program and every site can have a rule of its own in Settings, Routing: Relay, Direct (your own line) or Blocked. Everything else has one rule too. Your old split tunnel became rules by itself and does what it did.",
       "Relay can block ads and trackers. It is off until you turn it on in Settings, Routing. Ads inside YouTube and Instagram stay, because they come from the same place as the videos.",
       "If a page breaks with ads blocked, open What went where, then Blocked, and press Allow.",
-      "Torrent programs have a rule of their own. Set to Direct, the other people in a torrent see your real address. They can be blocked too."
+      "Torrent programs have a rule of their own. Set to Direct, the other people in a torrent see your real address. They can be blocked too.",
+      "The desktop widget sits on the desktop now, under your windows, instead of over them."
     ]
   },
   {

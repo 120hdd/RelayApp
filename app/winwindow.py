@@ -40,6 +40,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import os
 import sys
+import threading
 
 GWL_STYLE = -16
 GWL_EXSTYLE = -20
@@ -63,9 +64,12 @@ SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+SWP_ASYNCWINDOWPOS = 0x4000
 
 SW_SHOWNORMAL = 1
 
+HWND_TOP = 0
+HWND_BOTTOM = 1
 HWND_TOPMOST = -1
 HWND_NOTOPMOST = -2
 
@@ -73,6 +77,14 @@ MONITOR_DEFAULTTONULL = 0
 MONITOR_DEFAULTTONEAREST = 2
 
 SPI_GETWORKAREA = 0x0030
+
+WS_EX_TOPMOST = 0x00000008
+GW_HWNDPREV = 3
+EVENT_SYSTEM_FOREGROUND = 0x0003
+WINEVENT_OUTOFCONTEXT = 0x0000
+WM_QUIT = 0x0012
+WM_TIMER = 0x0113
+PM_NOREMOVE = 0x0000
 
 # uxtheme's dark mode, which has never been given names in a header and is
 # reached by ordinal. 135 is SetPreferredAppMode and 136 FlushMenuThemes on
@@ -171,6 +183,33 @@ if os.name == 'nt':
         wintypes.DWORD, ctypes.c_ubyte, wintypes.DWORD)
     _ShowWindow = _proto(_user32, 'ShowWindow', wintypes.BOOL, wintypes.HWND,
                          ctypes.c_int)
+    _GetWindow = _proto(_user32, 'GetWindow', wintypes.HWND, wintypes.HWND,
+                        wintypes.UINT)
+    _FindWindowExW = _proto(_user32, 'FindWindowExW', wintypes.HWND,
+                            wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR,
+                            wintypes.LPCWSTR)
+    _WINEVENTPROC = ctypes.WINFUNCTYPE(
+        None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+        wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+    _SetWinEventHook = _proto(
+        _user32, 'SetWinEventHook', wintypes.HANDLE, wintypes.DWORD,
+        wintypes.DWORD, wintypes.HMODULE, _WINEVENTPROC, wintypes.DWORD,
+        wintypes.DWORD, wintypes.DWORD)
+    _UnhookWinEvent = _proto(_user32, 'UnhookWinEvent', wintypes.BOOL,
+                             wintypes.HANDLE)
+    _GetMessageW = _proto(_user32, 'GetMessageW', ctypes.c_int,
+                          ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                          wintypes.UINT, wintypes.UINT)
+    _PeekMessageW = _proto(_user32, 'PeekMessageW', wintypes.BOOL,
+                           ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                           wintypes.UINT, wintypes.UINT, wintypes.UINT)
+    _PostThreadMessageW = _proto(
+        _user32, 'PostThreadMessageW', wintypes.BOOL, wintypes.DWORD,
+        wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    _SetTimer = _proto(_user32, 'SetTimer', ctypes.c_size_t, wintypes.HWND,
+                       ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p)
+    _KillTimer = _proto(_user32, 'KillTimer', wintypes.BOOL, wintypes.HWND,
+                        ctypes.c_size_t)
 
     try:
         if sys.getwindowsversion().build >= MENU_DARK_BUILD:
@@ -514,7 +553,7 @@ def overlay(hwnd, width, height, alpha=236, gap=8):
 
 
 def card(hwnd, width, height, at=None, gap=16):
-    """The desktop widget: a small card that floats over the other windows.
+    """The desktop widget: a small card on the desktop, under every window.
 
     Like the speed readout it has no frame and no taskbar button and takes
     no focus, but it can be pressed. `width` and `height` are in the 100%
@@ -544,9 +583,143 @@ def card(hwnd, width, height, at=None, gap=16):
         x, y = ((work.right - w - gap, work.bottom - h - gap) if work
                 else (gap, gap))
     rc = _onscreen(wintypes.RECT(x, y, x + w, y + h))
-    _SetWindowPos(hwnd, wintypes.HWND(HWND_TOPMOST), rc.left, rc.top, w, h,
+    _SetWindowPos(hwnd, wintypes.HWND(HWND_BOTTOM), rc.left, rc.top, w, h,
                   SWP_NOACTIVATE | SWP_FRAMECHANGED)
     return True
+
+
+def _desktop():
+    """The window the desktop's icons are in, or None while Explorer is not
+    running. Progman, or on Windows before 11 24H2 sometimes a WorkerW. Asked
+    each time: Explorer makes a new one when it starts again."""
+    for kind in ('Progman', 'WorkerW'):
+        top = None
+        while True:
+            top = _FindWindowExW(None, top, kind, None)
+            if not top:
+                break
+            if _FindWindowExW(top, None, 'SHELLDLL_DefView', None):
+                return top
+    return None
+
+
+def _step(hwnd, desktop, above, above_topmost):
+    """What the widget has to be put after to stand right on the desktop:
+    None when it already does. `above` is the window next above the desktop.
+    """
+    if not desktop:
+        return HWND_BOTTOM
+    if above == hwnd:
+        return None
+    # After a topmost window it would become one itself.
+    if not above or above_topmost:
+        return HWND_TOP
+    return above
+
+
+def settle(hwnd):
+    """The widget right above the desktop, and so under everything else.
+
+    One rule for both of the desktop's places. It is the last of all windows
+    until Show desktop (Win+D) brings it to the front of them, and a widget
+    left at the bottom is then behind the wallpaper (measured on 11 26300).
+
+    Never a child of the desktop, nor owned by it: that ties our input to
+    Explorer's, and a hang in one is a hang in both.
+    """
+    if not alive(hwnd):
+        return False
+    desktop = _desktop()
+    above = _GetWindow(desktop, GW_HWNDPREV) if desktop else None
+    after = _step(hwnd, desktop, above, bool(
+        above and _GetStyle(above, GWL_EXSTYLE) & WS_EX_TOPMOST))
+    if after is not None:
+        # Asynchronous: this is not the window's own thread, and must not
+        # wait on it.
+        _SetWindowPos(hwnd, wintypes.HWND(after), 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+                      | SWP_ASYNCWINDOWPOS)
+    return True
+
+
+class _Keeper(threading.Thread):
+    """Puts the widget back on the desktop whenever another window comes to
+    the front. Windows says when that is, so nothing is asked in between."""
+
+    # The word can come before the windows have moved: looked at again this
+    # many times, this many milliseconds apart.
+    AGAIN, EVERY = 8, 70
+
+    def __init__(self, hwnd):
+        super().__init__(name='widget-keeper', daemon=True)
+        self.hwnd = hwnd
+        self._ready = threading.Event()
+        self._id = 0
+
+    def run(self):
+        msg = wintypes.MSG()
+        # A thread has no queue to be told to stop through until it asks.
+        _PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
+        self._id = ctypes.windll.kernel32.GetCurrentThreadId()
+        self._ready.set()
+        left, timer = self.AGAIN, 0
+
+        def front(*_):
+            nonlocal left, timer
+            left = self.AGAIN
+            settle(self.hwnd)
+            if not timer:
+                timer = _SetTimer(None, 0, self.EVERY, None)
+
+        # Held here for as long as Windows may call it.
+        proc = _WINEVENTPROC(front)
+        hook = _SetWinEventHook(EVENT_SYSTEM_FOREGROUND,
+                                EVENT_SYSTEM_FOREGROUND, None, proc, 0, 0,
+                                WINEVENT_OUTOFCONTEXT)
+        try:
+            front()
+            while _GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message != WM_TIMER or not timer:
+                    continue
+                if not alive(self.hwnd):
+                    break
+                settle(self.hwnd)
+                left -= 1
+                if left <= 0:
+                    _KillTimer(None, timer)
+                    timer = 0
+        finally:
+            if timer:
+                _KillTimer(None, timer)
+            if hook:
+                _UnhookWinEvent(hook)
+
+    def stop(self):
+        if self._ready.wait(2):
+            _PostThreadMessageW(self._id, WM_QUIT, 0, 0)
+
+
+_keeper = None
+
+
+def keep_on_desktop(hwnd):
+    """The widget held on the desktop from now on, until let_go()."""
+    global _keeper
+    if not alive(hwnd):
+        return False
+    if _keeper and _keeper.is_alive() and _keeper.hwnd == hwnd:
+        return True
+    let_go()
+    _keeper = _Keeper(hwnd)
+    _keeper.start()
+    return True
+
+
+def let_go():
+    global _keeper
+    was, _keeper = _keeper, None
+    if was:
+        was.stop()
 
 
 def seat(hwnd):

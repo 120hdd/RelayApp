@@ -106,7 +106,7 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 - **Share this connection:** lets a phone or laptop on the same Wi-Fi use your computer's connection. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
 - **Connect when Relay opens** (off by default, in **Settings**, also on Android): Relay connects to the last place you picked as soon as you open it.
-- **Desktop widget** (off by default, in **Settings → Window**): a small card with the country's flag that stays over your other windows. Press the flag to connect or disconnect.
+- **Desktop widget** (off by default, in **Settings → Window**): a small card with the country's flag that sits on your desktop, under your windows. Press the flag to connect or disconnect.
 - **Leak protection** stops your browser from quietly revealing your real address. **Geo spoof** sets Windows' time zone to match the country you are connected to.
 
 When a new version is out, an **Update** button appears at the top of the window.

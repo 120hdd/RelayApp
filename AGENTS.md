@@ -125,6 +125,20 @@ package.
   `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
   network to break rather than this PC's.
 
+## The desktop widget
+
+It lies on the desktop, under every window: the user turned down one that
+floats over them.
+
+- Windows: `winwindow.settle` puts it right above the desktop's own window.
+  `HWND_BOTTOM` alone is not enough: Win+D brings the desktop to the front, and
+  the widget is then behind the wallpaper. `_Keeper` settles it again whenever
+  another window comes to the front.
+- Do not make it a child of Progman, or owned by it: that ties our input to
+  Explorer's, and a hang in one hangs both.
+- Linux: its type is NORMAL with keep-below. As UTILITY it lay over Relay's own
+  window. "Show desktop" there hides it with the rest.
+
 ## Routing rules
 
 A rule for each app and site, shown as Relay, Direct, Blocked and Off (`relay`,

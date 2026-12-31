@@ -229,7 +229,8 @@ OVERLAY_SIZE = (300, 30)
 OVERLAY_OPACITY = (40, 92, 100)     # least, default, most - in percent
 
 # The desktop widget (ui/widget.html): the country's flag with the connection
-# as a ring round it. A window of its own too, but one that is pressed.
+# as a ring round it. A window of its own too, but one that is pressed, and
+# that lies on the desktop, under the other windows.
 WIDGET_TITLE = APP_NAME + ' widget'
 WIDGET_SIZE = (224, 76)
 
@@ -1405,6 +1406,7 @@ class Api:
         with self._widget_lock:
             want = self._window_option('widget') and not self._leaving
             if not want:
+                winwindow.let_go()
                 if self._widget:
                     winwindow.show_quietly(winwindow.find(WIDGET_TITLE), False)
                 return
@@ -1414,7 +1416,7 @@ class Api:
                     js_api=WidgetApi(self),
                     width=WIDGET_SIZE[0], height=WIDGET_SIZE[1],
                     min_size=WIDGET_SIZE, frameless=True, easy_drag=False,
-                    on_top=True, focus=False, hidden=True, resizable=False,
+                    on_top=False, focus=False, hidden=True, resizable=False,
                     shadow=False, text_select=False, zoomable=False,
                     background_color='#000000')
 
@@ -1435,6 +1437,7 @@ class Api:
             if winwindow.card(hwnd, *WIDGET_SIZE,
                               at=self._settings.get('widgetAt')):
                 winwindow.show_quietly(hwnd, True)
+                winwindow.keep_on_desktop(hwnd)
 
     def _widget_start(self):
         try:
@@ -1444,6 +1447,7 @@ class Api:
 
     def _widget_gone(self):
         """With the main window: the last one open keeps the app running."""
+        winwindow.let_go()
         win, self._widget = self._widget, None
         if win:
             try:
