@@ -563,9 +563,15 @@ func protonExitKey(name string) string {
 // within the day, and one that answered yesterday is what people press Update
 // servers to be rid of.
 func protonKnown(reach map[string]ReachRec, stay, lost []string, now time.Time) map[string]ProtonRank {
+	return exitsKnown(reach, stay, lost, now, protonExitKey)
+}
+
+// exitsKnown is protonKnown for whichever provider's exits exitKey names.
+func exitsKnown(reach map[string]ReachRec, stay, lost []string, now time.Time,
+	exitKey func(string) string) map[string]ProtonRank {
 	newest := map[string]ReachRec{}
 	for name, rec := range reach {
-		key := protonExitKey(name)
+		key := exitKey(name)
 		if key == "" || rec.OK == nil {
 			continue
 		}
@@ -575,7 +581,7 @@ func protonKnown(reach map[string]ReachRec, stay, lost []string, now time.Time) 
 	}
 	gone := map[string]bool{}
 	for _, name := range lost {
-		gone[protonExitKey(name)] = true
+		gone[exitKey(name)] = true
 	}
 	out := map[string]ProtonRank{}
 	for key, rec := range newest {
@@ -594,7 +600,7 @@ func protonKnown(reach map[string]ReachRec, stay, lost []string, now time.Time) 
 		}
 	}
 	for _, name := range stay {
-		if key := protonExitKey(name); key != "" {
+		if key := exitKey(name); key != "" {
 			out[key] = ProtonRank{Level: protonStays}
 		}
 	}

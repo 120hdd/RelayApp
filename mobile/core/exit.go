@@ -78,6 +78,11 @@ func (e *Exit) authz() string {
 			return "Basic " + *v
 		}
 	}
+	if strings.HasSuffix(strings.ToLower(e.Name), bearSuffix) {
+		if v := bearLogin.Load(); v != nil {
+			return "Basic " + *v
+		}
+	}
 	return "Basic " + e.auth
 }
 

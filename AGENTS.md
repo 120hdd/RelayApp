@@ -62,6 +62,34 @@ Details and history: `note.md`, "Exit certificates".
   three a city for ever, blocked or not. `proton-offered.json` is what keeps
   it from going round the same two sets.
 
+## TunnelBear
+
+`app/tunnelbear.py` says how it works. `mobile/core/tunnelbear.go` is the same
+for the phone: change both together.
+
+- The exits are CONNECT proxies on 8080, whatever port the API writes beside
+  them, and `vpn_token` is both the username and the password.
+- Filtered lines cut the names of both its APIs while the exits answer. Each
+  has a second address on Amazon (`_HOSTS`, `bearHosts`): keep both. They do
+  answer Go's TLS client, so nothing here goes through `PlatformHttps.kt`.
+- The refresh token is replaced at every use: keep the new one before using
+  it, and never copy a session to a second device. For a TV the phone signs in
+  once more, as with Proton (`tvLogins` in `RelayCore.kt`).
+- A sign-in is one request for each press, never repeated by itself.
+- Which countries and towns an account gets is what TunnelBear's lists say
+  (`enabled`, `paidOnly`, `tier`), not a rule of ours. A place above the
+  account's tier is answered 401.
+- How much data a free account has is `data_limit_bytes`, not always 2 GB: one
+  had 2 and then 101 (2026-12-31). Never write the number in a sentence.
+- How long `vpn_token` lives is not known, so it is in `accounts.RENEWED` and
+  goes into no phone file. The phone asks for a new one every six hours of
+  use, and once a Connect when the exits turn the old one down (`askBear`).
+- Update servers asks about the account first: one paid for since has more
+  towns.
+- The country of an exit is in its file's name (`countryOfExit`), never the
+  first letters of its host: `ip-...` was read as a country called IP, and
+  Proton's `node-...` as Norway.
+
 ## Windscribe and its servers' names
 
 Whether a Windscribe server has to be named depends on the line. On one line in

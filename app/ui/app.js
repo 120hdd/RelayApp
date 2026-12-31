@@ -1296,7 +1296,7 @@ setInterval(paintWait, 1000);
 
 window.onFailed = (err) => {
   // A limit found is written onto the account too, and the roster shows it.
-  if (state.acctMoved || ['windscribe-limit', 'proton-plan'].includes(err.kind)) {
+  if (state.acctMoved || ['windscribe-limit', 'tunnelbear-limit', 'proton-plan'].includes(err.kind)) {
     state.acctMoved = false;
     acctRefresh();
   }
@@ -1341,6 +1341,9 @@ window.onFailed = (err) => {
     'windscribe-limit':
       (err.detail || '').replace(/^windscribe-limit:\s*/, '')
       || 'This Windscribe account has used up what it is allowed.',
+    'tunnelbear-limit':
+      (err.detail || '').replace(/^tunnelbear-limit:\s*/, '')
+      || 'This TunnelBear account has used up its free data.',
     'no-servers': 'No servers in that folder for that country.',
     // Every server here said 407, but servers elsewhere took the same
     // account a moment later: so it is this place, and the password is fine.
@@ -1382,6 +1385,11 @@ window.onFailed = (err) => {
       + 'connect again when they are ready.',
     'proton-pass': `Proton VPN gave no way in: ${(err.detail || '')
       .replace(/^proton-pass:\s*/, '')}`,
+    'no-tunnelbear-credentials':
+      'These are TunnelBear servers, and nobody is signed in to TunnelBear. '
+      + 'Sign in in Settings.',
+    'tunnelbear-pass': `TunnelBear gave no way in: ${(err.detail || '')
+      .replace(/^tunnelbear-pass:\s*/, '')}`,
     'cancelled': 'Cancelled.',
     'did-not-start': 'The connection opened but did not come up. Try once more.',
     // Not "try once more", because trying again is the one thing that cannot
@@ -2442,7 +2450,7 @@ const WAY_SAID = {
 
 
 /* Every provider the app knows, in the order they are shown. */
-const PROVIDER_KEYS = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton'];
+const PROVIDER_KEYS = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'tunnelbear'];
 
 /* Which ways out can work right now: a provider needs an account and its
    servers. */
@@ -4427,7 +4435,7 @@ const exportPane = (() => {
     if (!got.length && rows.length) say.push('No server matches. Try a country, a city or an address.');
     else if (!rows.length && !left.length) say.push('No servers yet. Add an account in Settings, Accounts, and its servers appear here.');
     if (left.length && (got.length || !rows.length)) {
-      say.push(`${who} servers are not listed: their pass runs out in minutes, so a file cannot hold it.`);
+      say.push(`${who} servers are not listed: their pass is replaced from time to time, so a file cannot hold it.`);
     }
     return say;
   }
@@ -7824,7 +7832,8 @@ const acct = {
 function acctBusy(on) {
   for (const id of ['acctSave', 'acctCancel', 'acctOther', 'acctUser',
                     'acctPass', 'acctTwo', 'acctLabel', 'wsRefresh',
-                    'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo', 'useProtonDo']) {
+                    'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo', 'useProtonDo',
+                    'useTunnelbearDo']) {
     const el = $(id);
     if (el) el.disabled = on;
   }
@@ -7876,7 +7885,7 @@ function acctPaint() {
       row.provider === 'windscribe' && row.signedIn && !row.usage ? 'signed in' : null,
       row.provider === 'nordvpn' && row.signedIn ? 'signed in' : null,
       row.provider === 'firefox' && row.signedIn ? 'signed in' : null,
-      row.provider === 'proton' && row.signedIn && !row.usage ? 'signed in' : null,
+      ['proton', 'tunnelbear'].includes(row.provider) && row.signedIn && !row.usage ? 'signed in' : null,
       row.hasPassword ? 'password remembered' : null,
     ].filter(Boolean).join(' · ') || 'not set up';
     who.append(name, sub);
@@ -8051,6 +8060,7 @@ function acctShowForm(on) {
   // Opened fresh or put away, a sign-in left waiting for its code is over.
   acctNo2fa();
   pvDrop();
+  tbDrop();
   if (!on) {
     shut(dlg);
     return;
@@ -8125,7 +8135,17 @@ const ACCT_HERO = {
     say: 'Your Proton username or email, and its password. A captcha comes next. If your line blocks Proton, connect Relay first: the sign-in and the captcha go through it. A free account gets the free servers.',
     user: 'Username or email', hint: 'the one you sign in to Proton with', go: 'Sign in',
   },
+  // Their email and password in our own form, and a code when they have two
+  // steps. No captcha.
+  tunnelbear: {
+    mark: '#i-tb',
+    say: 'Your TunnelBear email and password. A free account works too, with the data TunnelBear gives it.',
+    user: 'Email', hint: 'the one you sign in to TunnelBear with', go: 'Sign in',
+  },
 };
+
+/* The ones whose login is typed into this form. */
+const OUR_FORM = ['windscribe', 'proton', 'tunnelbear'];
 
 function acctSetProvider(which) {
   acct.provider = which;
@@ -8137,7 +8157,8 @@ function acctSetProvider(which) {
   $('acctHeroName').textContent = `Connect ${name}`;
   $('acctNewSay').textContent = spec.say;
   $('acctSafeTo').textContent = name;
-  $('acctSafeKept').hidden = which === 'proton';
+  $('acctSafeKept').hidden = ['proton', 'tunnelbear'].includes(which);
+  $('acctSafeSent').hidden = which !== 'tunnelbear';
   $('acctSafeProof').hidden = which !== 'proton';
   reword($('acctSave'), spec.go);
   // Surfshark's is a service credential off a web page; Windscribe's is the
@@ -8145,15 +8166,15 @@ function acctSetProvider(which) {
   // the right thing and being refused with no idea why.
   $('acctUserCap').textContent = spec.user;
   $('acctUser').placeholder = spec.hint;
-  // Two-factor is a login thing, and only these two are logins.
-  $('acctTwoWrap').hidden = !['windscribe', 'proton'].includes(which);
+  // Two-factor is a login thing, and only these are logins.
+  $('acctTwoWrap').hidden = !OUR_FORM.includes(which);
   // NordVPN takes its login on its own page. The link field comes back only
   // when the window could not be opened and the browser was used instead.
   nv.paste = false;
   // Firefox's has no link to fall back to, so its fields never come back.
   // Surfshark's come back for somebody who would rather paste the service
   // login - see sfManual.
-  const onTheirPage = !['windscribe', 'proton'].includes(which);
+  const onTheirPage = !OUR_FORM.includes(which);
   sf.manual = false;
   sf.need2fa = false;
   $('acctOther').hidden = which !== 'surfshark';
@@ -8366,14 +8387,17 @@ async function pvSignIn() {
 /* The password was right and a code is wanted: only the code is asked for. */
 function pvAsk2fa(on) {
   pv.need2fa = on;
-  if (acct.provider !== 'proton') return;
+  if (acct.provider === 'proton') askOnlyCode(on, 'from your authenticator app');
+}
+
+function askOnlyCode(on, from) {
   $('acctUserWrap').hidden = on;
   $('acctPassWrap').hidden = on;
   $('acctTwoWrap').hidden = false;
   $('acctTwoHint').hidden = on;
-  $('acctTwo').placeholder = on ? 'from your authenticator app' : 'only if it is on';
+  $('acctTwo').placeholder = on ? from : 'only if it is on';
   $('acctTwo').value = '';
-  reword($('acctSave'), on ? 'Continue with the code' : ACCT_HERO.proton.go);
+  reword($('acctSave'), on ? 'Continue with the code' : ACCT_HERO[acct.provider].go);
   if (on) { $('acctPass').value = ''; $('acctTwo').focus(); }
 }
 
@@ -8410,6 +8434,64 @@ $('pvCapDlg').addEventListener('cancel', (e) => {
   window.pywebview.api.protonCancel();
 });
 
+/* -- TunnelBear ---------------------------------------------------------- */
+
+/* The password, then a code when TunnelBear asks for one. One typed on the
+   form is sent once it is wanted. */
+const tb = { need2fa: false };
+
+async function tbSignIn() {
+  const api = window.pywebview.api;
+  const user = $('acctUser').value.trim();
+  const pass = $('acctPass').value;
+  const code = $('acctTwo').value.replace(/\s+/g, '');
+  if (tb.need2fa && !code) {
+    said($('acctNewSaid'), 'Type the code TunnelBear asks for.', 'bad');
+    $('acctTwo').focus();
+    return;
+  }
+  if (!tb.need2fa && !user) { said($('acctNewSaid'), 'Enter the email.', 'bad'); return; }
+  if (!tb.need2fa && !pass) { said($('acctNewSaid'), 'Enter the password.', 'bad'); return; }
+
+  busy($('acctSave'), true);
+  acctBusy(true);
+  said($('acctNewSaid'), 'Asking TunnelBear…', 'work');
+  let r;
+  try {
+    r = tb.need2fa ? await api.tunnelbearCode(code)
+      : await api.accountAdd('tunnelbear', $('acctLabel').value.trim(), user, pass);
+    if (r && r.need2fa && code && !tb.need2fa) r = await api.tunnelbearCode(code);
+  } catch (e) {
+    r = { ok: false, error: `${e?.message || e}` };
+  }
+  acctBusy(false);
+  busy($('acctSave'), false);
+  tbAskCode(!!(r && r.need2fa));
+  if (!r || !r.ok) {
+    said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
+      r && (r.cancelled || (r.need2fa && !code)) ? '' : 'bad');
+    return;
+  }
+  $('acctPass').value = '';
+  acctShowForm(false);
+  said($('acctSaid'), (r.spare ? `Added as a spare: ${r.label}.` : `Signed in and in use: ${r.label}.`)
+    + (r.limit ? ` ${r.limit}` : ''), r.limit ? 'bad' : 'good');
+  await acctRefresh();
+  await refreshPrefs();
+  prepareServers('tunnelbear');
+}
+
+function tbAskCode(on) {
+  tb.need2fa = on;
+  if (acct.provider === 'tunnelbear') askOnlyCode(on, 'from your app or their email');
+}
+
+function tbDrop() {
+  if (!tb.need2fa) return;
+  tbAskCode(false);
+  window.pywebview.api.tunnelbearCancel();
+}
+
 async function nvDone(r) {
   if (!r || !r.ok) {
     said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
@@ -8438,6 +8520,10 @@ $('acctSave').addEventListener('click', async () => {
   }
   if (acct.provider === 'proton') {
     await pvSignIn();
+    return;
+  }
+  if (acct.provider === 'tunnelbear') {
+    await tbSignIn();
     return;
   }
   if (acct.provider === 'surfshark' && !sf.manual) {
@@ -8868,6 +8954,22 @@ async function fetchProton(btn) {
   await refreshPrefs();
 }
 
+async function fetchTunnelbear(btn) {
+  busy(btn, true);
+  acctBusy(true);
+  said($('provSaid'), 'Asking TunnelBear…', 'work');
+  const r = await window.pywebview.api.tunnelbearServers();
+  acctBusy(false);
+  busy(btn, false);
+  if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
+  // Written pinned: the list carries each server's address.
+  said($('provSaid'), `${r.total} servers in ${r.countries} countries, ready to use`
+    + (r.written && r.kept ? `: ${r.kept} kept, ${r.written} new` : '')
+    + (r.unasked ? `; ${r.unasked} place${r.unasked === 1 ? '' : 's'} did not answer and stayed as before` : '')
+    + '.', 'good');
+  await refreshPrefs();
+}
+
 async function fetchWindscribe(btn) {
   busy(btn, true);
   acctBusy(true);
@@ -8904,7 +9006,7 @@ const PROV_DO = {
 
 /* The ones whose servers are written ready to connect to. Only Windscribe's
    are still fetched as names and pinned after. */
-const COME_PINNED = ['surfshark', 'nordvpn', 'firefox', 'proton'];
+const COME_PINNED = ['surfshark', 'nordvpn', 'firefox', 'proton', 'tunnelbear'];
 
 function provStep(has) {
   if (!has.account) return 'signin';
@@ -8943,7 +9045,8 @@ async function provDo(key, step, btn) {
     await (key === 'windscribe' ? fetchWindscribe(btn)
       : key === 'nordvpn' ? fetchNordvpn(btn)
         : key === 'firefox' ? fetchFirefox(btn)
-          : key === 'proton' ? fetchProton(btn) : fetchSurfshark(btn));
+          : key === 'proton' ? fetchProton(btn)
+            : key === 'tunnelbear' ? fetchTunnelbear(btn) : fetchSurfshark(btn));
     return;
   }
   // Pinned from here, with the way it looks names up taken from Settings ›
@@ -9151,7 +9254,7 @@ function showSettingsMenu() {
 /* One level up. A screen reached from inside another goes back to that one
    rather than to the menu: Other devices is opened from Connection. */
 const SCREEN_PARENT = { surfshark: 'accounts', windscribe: 'accounts', nordvpn: 'accounts',
-  firefox: 'accounts', proton: 'accounts',
+  firefox: 'accounts', proton: 'accounts', tunnelbear: 'accounts',
   addprov: 'accounts', apps: 'routing', sites: 'routing', iran: 'routing',
   report: 'about-this-copy' };
 function paintAddProv() {
@@ -9236,7 +9339,7 @@ for (const dlg of document.querySelectorAll('dialog.sheet')) {
    out of it - which throws away the session that took a captcha to get. */
 
 const PROVIDER_NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-  firefox: 'Firefox VPN', proton: 'Proton VPN' };
+  firefox: 'Firefox VPN', proton: 'Proton VPN', tunnelbear: 'TunnelBear' };
 
 /* The mark that stands for each provider wherever one has to be named in the
    space of a character. An initial was doing this job, and an initial is a
@@ -9245,7 +9348,7 @@ const PROVIDER_NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordv
    ones already in the sprite, monochrome, so they take the colour the tag is
    already given for how that provider is doing there. */
 const PROVIDER_MARK = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
-  proton: '#i-pv' };
+  proton: '#i-pv', tunnelbear: '#i-tb' };
 
 function providerMark(key, className) {
   const href = PROVIDER_MARK[key];
@@ -9318,7 +9421,7 @@ function paintUse(info) {
     get.disabled = !has.account;
     $('use' + cap + 'GetSay').textContent = !has.account ? 'add an account first'
       : !got ? 'none downloaded yet'
-        : key === 'proton' ? 'keeps the ones that answered lately, swaps the rest'
+        : ['proton', 'tunnelbear'].includes(key) ? 'keeps the ones that answered lately, swaps the rest'
           : 'download the newest list';
     const pinRow = $('use' + cap + 'Pin');
     pinRow.hidden = COME_PINNED.includes(key);
@@ -11133,7 +11236,8 @@ async function prepareServers(provider) {
     : provider === 'nordvpn' ? window.pywebview.api.nordvpnServers()
       : provider === 'firefox' ? window.pywebview.api.firefoxServers()
         : provider === 'proton' ? window.pywebview.api.protonServers()
-          : window.pywebview.api.surfsharkServers());
+          : provider === 'tunnelbear' ? window.pywebview.api.tunnelbearServers()
+            : window.pywebview.api.surfsharkServers());
   if (!got || !got.ok) { setupFail(got && got.error); return false; }
   setupAt('servers', 'done');
 
@@ -11144,7 +11248,7 @@ async function prepareServers(provider) {
     setupAt('pinning', 'done');
     await refreshPrefs();
     $('setupTitle').textContent = 'Ready';
-    $('setupDetail').textContent = ['firefox', 'proton'].includes(provider)
+    $('setupDetail').textContent = ['firefox', 'proton', 'tunnelbear'].includes(provider)
       ? `${got.total} ${got.tier === 'free' ? 'free ' : ''}servers in ${got.countries} countries`
       : got.cities ? `${got.total} servers in ${got.cities} cities`
         : `${got.pin.written + got.pin.kept} servers`;

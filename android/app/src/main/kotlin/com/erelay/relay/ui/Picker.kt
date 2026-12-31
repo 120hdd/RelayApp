@@ -650,7 +650,7 @@ private fun Counts(cities: Int, ips: Int) {
 }
 
 /** The order the marks stand in, the desktop's. A provider this app has not been taught goes last. */
-private val MARKS = listOf("surfshark", "windscribe", "nordvpn", "firefox", "proton")
+private val MARKS = listOf("surfshark", "windscribe", "nordvpn", "firefox", "proton", "tunnelbear")
 
 /** Which marks a country shows, and how many more it has: four fit, and from five on it is three and a number. */
 internal fun marksOf(by: Map<String, Int>): Pair<List<String>, Int> {
@@ -762,6 +762,7 @@ private fun ProviderMark(provider: String, tally: Tally) {
         "nordvpn" -> Icon(Glyph.nordvpn, "NordVPN", Modifier.size(17.dp), tint = c)
         "firefox" -> Icon(Glyph.firefox, "Firefox VPN", Modifier.size(17.dp), tint = c)
         "proton" -> Icon(Glyph.proton, "Proton VPN", Modifier.size(16.dp), tint = c)
+        "tunnelbear" -> Icon(Glyph.tunnelbear, "TunnelBear", Modifier.size(17.dp), tint = c)
         else -> Text(provider.take(1).uppercase(),
             style = Type.mono.copy(fontSize = 10.sp, color = c, fontWeight = FontWeight.Medium))
     }

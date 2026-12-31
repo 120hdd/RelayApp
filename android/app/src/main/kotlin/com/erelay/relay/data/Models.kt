@@ -129,11 +129,15 @@ data class Conn(
     val total: Int = 0,
     val exitAddress: String = "",
     val exitName: String = "",
+    /** The exit's config, which is what says the country it is sold as. */
+    val exitFile: String = "",
     val exitProvider: String = "",
     val since: Long = 0,
     /** The core's own word for why, when it failed: all-refused, no-servers... */
     val failure: String? = null,
-)
+) {
+    val exitCountry: String get() = countryOfExit(exitFile, exitName)
+}
 
 data class Traffic(
     val live: Boolean = false,

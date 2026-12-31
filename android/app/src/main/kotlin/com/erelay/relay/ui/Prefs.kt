@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.offset
 import com.erelay.relay.data.LISTED_PINNED
+import com.erelay.relay.data.KEEPS_WORKING
 import com.erelay.relay.data.PROTON_PER_MAX
 import com.erelay.relay.data.PROVIDERS
 import androidx.compose.ui.text.font.FontWeight
@@ -218,7 +219,7 @@ private fun Menu(
     }
     SetCap("Connection")
     SetGroup {
-        SRow(Screen.ACCOUNTS.title, "Surfshark, Windscribe, NordVPN, Firefox and Proton VPN", Glyph.user,
+        SRow(Screen.ACCOUNTS.title, "Surfshark, Windscribe, NordVPN, Firefox, Proton VPN and TunnelBear", Glyph.user,
             tag = if (accounts.isNotEmpty()) "${accounts.size}" else null, tagTeal = true) { go(Screen.ACCOUNTS) }
         RowLine()
         SRow(Screen.ROUTING.title, Screen.ROUTING.note, Glyph.route) { go(Screen.ROUTING) }
@@ -628,7 +629,7 @@ private fun ProviderPage(
     SetGroup {
         SRow(if (card.servers == 0 && card.waiting == 0) "Get servers" else "Update servers",
             when {
-                busy != "servers" -> if (provider == Accounts.PROTON && card.servers > 0)
+                busy != "servers" -> if (provider in KEEPS_WORKING && card.servers > 0)
                     "keeps the ones that answered lately, swaps the rest" else if (provider in LISTED_PINNED)
                     "download the newest list" else "download the newest list, pinned as it comes"
                 run.running -> "pinning ${run.done} of ${run.total}…"
@@ -801,7 +802,7 @@ private fun AccountLine(a: Account, brand: Color, onUse: () -> Unit, onRemove: (
                 Spacer(Modifier.width(6.dp))
                 // "Free · 3.2 of 10 GB used" or "Pro" for Windscribe, "Free" or
                 // the plan's name for Proton VPN: which server list it gets.
-                Text(listOfNotNull(a.username.takeIf { a.label.isNotEmpty() },
+                Text(listOfNotNull(a.username.takeIf { a.label.isNotEmpty() && a.label != it },
                     a.usage.takeIf { it.isNotEmpty() },
                     when {
                         a.usage.isNotEmpty() && a.signedIn -> null

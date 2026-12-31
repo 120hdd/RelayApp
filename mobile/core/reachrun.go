@@ -108,10 +108,14 @@ var (
 	}
 	ping1 = func(s Server, timeout time.Duration) error {
 		// Proton's machines are asked where their proxy is, by name: they
-		// hang up on a handshake without one.
+		// hang up on a handshake without one. TunnelBear's too: whether they
+		// have anything on 443 is not known.
 		at, name := net.JoinHostPort(s.Addr, "443"), ""
+		if s.Provider == "proton" || s.Provider == "tunnelbear" {
+			at = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort()))
+		}
 		if s.Provider == "proton" {
-			at, name = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort())), s.Name
+			name = s.Name
 		}
 		if via := reachVia(); via != nil {
 			return atServer(helloThrough(via, at, name, timeout))

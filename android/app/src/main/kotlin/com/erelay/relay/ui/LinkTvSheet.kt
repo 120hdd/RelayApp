@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.data.Account
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
+import com.erelay.relay.data.TV_OWN_LOGIN
 import com.erelay.relay.link.LinkAddress
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
@@ -38,8 +39,8 @@ import kotlinx.coroutines.launch
 fun LinkTvSheet(
     to: LinkAddress?, core: RelayCore, accounts: List<Account>,
     onAdd: () -> Unit,
-    /** Proton's sign-in for the TV: it answers in [RelayCore.tvProton]. */
-    onProton: () -> Unit,
+    /** A provider's own sign-in for the TV: it answers in [RelayCore.tvLogins]. */
+    onOwn: (String) -> Unit,
     /** A sign-in is open over this: Back is its own. */
     covered: Boolean,
     onClose: () -> Unit,
@@ -49,21 +50,21 @@ fun LinkTvSheet(
     if (to != null) last = to
     val scope = rememberCoroutineScope()
     var off by remember { mutableStateOf(emptySet<String>()) }
-    var withProton by remember { mutableStateOf(true) }
+    var offOwn by remember { mutableStateOf(emptySet<String>()) }
     var sites by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf<Said?>(null) }
     LaunchedEffect(to) {
-        if (to != null) { off = emptySet(); withProton = true; sites = true; busy = false; said = null }
+        if (to != null) { off = emptySet(); offOwn = emptySet(); sites = true; busy = false; said = null }
         core.linking(to != null)
     }
     DisposableEffect(Unit) { onDispose { core.linking(false) } }
-    // Proton replaces a sign-in's tokens each time they are used, so a copy on
-    // the television and this phone's would put each other out: the TV gets one
-    // of its own, made here.
-    val proton by core.tvProton.collectAsStateWithLifecycle()
-    LaunchedEffect(proton) { if (proton != null) withProton = true }
-    val usable = accounts.filter { it.signedIn && it.provider != com.erelay.relay.Accounts.PROTON }
+    // These replace a sign-in's tokens as they are used, so a copy on the
+    // television and this phone's would put each other out: the TV gets one of
+    // its own, made here.
+    val own by core.tvLogins.collectAsStateWithLifecycle()
+    LaunchedEffect(own) { offOwn = offOwn intersect own.keys }
+    val usable = accounts.filter { it.signedIn && it.provider !in TV_OWN_LOGIN }
     val chosen = usable.map { it.id }.toSet() - off
     val tv = last?.name?.ifEmpty { null } ?: "your TV"
     val done = said?.ok == true
@@ -82,7 +83,7 @@ fun LinkTvSheet(
             return@Sheet
         }
         // Send stood here grey, with nothing to say what it was waiting for.
-        val none = usable.isEmpty() && proton == null
+        val none = usable.isEmpty() && own.isEmpty()
         Text(if (none) "Relay on this phone is not signed in to anything yet, so there is nothing to send. Sign in " +
             "to an account first. The TV's code lasts five minutes: if it runs out meanwhile, scan the new one."
             else "Relay on the TV will sign in with what you send, the way this phone does. It goes " +
@@ -95,27 +96,30 @@ fun LinkTvSheet(
                     iconTint = brandColor(a.provider),
                     on = a.id in chosen, enabled = !busy, onSwitch = { on -> off = if (on) off - a.id else off + a.id })
             }
-            if (usable.isNotEmpty()) RowLine()
-            val given = proton
-            if (given != null) SRow("Proton VPN", given.name, brandMark("proton"), iconTint = brandColor("proton"),
-                on = withProton, enabled = !busy, onSwitch = { withProton = it })
-            else SRow("Proton VPN", "needs a separate sign-in for the TV", brandMark("proton"), iconTint = brandColor("proton")) {
-                if (!busy) onProton()
+            TV_OWN_LOGIN.forEachIndexed { i, p ->
+                if (i > 0 || usable.isNotEmpty()) RowLine()
+                val given = own[p]
+                if (given != null) SRow(providerName(p), given.name, brandMark(p), iconTint = brandColor(p),
+                    on = p !in offOwn, enabled = !busy, onSwitch = { on -> offOwn = if (on) offOwn - p else offOwn + p })
+                else SRow(providerName(p), "needs a separate sign-in for the TV", brandMark(p), iconTint = brandColor(p)) {
+                    if (!busy) onOwn(p)
+                }
             }
             if (!none) {
                 RowLine()
                 SRow("Sign in to another", null, Glyph.plus) { if (!busy) onAdd() }
             }
         }
-        if (proton == null) SaidLine("Proton VPN keeps a sign-in on one device only, so the TV needs its own, even if this " +
-            "phone is signed in. You do it once, here on the phone. The other accounts are sent as they are.")
+        if (TV_OWN_LOGIN.any { it !in own }) SaidLine("Proton VPN and TunnelBear keep a sign-in on one device only, so " +
+            "the TV needs its own, even if this phone is signed in. You do it once, here on the phone. The other " +
+            "accounts are sent as they are.")
         SetCap("With them")
         SetGroup {
             SRow("Routing rules", "ads, Iranian sites and your own sites, not the apps", Glyph.route,
                 on = sites, enabled = !busy, onSwitch = { sites = it })
         }
         Spacer(Modifier.height(20.dp))
-        val anything = chosen.isNotEmpty() || (withProton && proton != null)
+        val anything = chosen.isNotEmpty() || (own.keys - offOwn).isNotEmpty()
         if (none) Btn("Sign in to an account", onAdd, Modifier.fillMaxWidth().height(52.dp), strong = true, enabled = !covered)
         else Btn(if (busy) "Sending…" else if (!anything) "Turn on an account to send" else "Send to $tv", {
             val at = to
@@ -123,7 +127,7 @@ fun LinkTvSheet(
                 busy = true
                 said = null
                 scope.launch {
-                    said = core.linkSend(at, chosen, sites, withProton)
+                    said = core.linkSend(at, chosen, sites, own.keys - offOwn)
                     busy = false
                 }
             }

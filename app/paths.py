@@ -405,6 +405,9 @@ FIREFOX_PROXY_PORT = 2499
 # and it is read from the exit's config.
 PROTON_PROXY_SUFFIX = '.protonvpn.net'
 PROTON_PROXY_PORT = 4443
+# TunnelBear's, all on one port (app/tunnelbear.py).
+TUNNELBEAR_PROXY_SUFFIX = '.lazerpenguin.com'
+TUNNELBEAR_PROXY_PORT = 8080
 _REMOTE_PORT = re.compile(r'^remote\s+\S+\s+(\d{1,5})\s*$', re.MULTILINE)
 
 
@@ -423,6 +426,8 @@ def exit_port(host, config=None):
         return NORD_PROXY_PORT
     if host.endswith(FIREFOX_PROXY_SUFFIX):
         return FIREFOX_PROXY_PORT
+    if host.endswith(TUNNELBEAR_PROXY_SUFFIX):
+        return TUNNELBEAR_PROXY_PORT
     return 443
 
 

@@ -665,6 +665,7 @@ import firefox                                               # noqa: E402
 import firefoxwindow                                         # noqa: E402
 import proton                                                # noqa: E402
 import protonwindow                                          # noqa: E402
+import tunnelbear                                            # noqa: E402
 from engine import Engine                                    # noqa: E402
 
 # Why the proxy the exits are reached through cannot be used, by
@@ -862,6 +863,7 @@ class Api:
         self._fx_window = None
         self._pv_window = None
         self._pv_pending = None
+        self._tb_pending = None
         # A Surfshark one: whether its window is up, and the token waiting
         # for a two-factor code when the account wants one.
         self._ss_signing = False
@@ -966,6 +968,7 @@ class Api:
         out[accounts.NORDVPN] = 0
         out[accounts.FIREFOX] = 0
         out[accounts.PROTON] = 0
+        out[accounts.TUNNELBEAR] = 0
         return out
 
     def _usable_providers(self):
@@ -1075,6 +1078,8 @@ class Api:
             return firefox.forget()
         if provider == accounts.PROTON:
             return proton.forget()
+        if provider == accounts.TUNNELBEAR:
+            return tunnelbear.forget()
         gone = []
         try:
             os.remove(paths.AUTH_FILE)
@@ -2601,6 +2606,12 @@ class Api:
             except (proton.ApiError, OSError) as e:
                 return str(e)
             return None
+        if account['provider'] == accounts.TUNNELBEAR:
+            try:
+                tunnelbear.activate(password)
+            except (tunnelbear.ApiError, OSError) as e:
+                return str(e)
+            return None
         if account['provider'] == accounts.FIREFOX:
             if not password:
                 return ('That Firefox VPN account has no sign-in stored - '
@@ -2655,6 +2666,8 @@ class Api:
                              'page - press Sign in with Firefox.'}
         if provider == accounts.PROTON:
             return self.protonSignIn(label, username, password)
+        if provider == accounts.TUNNELBEAR:
+            return self.tunnelbearSignIn(label, username, password)
         if not username:
             return {'ok': False, 'error': 'Enter the username.'}
         if not password:
@@ -2696,6 +2709,8 @@ class Api:
         out['refetch'] = self._other_list(account)
         if account['provider'] == accounts.WINDSCRIBE:
             out['limit'] = windscribe.limit_said(account.get('plan')) or ''
+        if account['provider'] == accounts.TUNNELBEAR:
+            out['limit'] = tunnelbear.limit_said(tunnelbear.plan_of()) or ''
         return out
 
     def _other_list(self, account):
@@ -2718,6 +2733,8 @@ class Api:
             return {'ok': False, 'error': 'No such account.'}
         if gone['provider'] == accounts.PROTON and held['proxy'][1]:
             proton.sign_out(held['proxy'][1])
+        if gone['provider'] == accounts.TUNNELBEAR and held['proxy'][1]:
+            tunnelbear.sign_out(held['proxy'][1])
         # Whatever took over as active for that provider has to be written
         # out, or the file on disk still holds the account just removed.
         left = accounts.active(gone['provider'])
@@ -2916,19 +2933,22 @@ class Api:
             most, used = plan.get('max') or 0, plan.get('used') or 0
             if most <= 0 or used < self.WS_WARN_AT * most:
                 return
-            today = time.strftime('%Y-%m-%d')
-            warned = getattr(self, '_ws_warned', {})
-            if warned.get(account['id']) == today:
-                return
-            warned[account['id']] = today
-            self._ws_warned = warned
-            self._emit('Notice', {
-                'text': (f"Windscribe ({account.get('label') or 'free'}): "
-                         f"{windscribe.usage_said(plan).replace('Free · ', '')}"
-                         ' this month. When the free data runs out, every '
-                         'server turns the account away until it resets.'),
-                'bad': False})
+            self._warn_of_data(
+                account, f"Windscribe ({account.get('label') or 'free'}): "
+                f"{windscribe.usage_said(plan).replace('Free · ', '')}"
+                ' this month. When the free data runs out, every '
+                'server turns the account away until it resets.')
         threading.Thread(target=work, daemon=True).start()
+
+    def _warn_of_data(self, account, text):
+        """A free account's data is nearly gone: said once a day for each."""
+        today = time.strftime('%Y-%m-%d')
+        warned = getattr(self, '_ws_warned', {})
+        if warned.get(account['id']) == today:
+            return
+        warned[account['id']] = today
+        self._ws_warned = warned
+        self._emit('Notice', {'text': text, 'bad': False})
 
     def windscribeRefresh(self):
         """The whole of what this app does on its own: token in, working
@@ -3568,9 +3588,9 @@ class Api:
             return False
         return bool(plan) and plan['tier'] == proton.FREE and not proton.suits()
 
-    def _proton_known(self):
-        """What is known of Proton's exits, for a fetch to keep the ones that
-        work and change the rest: see proton.known."""
+    def _exits_known(self, whose):
+        """What is known of a provider's exits, for a fetch to keep the ones
+        that work and change the rest: see proton.known."""
         def blames(why):
             return engine.failure_kind(why) not in (
                 'refused', 'no internet', 'blocked on this PC')
@@ -3579,8 +3599,8 @@ class Api:
         # when its way out stalls every server times out, and none is to blame.
         lost = [] if self._hop_on() else [
             name for name, why in self._engine.failures if blames(why)]
-        return proton.known(self._engine.fresh_reach(), self._servers_to_keep(),
-                            lost, engine.ALIVE_FOR, blames)
+        return whose.known(self._engine.fresh_reach(), self._servers_to_keep(),
+                           lost, engine.ALIVE_FOR, blames)
 
     def protonServers(self):
         """Fetch the exits this account's plan opens and write them, already
@@ -3591,7 +3611,7 @@ class Api:
                 dest=pin.out_dir(),
                 per_city=proton.clean_per_city(
                     self._settings.get('protonPerCity')),
-                known=self._proton_known())
+                known=self._exits_known(proton))
         except proton.ApiError as e:
             return {'ok': False, 'error': str(e)}
         except OSError as e:
@@ -3600,6 +3620,134 @@ class Api:
         self._servers_arrived()
         out['ok'] = True
         return out
+
+    # -- TunnelBear --------------------------------------------------------
+    #
+    # An email and password in Relay's form, and a code when the account has
+    # two steps (app/tunnelbear.py). No captcha and no page of theirs.
+
+    def tunnelbearSignIn(self, label='', username='', password=''):
+        """{'ok': True} when that was all; {'need2fa': True} asks for
+        tunnelbearCode."""
+        self.tunnelbearCancel()
+        username = (username or '').strip()
+        if not username:
+            return {'ok': False, 'error': 'Enter the email.'}
+        if not password:
+            return {'ok': False, 'error': 'Enter the password.'}
+        login = tunnelbear.Login(username, password)
+        self._tb_pending = (login, label)
+        try:
+            wants = login.submit()
+        except (tunnelbear.ApiError, OSError) as e:
+            self._tb_pending = None
+            return {'ok': False, 'error': str(e)}
+        if wants == 'code':
+            return {'ok': False, 'need2fa': True,
+                    'error': 'Type the code TunnelBear asks for: from your '
+                             'authenticator app, or from its email.'}
+        return self._tb_done(login)
+
+    def tunnelbearCode(self, code):
+        """The code, when TunnelBear asked for one. A wrong one, or no answer,
+        leaves the sign-in standing."""
+        if self._tb_pending is None:
+            return {'ok': False, 'error': 'Start the sign-in again.'}
+        login, _label = self._tb_pending
+        code = re.sub(r'\s+', '', code or '')
+        if not code:
+            return {'ok': False, 'need2fa': True, 'error': 'Type the code.'}
+        try:
+            login.code(code)
+        except (tunnelbear.ApiError, OSError) as e:
+            return {'ok': False, 'need2fa': True, 'error': str(e)}
+        return self._tb_done(login)
+
+    def _tb_done(self, login):
+        pending, self._tb_pending = self._tb_pending, None
+        if pending is None or pending[0] is not login:
+            return {'ok': False, 'cancelled': True, 'error': 'Sign-in stopped.'}
+        try:
+            got = login.finish()
+        except (tunnelbear.ApiError, OSError) as e:
+            return {'ok': False, 'error': str(e)}
+        return self._tb_finish(got, pending[1])
+
+    def _tb_finish(self, got, label):
+        account = accounts.put(accounts.TUNNELBEAR,
+                               (label or '').strip() or got['email'],
+                               got['email'], proxy=('uid', got['uid']))
+        in_use = accounts.is_active(account)
+        problem = self._write_active(account) if in_use else None
+        self._sync_providers()
+        if problem:
+            return {'ok': False, 'error': problem}
+        return {'ok': True, 'username': got['email'], 'label': account['label'],
+                'spare': not in_use,
+                'limit': tunnelbear.limit_said(got['plan']) or ''}
+
+    def tunnelbearCancel(self):
+        """Forget a sign-in left waiting for its code."""
+        self._tb_pending = None
+        return {'ok': True}
+
+    def tunnelbearServers(self):
+        """Fetch this account's exits and write them, already pinned, into
+        the pinned folder. The ones that answer stay."""
+        try:
+            out = tunnelbear.write_configs(
+                dest=pin.out_dir(), known=self._exits_known(tunnelbear))
+        except tunnelbear.ApiError as e:
+            return {'ok': False, 'error': str(e)}
+        except OSError as e:
+            return {'ok': False,
+                    'error': f'Could not write into {pin.out_dir()}: {e}'}
+        self._servers_arrived()
+        out['ok'] = True
+        return out
+
+    def _tb_refused(self):
+        """After TunnelBear's servers all turned the account away: (whether
+        there is another credential to try, what it is past or None). Their
+        407 does not say why, and the account's page does."""
+        def held():
+            try:
+                with open(tunnelbear.AUTH_FILE, encoding='utf-8') as f:
+                    return f.read()
+            except OSError:
+                return ''
+        was = held()
+        try:
+            tunnelbear.ensure_pass(force=True)
+        except (tunnelbear.ApiError, RuntimeError, OSError):
+            return False, None
+        return held() != was, tunnelbear.limit_said(tunnelbear.plan_of())
+
+    def _tb_watch(self, result):
+        """_ws_watch, for a free TunnelBear account's data."""
+        if not isinstance(result, dict) or \
+                result.get('provider') != accounts.TUNNELBEAR:
+            return
+
+        def work():
+            account = accounts.active(accounts.TUNNELBEAR)
+            plan = tunnelbear.plan_of()
+            if account and time.time() - ((plan or {}).get('at') or 0) > 1800:
+                try:
+                    tunnelbear.ensure_pass(force=True)
+                    plan = tunnelbear.plan_of()
+                except (tunnelbear.ApiError, RuntimeError, OSError):
+                    pass
+            if (not account or not plan or plan['tier'] == tunnelbear.PAID
+                    or not plan.get('max')
+                    or plan['used'] < self.WS_WARN_AT * plan['max']):
+                return
+            self._warn_of_data(
+                account, f"TunnelBear ({account.get('label') or 'free'}): "
+                f"{tunnelbear.usage_said(plan).replace('Free · ', '')}. When "
+                'the free data runs out, its servers stop working for this '
+                'account.')
+        threading.Thread(target=work, daemon=True).start()
 
     # -- measuring the servers properly ------------------------------------
 
@@ -4297,6 +4445,10 @@ class Api:
             return {'ok': False,
                     'error': 'Proton VPN servers arrive pinned - there is '
                              'nothing to pin.'}
+        if provider == accounts.TUNNELBEAR:
+            return {'ok': False,
+                    'error': 'TunnelBear servers arrive pinned - there is '
+                             'nothing to pin.'}
         folder = windscribe.CONFIG_DIR
         if not sweep.configs_in(folder):
             return {'ok': False,
@@ -4993,8 +5145,8 @@ class Api:
                 # start, or minutes later.
                 return {'ok': False, 'error': f"{f} is "
                         f"{accounts.LABELS[s.provider]}, which "
-                        "can't be put in a phone's file: its pass runs out in "
-                        'minutes. Leave it out.'}
+                        "can't be put in a phone's file: its pass is replaced "
+                        'from time to time. Leave it out.'}
             try:
                 ip, host = engine.px.read_config(s.path)
             except SystemExit:
@@ -5351,7 +5503,7 @@ class Api:
         # A label is often just the provider's name, which is not a secret.
         hide = {s for s in hide if s.lower() not in (
             'surfshark', 'windscribe', 'nordvpn', 'firefox', 'firefox vpn',
-            'proton', 'proton vpn', 'uid')}
+            'proton', 'proton vpn', 'tunnelbear', 'uid')}
         now = dict(self._settings, webrtcGuard=self._engine.webrtc_guard,
                    killSwitch=self._engine.kill_switch,
                    systemProxy=self._engine.set_system_proxy,
@@ -5807,8 +5959,9 @@ class Api:
         The chain signs in to the exit itself, with a username and password
         sent as Basic - the way Surfshark, Windscribe and NordVPN want it.
         Firefox VPN's proxy takes a bearer pass replaced every few minutes,
-        and Proton VPN's a username and password replaced as often, which
-        the chain cannot be given. They still go through the relay, another
+        Proton VPN's a username and password replaced as often, and nobody
+        knows how long TunnelBear's lasts, so the chain cannot be given
+        them. They still go through the relay, another
         way: this PC's worker dials them through the relay port that leaves
         at the server, and the pass never leaves this PC - the server
         carries a TCP connection to the exit's address and nothing else
@@ -6086,7 +6239,8 @@ class Api:
             # <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] ...>".
             if str(e) in ('no-servers',) or str(e).startswith(
                     ('no-windscribe', 'no-nordvpn', 'no-firefox', 'no-proton',
-                     'firefox-pass', 'proton-pass', 'relay-exit', 'relay-throttled')):
+                     'no-tunnelbear', 'firefox-pass', 'proton-pass',
+                     'tunnelbear-pass', 'relay-exit', 'relay-throttled')):
                 raise
             raise RuntimeError(f'relay-api: {_relay_said(e)}') from e
         return self._engine.connect_tunnel(
@@ -6336,7 +6490,7 @@ class Api:
                 # again, until one is let in or none are left.
                 tried = {a['id'] for a in (accounts.active(p)
                                            for p in accounts.PROVIDERS) if a}
-                refreshed = False
+                refreshed = bear_asked = False
                 while True:
                     try:
                         result = attempt()
@@ -6379,6 +6533,20 @@ class Api:
                                  and accounts.PROTON in (getattr(
                                      self._engine, 'refused_by', None) or {})
                                  and self._pv_ended())
+                        # TunnelBear's: another credential when it has one,
+                        # asked for once.
+                        bear_limit = None
+                        if (str(e).startswith('credentials-refused')
+                                and accounts.TUNNELBEAR in (getattr(
+                                    self._engine, 'refused_by', None) or {})):
+                            if not bear_asked:
+                                bear_asked = True
+                                fresh, bear_limit = self._tb_refused()
+                                if fresh and not bear_limit:
+                                    continue
+                            else:
+                                bear_limit = tunnelbear.limit_said(
+                                    tunnelbear.plan_of())
                         if limit:
                             self._log_account(
                                 accounts.active(accounts.WINDSCRIBE), limit)
@@ -6388,6 +6556,9 @@ class Api:
                             if limit:
                                 raise RuntimeError(
                                     f'windscribe-limit: {limit}') from e
+                            if bear_limit:
+                                raise RuntimeError(
+                                    f'tunnelbear-limit: {bear_limit}') from e
                             if ended:
                                 raise RuntimeError('proton-plan') from e
                             raise
@@ -6413,6 +6584,7 @@ class Api:
                 # server and the connection does not depend on it.
                 self._confirm()
                 self._ws_watch(result)
+                self._tb_watch(result)
             except Exception as e:
                 self._switch_note = None
                 kind = str(e).split(':')[0] if str(e) else e.__class__.__name__

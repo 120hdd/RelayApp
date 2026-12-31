@@ -96,7 +96,7 @@ object Import {
         PINNED.containsMatchIn(name) -> AppFiles.pinned(ctx)
         name.contains(".ws.") -> AppFiles.windscribe(ctx)
         // Written pinned, like Nord's, so one of these is never unpinned.
-        name.contains(".fx.") || name.contains(".pv.") -> AppFiles.pinned(ctx)
+        name.contains(".fx.") || name.contains(".pv.") || name.contains(".tb.") -> AppFiles.pinned(ctx)
         else -> AppFiles.configs(ctx)
     }
 

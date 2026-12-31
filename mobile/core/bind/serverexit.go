@@ -73,8 +73,8 @@ const goodUpload = 64 << 10
 // exit that moves no bytes is "Connected" over nothing.
 //
 // Each exit is signed in to with its own provider's account - NordVPN's on
-// its port 89. Firefox VPN and Proton VPN are left out: what they sign in with
-// is renewed every few minutes, which the server's chain cannot be given.
+// its port 89. Firefox VPN, Proton VPN and TunnelBear are left out: what they sign
+// in with is renewed by this app, which the server's chain cannot be given.
 //
 // A pick of one server is that server, measured - and kept when it carries.
 // One that answers the server and carries nothing up is replaced by its
@@ -103,7 +103,7 @@ func (c *Client) BestServerExit(cfg *ServerConfig, apiPassword, code, ssUser, ss
 			return wsUser, wsPassword
 		case "nordvpn":
 			return nordUser, nordPassword
-		case "firefox", "proton":
+		case "firefox", "proton", "tunnelbear":
 			return "", ""
 		}
 		return ssUser, ssPassword
@@ -143,14 +143,14 @@ func (e *throttledErr) Error() string {
 	return fmt.Sprintf("no exit your server reached carried an upload through it (%v)", e.last)
 }
 
-// signable is the pool less what the server cannot be given: Firefox's and
-// Proton's exits, and any provider without an account here.
+// signable is the pool less what the server cannot be given: Firefox's,
+// Proton's and TunnelBear's exits, and any provider without an account here.
 func (r serverExitRun) signable(pool []core.Server, code string) ([]core.Server, error) {
 	var brief, unsigned int
 	title := ""
 	var cands []core.Server
 	for _, s := range pool {
-		if s.Provider == "firefox" || s.Provider == "proton" {
+		if s.Provider == "firefox" || s.Provider == "proton" || s.Provider == "tunnelbear" {
 			brief++
 			title = core.ProviderTitle(s.Provider)
 			continue
@@ -163,8 +163,8 @@ func (r serverExitRun) signable(pool []core.Server, code string) ([]core.Server,
 	}
 	if len(cands) == 0 {
 		if brief > 0 && unsigned == 0 {
-			return nil, errors.New(title + " can't be your server's exit - its login is renewed " +
-				"every few minutes, and the server has to hold a password. Pick a location " +
+			return nil, errors.New(title + " can't be your server's exit - its login is renewed again " +
+				"and again, and the server has to hold a password. Pick a location " +
 				"another provider has")
 		}
 		return nil, errors.New("no account for any exit in " + code)

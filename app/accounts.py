@@ -58,16 +58,21 @@ FIREFOX = 'firefox'
 # the session's id, as ('uid', id); the session itself is in proton.py's file,
 # because its refresh token is replaced every time it is used.
 PROTON = 'proton'
-PROVIDERS = (SURFSHARK, WINDSCRIBE, NORDVPN, FIREFOX, PROTON)
+# Email and password in our own form (app/tunnelbear.py). Kept as Proton's is:
+# ('uid', id) here, and the session in tunnelbear.py's file.
+TUNNELBEAR = 'tunnelbear'
+PROVIDERS = (SURFSHARK, WINDSCRIBE, NORDVPN, FIREFOX, PROTON, TUNNELBEAR)
 
 # Opened with something that runs out in minutes and is bought again while it
 # is in use. It can be given to a worker on this PC, which reads the file
 # again, and to nothing that would hold one copy: a phone's file, or the exit
 # chain on the relay's server.
-RENEWED = (FIREFOX, PROTON)
+# TunnelBear's has no end that is known, so a copy could stop any day.
+RENEWED = (FIREFOX, PROTON, TUNNELBEAR)
 
 LABELS = {SURFSHARK: 'Surfshark', WINDSCRIBE: 'Windscribe',
-          NORDVPN: 'NordVPN', FIREFOX: 'Firefox VPN', PROTON: 'Proton VPN'}
+          NORDVPN: 'NordVPN', FIREFOX: 'Firefox VPN', PROTON: 'Proton VPN',
+          TUNNELBEAR: 'TunnelBear'}
 
 
 def _seal(value):
@@ -184,7 +189,7 @@ def _usable(account, is_active):
     """
     if account['provider'] == WINDSCRIBE:
         return bool(account.get('session'))
-    if account['provider'] in (NORDVPN, FIREFOX, PROTON):
+    if account['provider'] in (NORDVPN, FIREFOX, PROTON, TUNNELBEAR):
         proxy = account.get('proxy') or [None, None]
         return bool(proxy[0] and proxy[1])
     if account.get('password'):
@@ -194,12 +199,18 @@ def _usable(account, is_active):
 
 def _plan(account):
     """(plan, usage, limit) as the page shows them. Windscribe's is kept
-    here; Proton's in its session, which is where it is asked for."""
+    here; Proton's and TunnelBear's in their session, which is where it is
+    asked for."""
     if account['provider'] == PROTON:
         import proton
         uid = _open((account.get('proxy') or [None, None])[1])
         plan = proton.plan_of(uid) if uid else None
         return plan, (plan or {}).get('title') or '', None
+    if account['provider'] == TUNNELBEAR:
+        import tunnelbear
+        uid = _open((account.get('proxy') or [None, None])[1])
+        plan = tunnelbear.plan_of(uid) if uid else None
+        return plan, tunnelbear.usage_said(plan), tunnelbear.limit_said(plan)
     plan = account.get('plan') or None
     return plan, windscribe.usage_said(plan), windscribe.limit_said(plan)
 
@@ -344,7 +355,7 @@ def spares(provider, skip=()):
     for a in state['accounts']:
         if a['provider'] != provider or a['id'] == current or a['id'] in skip:
             continue
-        if provider in (WINDSCRIBE, NORDVPN, FIREFOX, PROTON):
+        if provider in (WINDSCRIBE, NORDVPN, FIREFOX, PROTON, TUNNELBEAR):
             proxy = a.get('proxy') or [None, None]
             if not (proxy[0] and proxy[1]):
                 continue

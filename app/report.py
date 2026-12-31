@@ -29,8 +29,8 @@ PASTE = ('The report is on your clipboard. Delete this line and press Ctrl+V '
          'here.')
 
 PROVIDERS = {'prod': 'Surfshark', 'ws': 'Windscribe', 'nv': 'NordVPN',
-             'fx': 'Firefox VPN', 'pv': 'Proton VPN'}
-EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv)\.'
+             'fx': 'Firefox VPN', 'pv': 'Proton VPN', 'tb': 'TunnelBear'}
+EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv|tb)\.'
                   r'[^\s:\'"]+', re.I)
 
 # The settings a report carries: each is a switch or a word out of a list.

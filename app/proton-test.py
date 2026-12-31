@@ -605,7 +605,7 @@ def main():
             _engine=eng, _settings={'picked': 'file:' + name(star), 'favourites': ['de']})
         app._servers_to_keep = lambda: window.Api._servers_to_keep(app)
         app._hop_on = lambda: False
-        says = lambda: window.Api._proton_known(app)        # noqa: E731
+        says = lambda: window.Api._exits_known(app, pv)        # noqa: E731
         check('the app hands over the pick, the tests and a connect that failed',
               says() == {star: (0, 0), bad: (4, 0)}, says())
         for why in ('no proxy for this account', '[WinError 10051] unreachable'):

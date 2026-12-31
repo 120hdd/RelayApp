@@ -9264,6 +9264,26 @@ canvas.blob__body {
 #acctDlg .addacct__hero[data-provider='proton'] .addacct__mark { width: 36px; height: 36px; }
 #prefs .xp__logo--proton, :root[data-theme='white'] #prefs .xp__logo--proton { color: var(--brand-pv); }
 
+/* -------------------------------------------------------- TunnelBear */
+/* As Firefox VPN above, in the yellow of TunnelBear's barrel. */
+#prefs .screen[data-prov] .prov[data-provider="tunnelbear"] .prov__badge { background: var(--set-card2); }
+#prefs .screen[data-prov] .prov[data-provider="tunnelbear"] .prov__mark { color: var(--text); }
+#prefs .prov__badge--tb { background: var(--set-card2); }
+#prefs .prov__badge--tb .prov__mark { width: 24px; height: 24px; color: var(--text); }
+#prefs .screen[data-prov="tunnelbear"] .prov:not([data-provider="tunnelbear"]) { display: none; }
+#acctDlg .addacct__hero[data-provider='tunnelbear'] .addacct__badge { background: var(--set-card2); }
+#acctDlg .addacct__hero[data-provider='tunnelbear'] .addacct__mark { color: var(--text); }
+#prefs .xp__logo--tunnelbear { color: var(--text-off); }
+:root { --brand-tb: #f2c14e; --tile-tb: #38290a; --ink-tb: #f2c14e; }
+:root[data-theme='white'] { --brand-tb: #8f6200; }
+.prov[data-provider='tunnelbear'], .addacct__hero[data-provider='tunnelbear'],
+[data-provider='tunnelbear'], [data-pick='tunnelbear'] {
+  --brand: var(--brand-tb); --tile: var(--tile-tb); --ink: var(--ink-tb);
+}
+#prefs #addProv [data-pick='tunnelbear'] .prov__mark { width: 33px; height: 33px; }
+#acctDlg .addacct__hero[data-provider='tunnelbear'] .addacct__mark { width: 36px; height: 36px; }
+#prefs .xp__logo--tunnelbear, :root[data-theme='white'] #prefs .xp__logo--tunnelbear { color: var(--brand-tb); }
+
 /* ---------------------------------------------- Testing servers, landing
    A country that has just answered comes to the top of the list (see
    liftCountry in app.js). Its card warms with the time's own colour for a

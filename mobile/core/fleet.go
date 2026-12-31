@@ -34,7 +34,8 @@ import (
 // certificate before a login is sent, so a wrong or stale address is a server
 // that does not connect and no more than that.
 //
-// Proton is not in it: its list is given to an account, not published.
+// Proton and TunnelBear are not in it: their lists are given to an account, not
+// published.
 
 // FleetVersion is the shape below. A list of another one is not read.
 const FleetVersion = 1

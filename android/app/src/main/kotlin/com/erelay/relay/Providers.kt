@@ -31,7 +31,8 @@ object Providers {
     fun lendAccounts(ctx: Context, on: (String) -> Boolean) = Relay.setHelper(object : HelperLogins {
         override fun logins(): String {
             val out = JSONObject()
-            for (p in listOf(Accounts.FIREFOX, Accounts.SURFSHARK, Accounts.WINDSCRIBE, Accounts.NORDVPN)) try {
+            for (p in listOf(Accounts.FIREFOX, Accounts.SURFSHARK, Accounts.WINDSCRIBE,
+                Accounts.TUNNELBEAR, Accounts.NORDVPN)) try {
                 if (!on(p) || Accounts.active(ctx, p) == null) continue
                 if (p == Accounts.FIREFOX && !firefoxPass(ctx).optBoolean("ok")) continue
                 val (user, password) = Accounts.credentials(ctx, p) ?: continue
@@ -495,6 +496,112 @@ object Providers {
         val plan = got.optJSONObject("plan") ?: return
         Secrets.put(ctx, "session:$id", got.optString("session"))
         Accounts.setPlan(ctx, id, plan)
+    }
+
+    // -- TunnelBear -------------------------------------------------------------
+
+    /** One question at a time is let near a session: its refresh token works once. */
+    private val bearTurn = Any()
+
+    /**
+     * One request made with an account's session, and again with new tokens
+     * when the old ones have run out. What each answer says of the session is
+     * kept before anything is done with it.
+     */
+    private fun bearSigned(ctx: Context, id: String, ask: (String) -> JSONObject): JSONObject {
+        val session = Secrets.get(ctx, "session:$id")
+        if (session.isNullOrEmpty()) {
+            return JSONObject().put("ok", false).put("error", "Sign in to TunnelBear again.")
+        }
+        fun keep(got: JSONObject) = got.also {
+            val now = it.optString("session")
+            if (now.isNotEmpty() && now != session) Secrets.put(ctx, "session:$id", now)
+        }
+        val got = keep(ask(session))
+        if (!got.optBoolean("expired")) return got
+        val fresh = keep(JSONObject(Relay.tunnelbearRefreshJSON(session, PATIENCE)))
+        // The sign-in is over. The token its servers take may go on working,
+        // so that stays; the row says it is signed out.
+        if (fresh.optBoolean("over")) Secrets.drop(ctx, "session:$id")
+        if (!fresh.optBoolean("ok")) return fresh
+        return keep(ask(fresh.optString("session")))
+    }
+
+    /** Keep a finished TunnelBear sign-in, and the token its servers take. */
+    fun bearComplete(ctx: Context, login: relay.TunnelbearLogin, label: String): JSONObject = synchronized(bearTurn) {
+        val got = JSONObject(login.finishJSON(PATIENCE))
+        if (!got.optBoolean("ok")) return got
+        val name = got.optString("name")
+        val token = got.optString("token")
+        val id = Accounts.put(ctx, Accounts.TUNNELBEAR, label.ifEmpty { name }, name, session = got.optString("session"),
+            proxyUser = token, proxyPass = token, plan = got.optJSONObject("plan")).optString("id")
+        if (Secrets.get(ctx, "session:$id") != got.optString("session")) {
+            Accounts.remove(ctx, id)
+            return JSONObject().put("ok", false).put("error", "This phone could not keep the sign-in.")
+        }
+        got
+    }
+
+    /** Keeps what TunnelBear said of an account: what it is allowed, and the token its servers take. */
+    private fun bearSaid(ctx: Context, id: String, got: JSONObject) {
+        got.optJSONObject("plan")?.let { Accounts.setPlan(ctx, id, it) }
+        Secrets.put(ctx, "proxyUser:$id", got.optString("token"))
+        Secrets.put(ctx, "proxyPass:$id", got.optString("token"))
+        Accounts.writeActive(ctx, Accounts.TUNNELBEAR)
+    }
+
+    /** Seconds since TunnelBear was last asked about the account in use. */
+    fun bearAge(ctx: Context): Long =
+        System.currentTimeMillis() / 1000 - (Accounts.activePlan(ctx, Accounts.TUNNELBEAR)?.optLong("at") ?: 0)
+
+    /** Not asked again before then, in ms, after it could not be. */
+    @Volatile private var bearHold = 0L
+
+    /**
+     * The token TunnelBear's servers take, for the account in use, handed to
+     * the core. One that is here is used as it is, however old: how long it
+     * lives is not known, and that is no reason to hold a connection up. With
+     * [force] it is asked for again, which also says what is left of the data.
+     * Blocks: call off the main thread.
+     */
+    fun bearPass(ctx: Context, force: Boolean = false): JSONObject {
+        fun kept(): JSONObject? = Accounts.credentials(ctx, Accounts.TUNNELBEAR)?.let { (user, pass) ->
+            Relay.setTunnelbearLogin(pass)
+            JSONObject().put("ok", true).put("user", user).put("pass", pass)
+        }
+        if (!force) kept()?.let { return it }
+        return synchronized(bearTurn) {
+            val id = Accounts.active(ctx, Accounts.TUNNELBEAR)?.optString("id")
+                ?: return JSONObject().put("ok", false).put("error", "No TunnelBear account is signed in.")
+            val got = bearSigned(ctx, id) { JSONObject(Relay.tunnelbearUserJSON(it, PATIENCE)) }
+            if (!got.optBoolean("ok")) return got
+            bearSaid(ctx, id, got)
+            kept() ?: JSONObject().put("ok", false).put("error", "This phone could not keep TunnelBear's login.")
+        }
+    }
+
+    /** [bearPass] for something that is using it: asked for again once it is old. */
+    fun bearKeep(ctx: Context): JSONObject {
+        val now = System.currentTimeMillis()
+        if (bearAge(ctx) > Relay.tunnelbearPassForSeconds() && now > bearHold) {
+            bearHold = now + 300_000
+            val got = bearPass(ctx, force = true)
+            if (got.optBoolean("ok")) return got
+            Log.w(RelayVpnService.TAG, "TunnelBear login not renewed: ${got.optString("error")}")
+        }
+        return bearPass(ctx)
+    }
+
+    /**
+     * TunnelBear's servers for the account in use, written already pinned. The
+     * ones that answered lately stay and the rest are changed for the ones it
+     * names now; [stay] is files that may not be.
+     */
+    fun tunnelbear(ctx: Context, stay: Collection<String>): JSONObject = synchronized(bearTurn) {
+        val id = Accounts.active(ctx, Accounts.TUNNELBEAR)?.optString("id")
+            ?: return JSONObject().put("ok", false).put("error", "Sign in to TunnelBear first.")
+        bearSigned(ctx, id) { JSONObject(Relay.tunnelbearServersJSON(it, PATIENCE, stay.joinToString("\n"))) }
+            .also { if (it.optBoolean("ok")) bearSaid(ctx, id, it) }
     }
 
     /**

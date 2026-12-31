@@ -92,8 +92,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     }
     // Which provider the add-account sheet opens on: the card it came from.
     var addFor by rememberSaveable { mutableStateOf("surfshark") }
-    // The account being added is Proton's for a television, not this phone's.
-    var protonForTv by rememberSaveable { mutableStateOf(false) }
+    // The account being added is for a television, not this phone's (TV_OWN_LOGIN).
+    var ownForTv by rememberSaveable { mutableStateOf(false) }
     val connector = rememberConnector(core)
     var choosing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // How long the last tunnel carried, for the line after it closes.
@@ -232,7 +232,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             Gate.INTRO -> Intro(paused = !foreground || over2 != Over2.NONE) { core.markIntroSeen() }
             Gate.WELCOME -> Welcome(
                 paused = !foreground || over != Over.NONE || over2 != Over2.NONE,
-                onProvider = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
+                onProvider = { provider -> ownForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
                 onServer = if (!OWN_SERVER) null else ({
                     core.setWay(Way.SERVER)
                     prefsStart = "connection"
@@ -340,7 +340,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             pinPlan = pinPlan, pinRun = pinRun,
             deadCount = dead.dead, asideCount = dead.aside,
             onClose = { over = Over.NONE; notice = "" },
-            onAddAccount = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
+            onAddAccount = { provider -> ownForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
             onImport = { importer.launch(null) },
             onDrop = { over2 = Over2.DROP },
             onLinkTv = { scanTv = true },
@@ -378,8 +378,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         // Under Add account and the sign-in windows, which are opened from it: what
         // comes later here is drawn over what came before.
         LinkTvSheet(linkTo, core, accounts,
-            onAdd = { protonForTv = false; addFor = ""; over2 = Over2.ADD_ACCOUNT },
-            onProton = { protonForTv = true; addFor = "proton"; over2 = Over2.ADD_ACCOUNT },
+            onAdd = { ownForTv = false; addFor = ""; over2 = Over2.ADD_ACCOUNT },
+            onOwn = { p -> ownForTv = true; addFor = p; over2 = Over2.ADD_ACCOUNT },
             covered = over2 != Over2.NONE || nordSheet || firefoxSheet || surfsharkSheet,
             onClose = { onLink(null) })
         ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
@@ -391,19 +391,23 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             restartWindscribe = { core.restartWindscribe() },
             cancelWindscribe = { core.cancelWindscribe() },
             finishWindscribe = { token, solution, xs, ys, code -> core.finishWindscribe(token, solution, xs, ys, code) },
-            forTv = protonForTv,
+            forTv = ownForTv,
             proton = ProtonSignIn(
-                begin = { label, user, pass -> core.beginProton(label, user, pass, protonForTv) },
+                begin = { label, user, pass -> core.beginProton(label, user, pass, ownForTv) },
                 solved = { core.solvedProton(it) },
                 code = { core.codeProton(it) },
                 cancel = { core.cancelProton() },
                 lend = { core.lendPageProxy(hosts = "account.proton.me verify.proton.me") },
                 giveBack = { core.returnPageProxy() }),
+            bear = BearSignIn(
+                begin = { label, user, pass -> core.beginBear(label, user, pass, ownForTv) },
+                code = { core.codeBear(it) },
+                cancel = { core.cancelBear() }),
             onSurfsharkLogin = { over2 = Over2.NONE; surfsharkSheet = true },
             onNordLogin = { over2 = Over2.NONE; nordSheet = true },
             onFirefoxLogin = { over2 = Over2.NONE; firefoxSheet = true },
             counts = accounts.groupingBy { it.provider }.eachCount(),
-            onDone = { msg, added -> if (protonForTv) over2 = Over2.NONE else {
+            onDone = { msg, added -> if (ownForTv) over2 = Over2.NONE else {
                 // A new account's provider is fetched and pinned at once, if
                 // it has no servers yet (RelayCore.accountAdded). On a first
                 // run the setup screen shows it; added later from Settings,
@@ -480,7 +484,7 @@ internal fun hintOf(
     hasCredentials: Boolean, picked: String, names: Map<String, String>, closedMinutes: Int?,
 ): Pair<String, Boolean> = when (conn.mode) {
     Mode.ON -> {
-        val claimed = if (way == Way.PROVIDER) conn.exitName.take(2).lowercase() else ""
+        val claimed = if (way == Way.PROVIDER) conn.exitCountry else ""
         val measured = seen?.country.orEmpty()
         when {
             measured.isNotEmpty() && claimed.isNotEmpty() && measured != claimed &&
@@ -614,6 +618,9 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
         "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. It can mean the plan's devices are " +
             "all in use; a free one allows a single device. Disconnect Proton VPN elsewhere, or press " +
             "Update servers for it under Settings → Accounts."
+    why.startsWith("credentials-refused") && "TunnelBear" in why && " and " !in why ->
+        "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. Its free data may be used up, or it " +
+            "wants a new sign-in: add the account again under Settings → Accounts, or add another one."
     why.startsWith("credentials-refused") ->
         "${why.removePrefix("credentials-refused").trimStart(':', ' ').ifEmpty { "Every server turned this account away" }}. " +
             "So this is the account rather than the servers. " +
@@ -637,6 +644,9 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
     why.startsWith("windscribe-limit") ->
         why.removePrefix("windscribe-limit").trimStart(':', ' ')
             .ifEmpty { "This Windscribe account has used up what it is allowed." }
+    why.startsWith("tunnelbear-limit") ->
+        why.removePrefix("tunnelbear-limit").trimStart(':', ' ')
+            .ifEmpty { "This TunnelBear account has used up its free data." }
     why.startsWith("no-servers") -> "No servers for that country."
     why.startsWith("no-credentials") || why.startsWith("no credentials") ->
         "There is no account to sign in with. Add one under Settings → Accounts."
