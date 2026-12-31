@@ -37,10 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.OwnProxy
 import com.erelay.relay.data.Mode
@@ -94,15 +91,13 @@ fun OwnProxyScreen(core: RelayCore) {
     Spacer(Modifier.height(4.dp))
     SetGroup {
         SRow("Go through your own proxy", if (saved.on) "on the way to every server" else "off: servers are reached from your line",
-            Glyph.port, end = {
-                Toggle(saved.on, { on ->
-                    val plan = typed(on)
-                    if (plan == null && on) said = wrong
-                    else scope.launch {
-                        said = core.setOwnProxy(plan ?: saved.copy(on = false), password).takeIf { !it.ok }
-                        stored = password
-                    }
-                })
+            Glyph.port, on = saved.on, onSwitch = { on ->
+                val plan = typed(on)
+                if (plan == null && on) said = wrong
+                else scope.launch {
+                    said = core.setOwnProxy(plan ?: saved.copy(on = false), password).takeIf { !it.ok }
+                    stored = password
+                }
             })
     }
     Text("For a line that blocks the servers, with another app that gets through, such as PattNG or v2rayNG. Set " +
@@ -129,8 +124,8 @@ fun OwnProxyScreen(core: RelayCore) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (!login) LinkButton("It has a username and password", Tone.textMuted) { login = true }
-        else {
+        Unfold(!login) { LinkButton("It has a username and password", Tone.textMuted) { login = true } }
+        Unfold(login) {
             Field(user, { user = it; said = null }, "Username")
             Spacer(Modifier.height(8.dp))
             Field(password, { password = it; said = null }, "Password", secret = true)
@@ -149,7 +144,7 @@ fun OwnProxyScreen(core: RelayCore) {
                 }
             }, strong = true, enabled = !busy)
         }
-        said?.let { SaidLine(it.text, bad = !it.ok) }
+        SaidLine(said)
     }
 
     val lines = listOfNotNull(
@@ -162,7 +157,7 @@ fun OwnProxyScreen(core: RelayCore) {
         remember(carriers) { OwnProxy.carrierName(context) }.takeIf { saved.on && it.isNotEmpty() }
             ?.let { "$it ${if (carriers.size > 1 && it.startsWith("Your ")) "stay" else "stays"} outside Relay's tunnel, so the two do not loop." },
     )
-    for (l in lines) Text(l, style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
+    Lines(lines)
 }
 
 /** The address and port as typed, or null for ones that cannot be. */
@@ -180,9 +175,8 @@ fun proxyTyped(host: String, port: String): Pair<String, Int>? {
 private fun <T> Dropdown(options: List<T>, chosen: T, label: (T) -> String, what: String, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var width by remember { mutableIntStateOf(0) }
-    var height by remember { mutableIntStateOf(0) }
     val shape = RoundedCornerShape(10.dp)
-    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width; height = it.height }) {
+    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width }) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -198,31 +192,29 @@ private fun <T> Dropdown(options: List<T>, chosen: T, label: (T) -> String, what
             Text(label(chosen), style = Type.body.copy(color = Tone.text), modifier = Modifier.weight(1f))
             Icon(Glyph.chevDown, null, Modifier.size(16.dp), tint = Tone.textMuted)
         }
-        if (open) {
-            val density = LocalDensity.current
-            Popup(offset = IntOffset(0, height + with(density) { 4.dp.roundToPx() }), onDismissRequest = { open = false },
-                properties = PopupProperties(focusable = true)) {
-                Column(
+        val density = LocalDensity.current
+        val gap = with(density) { 4.dp.roundToPx() }
+        Bubble(open, { open = false }, remember(gap) { Under(gap, right = false) }) {
+            Column(
+                Modifier
+                    .width(with(density) { width.toDp() })
+                    .shadow(18.dp, shape)
+                    .clip(shape)
+                    .background(Tone.controlActive)
+                    .border(1.dp, Tone.line, shape)
+                    .padding(4.dp),
+            ) {
+                for (o in options) Row(
                     Modifier
-                        .width(with(density) { width.toDp() })
-                        .shadow(18.dp, shape)
-                        .clip(shape)
-                        .background(Tone.controlActive)
-                        .border(1.dp, Tone.line, shape)
-                        .padding(4.dp),
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .press(shape = RoundedCornerShape(7.dp)) { open = false; if (o != chosen) onPick(o) }
+                        .clip(RoundedCornerShape(7.dp))
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    for (o in options) Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                            .press(shape = RoundedCornerShape(7.dp)) { open = false; if (o != chosen) onPick(o) }
-                            .clip(RoundedCornerShape(7.dp))
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(label(o), style = Type.body.copy(color = Tone.text), modifier = Modifier.weight(1f))
-                        if (o == chosen) Icon(Glyph.check, null, Modifier.size(16.dp), tint = Tone.teal)
-                    }
+                    Text(label(o), style = Type.body.copy(color = Tone.text), modifier = Modifier.weight(1f))
+                    if (o == chosen) Icon(Glyph.check, null, Modifier.size(16.dp), tint = Tone.teal)
                 }
             }
         }

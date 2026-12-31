@@ -68,7 +68,7 @@ fun LinkTvSheet(
     val tv = last?.name?.ifEmpty { null } ?: "your TV"
     val done = said?.ok == true
 
-    Sheet(to != null, "Link a TV", tv, { if (!busy) onClose() }) {
+    Sheet(to != null, "Link a TV", tv, { if (!busy) onClose() }, holds = busy) {
         if (done) {
             Spacer(Modifier.height(20.dp))
             Icon(Glyph.check, null, Modifier.size(34.dp), tint = Tone.mint)
@@ -93,12 +93,12 @@ fun LinkTvSheet(
                 if (i > 0) RowLine()
                 SRow(a.providerName, a.label.takeIf { it != a.providerName }, brandMark(a.provider),
                     iconTint = brandColor(a.provider),
-                    end = { Toggle(a.id in chosen, { on -> off = if (on) off - a.id else off + a.id }, !busy) })
+                    on = a.id in chosen, enabled = !busy, onSwitch = { on -> off = if (on) off - a.id else off + a.id })
             }
             if (usable.isNotEmpty()) RowLine()
             val given = proton
             if (given != null) SRow("Proton VPN", given.name, brandMark("proton"), iconTint = brandColor("proton"),
-                end = { Toggle(withProton, { withProton = it }, !busy) })
+                on = withProton, enabled = !busy, onSwitch = { withProton = it })
             else SRow("Proton VPN", "needs a separate sign-in for the TV", brandMark("proton"), iconTint = brandColor("proton")) {
                 if (!busy) onProton()
             }
@@ -112,7 +112,7 @@ fun LinkTvSheet(
         SetCap("With them")
         SetGroup {
             SRow("Routing rules", "ads, Iranian sites and your own sites, not the apps", Glyph.route,
-                end = { Toggle(sites, { sites = it }, !busy) })
+                on = sites, enabled = !busy, onSwitch = { sites = it })
         }
         Spacer(Modifier.height(20.dp))
         val anything = chosen.isNotEmpty() || (withProton && proton != null)
@@ -128,7 +128,7 @@ fun LinkTvSheet(
                 }
             }
         }, Modifier.fillMaxWidth().height(52.dp), strong = true, enabled = anything && !busy && !covered)
-        said?.let { SaidLine(it.text, bad = !it.ok) }
+        SaidLine(said)
         Box(Modifier.fillMaxWidth().padding(top = 14.dp), contentAlignment = Alignment.CenterStart) {
             Text(last?.wifi?.let { "Goes to the TV's own Wi-Fi, ${it.name}. Android asks you to join it, and this " +
                 "phone leaves it when the sending is done." }

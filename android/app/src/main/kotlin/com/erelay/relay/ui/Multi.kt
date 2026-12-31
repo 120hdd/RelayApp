@@ -1,25 +1,12 @@
 package com.erelay.relay.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -83,7 +69,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -103,13 +88,11 @@ import com.erelay.relay.data.MultiSlot
 import com.erelay.relay.data.PoolServer
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Way
-import com.erelay.relay.ui.theme.Shape
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /*
  * Multi connection: several servers at once, each on a port of its own. The
@@ -416,24 +399,6 @@ private fun Words(text: String, onClick: () -> Unit) {
 
 // -- a port ---------------------------------------------------------------------
 
-/** The number, a digit at a time, so that a new port turns only the digits that are not what they were. */
-@Composable
-private fun Digits(port: Int, style: TextStyle) {
-    val before = remember { intArrayOf(port) }
-    val way = remember(port) { (if (port >= before[0]) 1 else -1).also { before[0] = port } }
-    val text = port.toString()
-    Row(Modifier.clearAndSetSemantics { }) {
-        text.forEachIndexed { i, digit ->
-            key(text.length - i) {
-                AnimatedContent(digit, Modifier.clipToBounds(), transitionSpec = {
-                    (slideInVertically(tween(280, easing = Shape.swing)) { way * it } + fadeIn(tween(160))) togetherWith
-                        (slideOutVertically(tween(280, easing = Shape.swing)) { -way * it } + fadeOut(tween(160)))
-                }, label = "digit") { Text("$it", style = style, maxLines = 1, softWrap = false) }
-            }
-        }
-    }
-}
-
 /**
  * What a port was bringing down lately, the newest at the right. Against its
  * own busiest moment, but never less than 64 KB/s: a port with nothing on it
@@ -532,9 +497,7 @@ private fun PortRow(
                 }
             }
         }
-        AnimatedVisibility(open,
-            enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 480f)) + fadeIn(tween(200)),
-            exit = shrinkVertically(tween(220, easing = Shape.swing)) + fadeOut(tween(120))) {
+        Unfold(open) {
             Column(Modifier.padding(bottom = 6.dp)) {
                 val still = on || starting || busy
                 SetLine("Port") { Stepper(slot.port, !still, taken, onPort) }
@@ -676,13 +639,7 @@ private fun PickRow(
 @Composable
 private fun PickTray(open: Boolean, pool: List<PoolServer>, next: Int, used: Set<String>, said: String,
                      onClose: () -> Unit, onPick: (PoolServer) -> Unit) {
-    AnimatedVisibility(open, enter = fadeIn(tween(160)), exit = fadeOut(tween(200))) {
-        Box(Modifier.fillMaxSize().background(Tone.bg.copy(alpha = 0.72f)).press(wash = false, feel = null, onClick = onClose)
-            .clearAndSetSemantics { })
-    }
-    AnimatedVisibility(open,
-        enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = 420f)) { it / 3 } + fadeIn(tween(120)),
-        exit = slideOutVertically(tween(200)) { it / 3 } + fadeOut(tween(160))) {
+    Tray(open, onClose, Tone.bg.copy(alpha = 0.72f), Modifier.fillMaxSize().padding(top = 34.dp)) {
         var q by remember { mutableStateOf("") }
         var hidden by remember { mutableStateOf(emptySet<String>()) }
         var opened by remember { mutableStateOf(emptySet<String>()) }
@@ -690,18 +647,9 @@ private fun PickTray(open: Boolean, pool: List<PoolServer>, next: Int, used: Set
         val shown = remember(pool, hidden, q) { pickList(pool, hidden, q) }
         // The number it was opened for, while it leaves.
         val port = remember { next }
-        val scope = rememberCoroutineScope()
-        val pull = remember { Animatable(0f) }
-        val far = with(LocalDensity.current) { 90.dp.toPx() }
-        Column(Modifier.fillMaxSize().padding(top = 34.dp).offset { androidx.compose.ui.unit.IntOffset(0, pull.value.roundToInt()) }
-            .toTheEdge().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(tray)
-            // What is pressed between the rows is not the page behind.
-            .press(wash = false, feel = null) { }.imePadding()) {
-            Column(Modifier.fillMaxWidth().draggable(rememberDraggableState { by ->
-                scope.launch { pull.snapTo((pull.value + by).coerceAtLeast(0f)) }
-            }, Orientation.Vertical, onDragStopped = { speed ->
-                if (pull.value > far || speed > 1400f) onClose() else pull.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 500f))
-            }).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize()
+            .toTheEdge().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(tray).imePadding()) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp, bottom = 10.dp).size(36.dp, 4.dp)
                     .clip(RoundedCornerShape(2.dp)).background(Tone.wash.copy(alpha = 0.22f)))
                 Text(buildAnnotatedString {

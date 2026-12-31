@@ -1,8 +1,6 @@
 package com.erelay.relay.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -10,15 +8,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -52,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -104,16 +98,6 @@ private fun actInk(act: Act): Color = when (act) {
 internal fun ActSwitch(act: Act, modifier: Modifier = Modifier, onPick: (Act) -> Unit) =
     Segment(Act.entries, act, { it.label }, onPick, modifier,
         thumb = { if (it == Act.OFF) Tone.wash.copy(alpha = 0.17f) else actColor(it) }, ink = ::actInk)
-
-/** A number that turns over to the next one, up when it grew. */
-@Composable
-private fun Rolled(n: Int, modifier: Modifier = Modifier, content: @Composable (Int) -> Unit) {
-    AnimatedContent(n, modifier.clipToBounds(), transitionSpec = {
-        val up = if (targetState > initialState) 1 else -1
-        (slideInVertically(tween(320, easing = Shape.swing)) { up * it } togetherWith
-            slideOutVertically(tween(320, easing = Shape.swing)) { -up * it }) using SizeTransform(clip = true)
-    }, label = "rolled") { content(it) }
-}
 
 /** The four kinds of rule by how many sites have them; the line goes to the one shown. */
 @Composable
@@ -230,7 +214,7 @@ fun ColumnScope.RuleSitesScreen(core: RelayCore) {
                     }
                 })
         }
-        said?.let { SaidLine(it.text, bad = !it.ok, modifier = Modifier.padding(horizontal = 4.dp)) }
+        SaidLine(said, Modifier.padding(horizontal = 4.dp))
         Lanes(counts, lane) { home = it; opened = "" }
         Text(if (shown.isEmpty() && query.isNotEmpty()) "Nothing here matches “${text.trim()}”." else
             laneSaid(lane, shown.isNotEmpty()), style = Type.rowNote,
@@ -300,9 +284,7 @@ private fun SiteRow(site: String, act: Act, query: String, open: Boolean, last: 
         Icon(Glyph.chevDown, null, Modifier.size(16.dp).graphicsLayer { rotationZ = turn },
             tint = if (open) Tone.text else Tone.textOff)
     }
-    AnimatedVisibility(open,
-        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = 480f)) + fadeIn(tween(200)),
-        exit = shrinkVertically(tween(220, easing = Shape.swing)) + fadeOut(tween(120))) {
+    Unfold(open) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             ActSwitch(going, Modifier.weight(1f)) { going = it }

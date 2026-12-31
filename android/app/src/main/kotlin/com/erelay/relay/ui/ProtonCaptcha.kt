@@ -70,7 +70,7 @@ fun ProtonCaptchaSheet(
     onSolved: (String) -> Unit,
     onClose: () -> Unit,
 ) {
-    Sheet(url.isNotEmpty(), "Proton VPN", "Prove you are a person", onClose, scroll = false) {
+    Sheet(url.isNotEmpty(), "Proton VPN", "Prove you are a person", onClose, scroll = false, holds = true) {
         // Kept while the sheet sinks away, when [url] is already gone.
         val page = remember { arrayOf(url) }
         if (url.isNotEmpty()) page[0] = url

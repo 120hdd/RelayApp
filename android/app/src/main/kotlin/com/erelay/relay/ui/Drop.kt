@@ -2,6 +2,7 @@ package com.erelay.relay.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +58,8 @@ fun DropSheet(
 
         for (f in dead.folders) {
             val on = f.path in ticked
+            val source = remember { MutableInteractionSource() }
+            fun tick(on: Boolean) { ticked = if (on) ticked + f.path else ticked - f.path }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -64,11 +67,11 @@ fun DropSheet(
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (on) Tone.fail.copy(alpha = 0.08f) else Tone.surface)
                     .border(1.dp, if (on) Tone.fail.copy(alpha = 0.5f) else Tone.divider, RoundedCornerShape(12.dp))
-                    .tap { ticked = if (on) ticked - f.path else ticked + f.path }
+                    .flips(on, true, source, RoundedCornerShape(12.dp)) { tick(it) }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Toggle(on, { ticked = if (on) ticked - f.path else ticked + f.path })
+                Toggle(on, ::tick, row = source)
                 Spacer(Modifier.width(12.dp))
                 Text(f.label, style = Type.strong, modifier = Modifier.weight(1f))
                 Text("${f.count}", style = Type.mono.copy(color = Tone.fail))
@@ -122,6 +125,6 @@ fun DropSheet(
                 }, enabled = !busy)
             }
         }
-        said?.let { SaidLine(it.text, bad = !it.ok) }
+        SaidLine(said)
     }
 }

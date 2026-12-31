@@ -14,6 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,9 +66,7 @@ fun HopScreen(core: RelayCore) {
             using -> "in use now, over ${Hop.carriedBy.ifEmpty { "UDP" }}"
             hop.on -> "on the way to every server"
             else -> "off: servers are reached from your line"
-        }, Glyph.route, end = {
-            Toggle(hop.on, { on -> scope.launch { said = core.setHop(on = on).takeIf { !it.ok } } })
-        })
+        }, Glyph.route, on = hop.on, onSwitch = { on -> scope.launch { said = core.setHop(on = on).takeIf { !it.ok } } })
     }
     Text("For a network that blocks the VPN servers, or lets you connect and then sends nothing. Your line sees " +
         "Cloudflare and not the server. Websites still see the server you picked, and Cloudflare sees which " +
@@ -75,7 +75,7 @@ fun HopScreen(core: RelayCore) {
     Text("Leave it off where connecting already works: every byte crosses two tunnels.",
         style = Type.rowNote, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp))
 
-    if (hop.on) {
+    Unfold(hop.on) {
         SetCap("Carried over")
         Pane {
             Segment(CARRIED, CARRIED.first { it.first == hop.mode }, { it.second },
@@ -90,7 +90,7 @@ fun HopScreen(core: RelayCore) {
         Spacer(Modifier.width(12.dp))
         LinkButton("Its terms", Tone.teal) { openTerms(context) }
     }
-    said?.let { SaidLine(it.text, bad = !it.ok) }
+    SaidLine(said)
 
     val lines = listOfNotNull(
         "The change takes effect on the next connect.".takeIf {
@@ -98,7 +98,20 @@ fun HopScreen(core: RelayCore) {
         },
         "Your upstream relay server is on, and it reaches the servers itself.".takeIf { hop.on && way != Way.PROVIDER },
     )
-    for (l in lines) Text(l, style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
+    Lines(lines)
+}
+
+/** What there is to know about how things stand, a line each, each opening for itself. */
+@Composable
+internal fun Lines(lines: List<String>) {
+    // One that is no longer so is still said while it leaves.
+    val all = remember { mutableStateListOf<String>() }
+    for (l in lines) if (l !in all) all.add(l)
+    for (l in all) key(l) {
+        Appearing(l in lines) {
+            Text(l, style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
+        }
+    }
 }
 
 /**

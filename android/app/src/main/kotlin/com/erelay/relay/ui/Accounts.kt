@@ -238,7 +238,9 @@ fun AddAccount(
     // switch; opened from the list's Add account it asks which first.
     val tvs = forTv && who == Who.PROTON
     Sheet(open, if (tvs) "Link a TV" else "Accounts", if (!chosen) "Add an account" else if (tvs) "Proton VPN for your TV"
-        else "Add a ${who.label} account", onClose) {
+        else "Add a ${who.label} account", onClose,
+        // With something typed it takes its button or Back to leave.
+        holds = busy || user.isNotEmpty() || password.isNotEmpty()) {
         Spacer(Modifier.height(4.dp))
         if (!chosen) {
             SetCap("What to add")
@@ -306,7 +308,7 @@ fun AddAccount(
                     .press(shape = RoundedCornerShape(12.dp)) { onClose() },
                 contentAlignment = Alignment.Center,
             ) { Text("Cancel", style = Type.rowName.copy(color = Tone.textMuted)) }
-            said?.let { SaidLine(it.text, bad = !it.ok) }
+            SaidLine(said)
         } else {
 
         Spacer(Modifier.height(18.dp))
@@ -391,7 +393,7 @@ fun AddAccount(
                 .press(shape = RoundedCornerShape(12.dp)) { drop2fa(); onClose() },
             contentAlignment = Alignment.Center,
         ) { Text("Cancel", style = Type.rowName.copy(color = Tone.textMuted)) }
-        said?.let { SaidLine(it.text, bad = !it.ok) }
+        SaidLine(said)
         }
     }
 
@@ -595,14 +597,14 @@ private fun CaptchaSheet(
     // puzzle, and would otherwise see the code as it was when the sheet opened.
     val codeNow by rememberUpdatedState(code)
 
-    Sheet(captcha != null, "Windscribe", "Prove you are there", onClose) {
+    Sheet(captcha != null, "Windscribe", "Prove you are there", onClose, holds = true) {
         if (captcha == null) return@Sheet
         Spacer(Modifier.height(6.dp))
         if (showCode) {
             Eyebrow("Two-factor code")
             Field(code, { onCode(it); noCode = false }, "From your authenticator app",
                 keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
-            if (noCode) SaidLine("Type the code first, then try the puzzle again.", bad = true)
+            SaidLine(if (noCode) "Type the code first, then try the puzzle again." else "", bad = true)
             Spacer(Modifier.height(12.dp))
         }
         if (captcha.kind == "ascii") {

@@ -289,7 +289,7 @@ fun ExportScreen(core: RelayCore) {
                 }
             }, enabled = picks.isNotEmpty() && !working)
         }
-        said?.let { SaidLine(it.text, bad = !it.ok) }
+        SaidLine(said)
         Text(if (relayed) "Each server becomes a port on your relay that leaves by it, and the file holds " +
             "their password - not your account's sign-in, which stays on the relay. Whoever has the " +
             "file can use your relay and the accounts behind it."
@@ -366,7 +366,7 @@ fun ShareScreen(core: RelayCore) {
                 said = (if (kept.ok) core.setLanShare(v) else kept).takeIf { !it.ok }
             }
         }
-        said?.let { SaidLine(it.text, bad = !it.ok) }
+        SaidLine(said)
         if (on && said == null) {
             Text(when {
                 !up -> "Other devices get through once Relay is connected."

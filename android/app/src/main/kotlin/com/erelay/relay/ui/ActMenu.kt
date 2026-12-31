@@ -1,8 +1,6 @@
 package com.erelay.relay.ui
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -42,9 +38,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import com.erelay.relay.data.Act
 import com.erelay.relay.ui.theme.Shape
 import com.erelay.relay.ui.theme.Tone
@@ -105,40 +99,29 @@ fun ActButton(label: String, act: Act?, acts: List<Act?>, hints: Map<Act, String
             val turn by animateFloatAsState(if (shown) 180f else 0f, tween(220, easing = Shape.swing), label = "turn")
             Icon(Glyph.chevDown, null, Modifier.size(13.dp).graphicsLayer { rotationZ = turn }, tint = Tone.textOff)
         }
-        if (shown) {
-            val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
-            Popup(remember(gap) { UnderOrOver(gap) }, onDismissRequest = { shown = false },
-                properties = PopupProperties(focusable = true)) {
-                val card = RoundedCornerShape(16.dp)
-                // Out of the button it came from, which is at its upper right.
-                val out = remember { Animatable(0f) }
-                LaunchedEffect(Unit) { out.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 700f)) }
-                Column(Modifier.graphicsLayer {
-                    alpha = out.value.coerceIn(0f, 1f)
-                    scaleX = 0.92f + 0.08f * out.value
-                    scaleY = scaleX
-                    transformOrigin = TransformOrigin(0.9f, 0f)
-                }.padding(bottom = 10.dp).width(264.dp).shadow(18.dp, card).clip(card)
-                    // As black as the page: its edge sets it apart from the cards under it, not a lighter fill.
-                    .background(if (Tone.light) Tone.surface else Tone.bg)
-                    .border(1.dp, Tone.wash.copy(alpha = 0.16f), card).padding(5.dp)) {
-                    for (o in acts) Row(
-                        Modifier.fillMaxWidth().heightIn(min = 54.dp)
-                            .press(shape = RoundedCornerShape(11.dp)) { shown = false; if (o != act) onPick(o) }
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(if (o == act) Tone.wash.copy(alpha = 0.1f) else Color.Transparent)
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ActDot(o)
-                        Spacer(Modifier.width(11.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(o?.label ?: NO_RULE, style = Type.rowName.copy(fontSize = 14.sp,
-                                color = if (o == act) Tone.text else Tone.textMuted))
-                            Text(if (o == null) "goes where everything else goes" else hints[o] ?: o.hint, style = Type.rowNote)
-                        }
-                        if (o == act) Icon(Glyph.check, null, Modifier.size(16.dp), tint = if (o == null || o == Act.OFF) Tone.textMuted else actColor(o))
+        val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
+        Bubble(shown, { shown = false }, remember(gap) { UnderOrOver(gap) }) {
+            val card = RoundedCornerShape(16.dp)
+            Column(Modifier.padding(bottom = 10.dp).width(264.dp).shadow(18.dp, card).clip(card)
+                // As black as the page: its edge sets it apart from the cards under it, not a lighter fill.
+                .background(if (Tone.light) Tone.surface else Tone.bg)
+                .border(1.dp, Tone.wash.copy(alpha = 0.16f), card).padding(5.dp)) {
+                for (o in acts) Row(
+                    Modifier.fillMaxWidth().heightIn(min = 54.dp)
+                        .press(shape = RoundedCornerShape(11.dp)) { shown = false; if (o != act) onPick(o) }
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (o == act) Tone.wash.copy(alpha = 0.1f) else Color.Transparent)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ActDot(o)
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(o?.label ?: NO_RULE, style = Type.rowName.copy(fontSize = 14.sp,
+                            color = if (o == act) Tone.text else Tone.textMuted))
+                        Text(if (o == null) "goes where everything else goes" else hints[o] ?: o.hint, style = Type.rowNote)
                     }
+                    if (o == act) Icon(Glyph.check, null, Modifier.size(16.dp), tint = if (o == null || o == Act.OFF) Tone.textMuted else actColor(o))
                 }
             }
         }

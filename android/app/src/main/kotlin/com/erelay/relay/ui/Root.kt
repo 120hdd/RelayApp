@@ -30,10 +30,10 @@ import kotlinx.coroutines.launch
 enum class Gate { LOADING, INTRO, WELCOME, SETUP, READY }
 
 /** Which sheet is over the main screen, if any. */
-enum class Over { NONE, PICKER, PREFS, LOG, DROP }
+enum class Over { NONE, PICKER, PREFS, LOG }
 
 /** A sheet that can open over another one. */
-enum class Over2 { NONE, SOURCES, ADD_ACCOUNT }
+enum class Over2 { NONE, SOURCES, ADD_ACCOUNT, DROP }
 
 /**
  * The window: the main screen, and whichever sheet is over it.
@@ -95,6 +95,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     // The account being added is Proton's for a television, not this phone's.
     var protonForTv by rememberSaveable { mutableStateOf(false) }
     val connector = rememberConnector(core)
+    var choosing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // How long the last tunnel carried, for the line after it closes.
     var lastSince by remember { mutableStateOf(0L) }
     var closedMinutes by remember { mutableStateOf<Int?>(null) }
@@ -221,8 +222,11 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     // Every line the home screen says goes to the bell, as on the desktop.
     LaunchedEffect(hint, hintBad) { core.note(hint, hintBad) }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalFeel provides feel) {
+    val sheets = remember { Sheets() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalFeel provides feel, LocalSheets provides sheets,
+        androidx.compose.foundation.LocalOverscrollFactory provides RubberBand) {
     Box(Modifier.fillMaxSize()) {
+        UnderSheets {
         when (gate) {
             Gate.LOADING -> Backdrop {}
             Gate.INTRO -> Intro(paused = !foreground || over2 != Over2.NONE) { core.markIntroSeen() }
@@ -248,8 +252,6 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             )
             Gate.READY -> Unit
         }
-        WhatsNewDialog(news) { news = emptyList() }
-        GuestDialog(core)
         if (gate == Gate.READY) Home(
             HomeState(
                 conn = conn, realIp = realIp, realIpAsked = realIpAsked, seen = seen,
@@ -298,6 +300,9 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             // tunnel itself when asked to start another.
             onReconnect = { if (conn.mode == Mode.ON) connect(if (way == Way.SERVER) "auto" else picked) },
         )
+        }
+        WhatsNewDialog(news) { news = emptyList() }
+        GuestDialog(core)
 
         Picker(
             open = over == Over.PICKER,
@@ -311,10 +316,15 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
                 onCancelTest = { core.cancelReach() },
                 onChoose = { code ->
                     core.remember(code)
-                    over = Over.NONE
-                    // Choosing is the answer to the question the button asked:
-                    // it connects, moving the tunnel if one is up.
-                    if (conn.mode != Mode.BUSY) connect(code)
+                    choosing?.cancel()
+                    choosing = scope.launch {
+                        // Long enough to see the row light up as the one taken.
+                        kotlinx.coroutines.delay(140)
+                        over = Over.NONE
+                        // Choosing is the answer to the question the button asked:
+                        // it connects, moving the tunnel if one is up.
+                        if (core.conn.value.mode != Mode.BUSY) connect(code)
+                    }
                 },
                 onSources = { over2 = Over2.SOURCES },
                 onTestAll = { core.quickTest().let { if (!it.ok) Toast.makeText(context, it.text, Toast.LENGTH_SHORT).show() } },
@@ -332,7 +342,7 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             onClose = { over = Over.NONE; notice = "" },
             onAddAccount = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
             onImport = { importer.launch(null) },
-            onDrop = { over = Over.DROP },
+            onDrop = { over2 = Over2.DROP },
             onLinkTv = { scanTv = true },
             notice = notice,
             start = prefsStart,
@@ -351,9 +361,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         LogSheet(over == Over.LOG, core, live = conn.mode == Mode.ON,
             onClose = { over = Over.NONE })
 
-        DropSheet(over == Over.DROP, dead,
+        // Over Settings, where it is opened from, so that closing it lands there.
+        DropSheet(over2 == Over2.DROP, dead,
             drop = { core.dropExits(it) }, restore = { core.restoreDropped(it) },
-            onClose = { over = Over.NONE })
+            onClose = { over2 = Over2.NONE })
 
         SourceSheet(over2 == Over2.SOURCES, sources, source,
             onPick = { key -> scope.launch {

@@ -350,9 +350,11 @@ private fun Stage(s: HomeState, orbPaused: Boolean, onAct: () -> Unit, onReconne
             }
             // Where it comes out and the address it went in by: .home-meta.
             Row(Modifier.height(meta).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(status.where, style = Type.body.copy(fontSize = 13.sp,
-                    color = if (mode == Mode.FAIL) Tone.fail else Tone.textMuted),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Reworded(status.where, if (mode == Mode.FAIL) Tone.fail else Tone.textMuted,
+                    Modifier.weight(1f, fill = false)) { where, color ->
+                    Text(where, style = Type.body.copy(fontSize = 13.sp, color = color),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 if (status.host.isNotEmpty()) {
                     Spacer(Modifier.width(9.dp))
                     Text(status.host, style = Type.mono.copy(fontSize = 12.sp), maxLines = 1,
@@ -560,41 +562,35 @@ private fun WayChip(way: Way, ways: List<Way>, enabled: Boolean, onWay: (Way) ->
     var open by remember { mutableStateOf(false) }
     Box {
         Chip(WAY_ICON.getValue(way), way.label, trail = Glyph.chevDown, dim = !enabled, mint = true) { open = !open }
-        if (open) {
-            androidx.compose.ui.window.Popup(
-                popupPositionProvider = remember { AboveAnchor() },
-                onDismissRequest = { open = false },
-                properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+        Bubble(open, { open = false }, remember { AboveAnchor() }) {
+            Column(
+                Modifier
+                    .widthIn(min = 260.dp, max = 330.dp)
+                    .shadow(24.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Tone.surface)
+                    .border(1.dp, Tone.wash.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
+                    .padding(6.dp),
             ) {
-                Column(
-                    Modifier
-                        .widthIn(min = 260.dp, max = 330.dp)
-                        .shadow(24.dp, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Tone.surface)
-                        .border(1.dp, Tone.wash.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
-                        .padding(6.dp),
-                ) {
-                    for (w in ways) {
-                        val on = w == way
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .press(shape = RoundedCornerShape(11.dp)) { open = false; if (!on) onWay(w) }
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (on) Tone.wash.copy(alpha = 0.06f) else Color.Transparent)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(WAY_ICON.getValue(w), null, Modifier.size(18.dp),
-                                tint = if (on) Tone.mint else Tone.textMuted)
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(w.label, style = Type.rowName.copy(fontSize = 14.sp))
-                                Text(WAY_NOTE.getValue(w), style = Type.rowNote.copy(fontSize = 11.5.sp), maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                            if (on) Icon(Glyph.check, null, Modifier.size(16.dp), tint = Tone.mint)
+                for (w in ways) {
+                    val on = w == way
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .press(shape = RoundedCornerShape(11.dp)) { open = false; if (!on) onWay(w) }
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (on) Tone.wash.copy(alpha = 0.06f) else Color.Transparent)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(WAY_ICON.getValue(w), null, Modifier.size(18.dp),
+                            tint = if (on) Tone.mint else Tone.textMuted)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(w.label, style = Type.rowName.copy(fontSize = 14.sp))
+                            Text(WAY_NOTE.getValue(w), style = Type.rowNote.copy(fontSize = 11.5.sp), maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
                         }
+                        if (on) Icon(Glyph.check, null, Modifier.size(16.dp), tint = Tone.mint)
                     }
                 }
             }
@@ -680,14 +676,18 @@ private fun Side(
         Spacer(Modifier.height(7.dp))
         // An address is no use with its end cut off, and a phone with a large
         // font setting did exactly that. It steps down in size until it fits.
-        androidx.compose.foundation.text.BasicText(ip,
-            style = Type.ip.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal,
-                color = if (struck) Tone.textOff else ipColor,
-                textDecoration = if (struck) TextDecoration.LineThrough else null),
-            maxLines = 1, softWrap = false, autoSize = FitText(15.sp, floor = 9.dp))
+        Reworded(ip, ipColor to struck, Modifier.fillMaxWidth(), Alignment.CenterStart, key = { it }) { ip, (ipColor, struck) ->
+            androidx.compose.foundation.text.BasicText(ip,
+                style = Type.ip.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal,
+                    color = if (struck) Tone.textOff else ipColor,
+                    textDecoration = if (struck) TextDecoration.LineThrough else null),
+                maxLines = 1, softWrap = false, autoSize = FitText(15.sp, floor = 9.dp))
+        }
         Spacer(Modifier.height(3.dp))
-        Text(place, style = Type.small.copy(fontSize = 12.5.sp, color = Tone.textOff), maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
+        Reworded(place, Modifier.fillMaxWidth(), Alignment.CenterStart) {
+            Text(it, style = Type.small.copy(fontSize = 12.5.sp, color = Tone.textOff), maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -706,6 +706,7 @@ private fun Hint(text: String, bad: Boolean, retryAt: Long = 0) {
             style = Type.rowName.copy(fontFeatureSettings = "tnum"),
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
     }
+    Reworded(text, bad, Modifier.fillMaxWidth(), Alignment.TopCenter) { text, bad ->
     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
         if (text.isNotEmpty()) {
@@ -719,6 +720,7 @@ private fun Hint(text: String, bad: Boolean, retryAt: Long = 0) {
             Spacer(Modifier.width(12.dp))
             Box(Modifier.width(40.dp).height(1.dp).background(Tone.wash.copy(alpha = 0.08f)))
         }
+    }
     }
 }
 
@@ -831,16 +833,9 @@ private fun Bell(notes: List<com.erelay.relay.data.Note>, seen: Int, onRead: () 
                     .clip(CircleShape).background(if (bad) Tone.fail else Tone.mint).widthIn(min = 18.dp)
                     .padding(horizontal = 5.dp, vertical = 1.dp))
         }
-        if (open) {
-            val down = with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }
-            androidx.compose.ui.window.Popup(
-                alignment = Alignment.TopEnd,
-                offset = androidx.compose.ui.unit.IntOffset(0, down),
-                onDismissRequest = { open = false },
-                properties = androidx.compose.ui.window.PopupProperties(focusable = true),
-            ) {
-                MessagesPanel(notes, onClear = { onClear() })
-            }
+        val gap = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.roundToPx() }
+        Bubble(open, { open = false }, remember(gap) { Under(gap, right = true) }) {
+            MessagesPanel(notes, onClear = { onClear() })
         }
     }
 }

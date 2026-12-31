@@ -1,11 +1,12 @@
 package com.erelay.relay.ui
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.background
@@ -156,6 +157,9 @@ private val LocalNarrow = staticCompositionLocalOf { false }
 /** Whether the list has more than one provider's servers in it: how many columns their marks take. */
 private val LocalMany = staticCompositionLocalOf { true }
 
+/** Told of a row that opens or closes: the ones under it are pushed by it, and do not spring. */
+private val LocalOpens = staticCompositionLocalOf<() -> Unit> { {} }
+
 /** The closest two scroll ticks may come: a fling past ten rows is a run of ticks, not a hum. */
 private const val TICK_GAP_MS = 45L
 
@@ -218,6 +222,16 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
             .sortedWith(compareBy<Country>({ !it.starredIn(m.favourites) }, { it.name })) else emptyList()
         val stale = split && untimed.any { it.ping != null }
         val expanded = remember { mutableStateMapOf<String, Boolean>() }
+        // A row that opens pushes the ones under it along with its own edge.
+        // Sprung to their new places as they are when the order changes, they
+        // came after it, over what had opened.
+        var openings by remember { mutableIntStateOf(0) }
+        var opening by remember { mutableStateOf(false) }
+        LaunchedEffect(openings) {
+            kotlinx.coroutines.delay(800)
+            opening = false
+        }
+        val opens: () -> Unit = remember { { opening = true; openings += 1 } }
         val list = rememberLazyListState()
         // A light tick as each country passes the top of the list, the way
         // a picker wheel clicks under the thumb. Only while the list is being
@@ -277,7 +291,7 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
         val many = remember(m.countries) {
             m.countries.flatMapTo(HashSet()) { c -> c.by.filterValues { it > 0 }.keys }.size > 1
         }
-        CompositionLocalProvider(LocalNarrow provides narrow, LocalMany provides many) {
+        CompositionLocalProvider(LocalNarrow provides narrow, LocalMany provides many, LocalOpens provides opens) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = if (narrow) 8.dp else 16.dp, vertical = 4.dp)) {
             item(key = "head") {
@@ -305,14 +319,14 @@ fun Picker(open: Boolean, m: PickerModel, onClose: () -> Unit) {
             // Moved rather than redrawn: a row that changes place slides there,
             // which is what makes a landing or the closing sort readable.
             items(timed, key = { it.code }, contentType = { "country" }) { c ->
-                Box(Modifier.animateItem(placementSpec = LAND_SPRING)) { CountryItem(c, m, expanded) }
+                Box(Modifier.animateItem(placementSpec = if (opening) null else LAND_SPRING)) { CountryItem(c, m, expanded) }
             }
             if (untimed.isNotEmpty()) {
                 item(key = "head-untimed") {
-                    Box(Modifier.animateItem(placementSpec = LAND_SPRING)) { Heading("NOT TESTED YET", untimed.size) }
+                    Box(Modifier.animateItem(placementSpec = if (opening) null else LAND_SPRING)) { Heading("NOT TESTED YET", untimed.size) }
                 }
                 items(untimed, key = { it.code }, contentType = { "country" }) { c ->
-                    Box(Modifier.animateItem(placementSpec = LAND_SPRING)) { CountryItem(c, m, expanded) }
+                    Box(Modifier.animateItem(placementSpec = if (opening) null else LAND_SPRING)) { CountryItem(c, m, expanded) }
                 }
             }
             // The way back out of the favourites. The source chip does switch
@@ -346,6 +360,7 @@ private fun FavouritesFoot(onShowAll: () -> Unit) {
 
 @Composable
 private fun CountryItem(c: Country, m: PickerModel, expanded: MutableMap<String, Boolean>) {
+    val opens = LocalOpens.current
     val open = expanded[c.code] == true
     CountryCard(
         // Lit when the pick is anywhere inside it - a city or one server in
@@ -359,7 +374,7 @@ private fun CountryItem(c: Country, m: PickerModel, expanded: MutableMap<String,
         onChoose = { m.onChoose(c.code) },
         onStar = { m.onStar(c.code) },
         onTest = { if (m.reach.running && m.reach.code == c.code) m.onCancelTest() else m.onTest(c.code) },
-        onExpand = { expanded[c.code] = !open },
+        onExpand = { opens(); expanded[c.code] = !open },
     ) {
         if (c.cities.size > 1) {
             // Starred cities first; the rest keep the order the core gave.
@@ -531,6 +546,9 @@ private fun CountryCard(
             wash.animateTo(0f, androidx.compose.animation.core.tween(1200))
         }
     }
+    // The one that is pressed lights up before the list leaves (see Root).
+    val chosen by androidx.compose.animation.core.animateFloatAsState(if (picked) 1f else 0f,
+        androidx.compose.animation.core.tween(120), label = "chosen")
     val narrow = LocalNarrow.current
     val tenG = c.cities.any { (it.gbps ?: 0) >= 10 }
     val p2p = c.cities.any { it.p2p == true }
@@ -541,10 +559,9 @@ private fun CountryCard(
             .fillMaxWidth()
             .padding(vertical = 2.dp)
             .clip(shape)
-            .background(if (picked) Tone.ok.copy(alpha = 0.07f) else Color.Transparent)
+            .background(Tone.ok.copy(alpha = 0.07f * chosen))
             .background(Tone.ok.copy(alpha = 0.10f * wash.value))
-            .border(1.dp, if (picked) Tone.ok.copy(alpha = 0.5f)
-                else Tone.ok.copy(alpha = 0.45f * wash.value), shape)
+            .border(1.dp, Tone.ok.copy(alpha = maxOf(0.5f * chosen, 0.45f * wash.value)), shape)
             .alpha(if (c.blocked && fresh == null) 0.6f else 1f),
     ) {
         Row(
@@ -597,7 +614,7 @@ private fun CountryCard(
                 Spacer(Modifier.width(seat))
             }
         }
-        AnimatedVisibility(expanded) {
+        Unfold(expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 10.dp)
                 .clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.18f))
                 .border(1.dp, Tone.line, RoundedCornerShape(14.dp))) {
@@ -757,6 +774,7 @@ private fun ProviderMark(provider: String, tally: Tally) {
  */
 @Composable
 private fun CityBlock(city: City, m: PickerModel) {
+    val opens = LocalOpens.current
     var open by remember { mutableStateOf(false) }
     val testing = m.reach.running && m.reach.code == city.code
     val starred = city.code in m.favourites
@@ -811,11 +829,11 @@ private fun CityBlock(city: City, m: PickerModel) {
         Star(starred, seat) { m.onStar(city.code) }
         val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, tween(220), label = "chev")
         Box(Modifier.graphicsLayer { rotationZ = turn }) {
-            LedButton(Glyph.chevDown, Led.CHEVRON, if (open) "Hide servers" else "Show servers", { open = !open },
+            LedButton(Glyph.chevDown, Led.CHEVRON, if (open) "Hide servers" else "Show servers", { opens(); open = !open },
                 width = seat, tint = if (open) Tone.ok else Tone.textMuted)
         }
     }
-    AnimatedVisibility(open) { Column(Modifier.padding(start = 22.dp)) { ExitList(city.code, m) } }
+    Unfold(open) { Column(Modifier.padding(start = 22.dp)) { ExitList(city.code, m) } }
     Box(Modifier.fillMaxWidth().height(1.dp).background(Tone.line))
 }
 
@@ -838,11 +856,18 @@ private fun ExitList(code: String, m: PickerModel) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(code, m.countries) { scope.launch { exits = m.exitsIn(code) } }
     val got = exits
-    when {
-        got == null -> Text("Reading…", style = Type.small, modifier = Modifier.padding(16.dp))
-        got.isEmpty() -> Text("No exits here.", style = Type.small, modifier = Modifier.padding(16.dp))
-        else -> Column {
-            for (e in got) ExitRow(e, m.picked == "file:${e.file}") { m.onChoose("file:${e.file}") }
+    // They are read in no time as a rule, and it is not said then: a word that
+    // is gone again at once is only a flicker.
+    var slow by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(code) {
+        kotlinx.coroutines.delay(250)
+        slow = true
+    }
+    Column(Modifier.animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 700f))) {
+        when {
+            got == null -> if (slow) Text("Reading…", style = Type.small, modifier = Modifier.padding(16.dp))
+            got.isEmpty() -> Text("No exits here.", style = Type.small, modifier = Modifier.padding(16.dp))
+            else -> for (e in got) ExitRow(e, m.picked == "file:${e.file}") { m.onChoose("file:${e.file}") }
         }
     }
 }

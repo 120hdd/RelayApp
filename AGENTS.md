@@ -263,6 +263,26 @@ Keep `hop.py` and `HopEngine.kt` alike.
   on Android 9 and 15). `ComebackReceiver.kt` brings a TV's connection back by
   an alarm. A phone's is not brought back.
 
+## Motion on Android (phones)
+
+The rule of it: what moves follows the finger one to one, goes on at the
+finger's speed, and can be caught and turned back on its way. The user looked
+at a film of every one of these.
+
+- Springs come from `Move` in `ui/Motion.kt` and nowhere else: `tap` for what
+  a tap opens, `free` for what a finger lets go of, `control` for a switch.
+- A sheet is `Sheet` or `SheetCard`, a panel over part of a page is `Tray`
+  (`ui/Sheets.kt`). One with work in it that a slip would lose, a sign-in or a
+  captcha, has `holds`: it gives a little and stays.
+- A page of the settings is a `Spot` with a `parent`; `PageStack` moves it.
+  Do not swap pages with a bare `when`.
+- A row or a message that comes and goes is in `Unfold`, a menu is a `Bubble`,
+  a button's words change through `Reworded`.
+- The country list: `animateItem` springs rows only when the order changes.
+  While a row opens, the ones under it have no spring (`LocalOpens`), or they
+  land on top of what opened.
+- The Android TV screens use none of this.
+
 ## The log (Android)
 
 `mobile/core/journal.go` keeps it, `flow.go` writes a line for each connection,

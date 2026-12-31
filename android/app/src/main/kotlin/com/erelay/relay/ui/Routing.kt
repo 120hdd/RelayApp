@@ -99,11 +99,9 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
     SetCap("This phone")
     SetGroup {
         SRow("Reach the local network", "printer, router, NAS and adb stay reachable", Glyph.wifi,
-            end = {
-                Toggle(allowLan, { on ->
-                    val up = core.setAllowLan(on)
-                    lanSaid = if (up) "Takes effect on the next connect." else ""
-                })
+            on = allowLan, onSwitch = { on ->
+                val up = core.setAllowLan(on)
+                lanSaid = if (up) "Takes effect on the next connect." else ""
             })
     }
     SaidLine(lanSaid, modifier = Modifier.padding(horizontal = 4.dp))
@@ -117,13 +115,13 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
                 style = Type.rowNote, modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp))
         }
     }
-    if (plan.empty) SaidLine("No rule sends anything through Relay, so for now everything still goes through it.",
+    SaidLine(if (!plan.empty) "" else "No rule sends anything through Relay, so for now everything still goes through it.",
         bad = true, modifier = Modifier.padding(horizontal = 4.dp))
 
     SetCap("Block")
     SetGroup {
         SRow("Ads and trackers", adsSaid(plan.ads, conn.mode == Mode.ON, traffic.blocks, names), Glyph.eyeOff,
-            end = { Toggle(plan.ads, { core.setAds(it) }) })
+            on = plan.ads, onSwitch = { core.setAds(it) })
     }
     Text("Ads inside YouTube and Instagram stay: they come from the same place as the videos. Only what goes " +
         "through Relay is covered. If a page breaks, open What went where, then Blocked, and allow the address it needs.",
@@ -150,13 +148,13 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
         RowLine()
         SRow("Sites", rulesSaid(plan.sites.size, "none yet · digikala.com or 5.160.0.0/16"), Glyph.globe, onClick = onSites)
     }
-    if (pending) SaidLine("Changed while connected: used from the next connect.",
+    SaidLine(if (!pending) "" else "Changed while connected: used from the next connect.",
         modifier = Modifier.padding(horizontal = 4.dp))
     Text("A block wins over any other rule, but an app set to Direct does not pass Relay, so nothing is " +
         "blocked in it. An app's rule comes before a site's, and between two sites the closer one counts: " +
         "shop.example.com before example.com.",
         style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
-    if (plan.iran == Act.LINE) {
+    Unfold(plan.iran == Act.LINE) {
         Text(leakSaid(guard, plan.rest), style = Type.rowNote,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
     }
@@ -267,7 +265,7 @@ fun ColumnScope.IranSitesScreen(core: RelayCore) {
                 }
             }, enabled = text.isNotBlank(), strong = true)
         }
-        said?.let { SaidLine(it.text, bad = !it.ok, modifier = Modifier.padding(horizontal = 4.dp)) }
+        SaidLine(said, Modifier.padding(horizontal = 4.dp))
         if (plan.iran == Act.OFF) {
             SaidLine("Iranian sites are set to Off in Routing, so this list does nothing.",
                 modifier = Modifier.padding(horizontal = 4.dp))

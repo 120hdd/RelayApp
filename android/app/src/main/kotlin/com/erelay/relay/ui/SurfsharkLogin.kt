@@ -154,7 +154,7 @@ fun SurfsharkLoginWindow(
 ) {
     // All of it lives inside the sheet, so it is set up when the sheet opens
     // and torn down when it closes.
-    Sheet(open, "Accounts", "Sign in to Surfshark", onClose, scroll = false) {
+    Sheet(open, "Accounts", "Sign in to Surfshark", onClose, scroll = false, holds = true) {
         val scope = rememberCoroutineScope()
         var login by remember { mutableStateOf<SurfsharkLogin?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
