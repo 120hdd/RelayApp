@@ -434,9 +434,22 @@ def _safe_public_server(path):
     return True
 
 
+def repo_version():
+    """The version this checkout is at, as the next release will call it.
+    android/app/build.gradle.kts is where it is written down (the release tag
+    has to match it), so a build made by hand says the same as a tester's."""
+    path = os.path.join(ROOT, 'android', 'app', 'build.gradle.kts')
+    try:
+        with open(path, encoding='utf-8') as handle:
+            found = re.search(r'versionName\s*=\s*"([^"]+)"', handle.read())
+    except OSError:
+        found = None
+    return found.group(1) if found else '0.0.0-dev'
+
+
 def version_string():
     """Product version used both in the PE metadata and by SignPath policy."""
-    value = os.environ.get('RELAY_VERSION', '0.0.0-dev').strip()
+    value = (os.environ.get('RELAY_VERSION') or repo_version()).strip()
     # Release tags are v1.2.3 (desktop-v1.2.3 before 0.5.0); the app's own
     # version is the 1.2.3.
     if value.lower().startswith('desktop-'):
@@ -559,6 +572,27 @@ def make_shortcut(target, folder, name, icon=None):
         return link
     except Exception:
         return None
+
+
+def build_client(client):
+    """relay-tunnel from the source in this checkout, every time there is a Go
+    to do it: built only when missing, a copy from weeks ago went into every
+    build after it. Go's cache makes an unchanged one take seconds. Where Go
+    cannot (no network for a module), the one already there is used, and said.
+    """
+    if not shutil.which('go'):
+        return
+    try:
+        subprocess.run(['go', 'build', '-trimpath', '-o', client,
+                        './cmd/relay-tunnel'],
+                       cwd=os.path.join(ROOT, 'mobile', 'core'), check=True,
+                       env=dict(os.environ, GOOS='windows', GOARCH='amd64',
+                                CGO_ENABLED='0'))
+    except subprocess.CalledProcessError:
+        if not os.path.isfile(client):
+            raise
+        print('relay: Go could not build relay-tunnel - using the one already '
+              'in tunnel/, which may be older than the source')
 
 
 def main():
@@ -793,12 +827,7 @@ def main():
     # a trojan, and a zip with it inside is flagged as a whole. Shadowsocks
     # keys run on the sing-box already copied above.
     client = os.path.join(ROOT, 'tunnel', 'relay-tunnel.exe')
-    if not os.path.isfile(client) and shutil.which('go'):
-        subprocess.run(['go', 'build', '-trimpath', '-o', client,
-                        './cmd/relay-tunnel'],
-                       cwd=os.path.join(ROOT, 'mobile', 'core'), check=True,
-                       env=dict(os.environ, GOOS='windows', GOARCH='amd64',
-                                CGO_ENABLED='0'))
+    build_client(client)
     relayed = 0
     for name in ('relay-tunnel.exe', 'install-server.sh'):
         src = os.path.join(ROOT, 'tunnel', name)
