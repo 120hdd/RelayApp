@@ -8477,7 +8477,9 @@ canvas.blob__body {
 /* The old orb (sphere.js), for comparing: it reads its colours from
    --blob-a/b/c on #hero, which the new home screen no longer sets. Only
    the colours, per state - no layout. */
-#hero[data-orb='old'] { --blob-a: #9c8cff; --blob-b: #4ce2d2; --blob-c: #483ac2; }
+/* Not connected is silver, as on Android (toneOf in Theme.kt): it is the
+   ordinary state, not an alarm. */
+#hero[data-orb='old'] { --blob-a: #dde1e8; --blob-b: #9aa1ae; --blob-c: #454b58; }
 #hero[data-orb='old'][data-state='busy'] { --blob-a: #ffcb67; --blob-b: #ff778e; --blob-c: #9b4bda; }
 /* Connected is jade, not mint-into-cyan: a pale jade crown, a deep green
    waist and a near-black green underneath, so the folds read as depth and
