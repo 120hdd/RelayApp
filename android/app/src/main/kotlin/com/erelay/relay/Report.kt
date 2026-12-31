@@ -22,8 +22,8 @@ object Report {
     private const val URL_MAX = 7000
 
     private val PROVIDERS = mapOf("prod" to "Surfshark", "ws" to "Windscribe",
-        "nv" to "NordVPN", "fx" to "Firefox VPN", "pv" to "Proton VPN")
-    private val EXIT = Regex("""\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv)\.[^\s:'"]+""", RegexOption.IGNORE_CASE)
+        "nv" to "NordVPN", "fx" to "Firefox VPN", "pv" to "Proton VPN", "tb" to "TunnelBear")
+    private val EXIT = Regex("""\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv|tb)\.[^\s:'"]+""", RegexOption.IGNORE_CASE)
     private val URL = Regex("""\b[a-z][a-z0-9+.-]*://\S+""", RegexOption.IGNORE_CASE)
     private val EMAIL = Regex("""[\w.+-]+@[\w-]+(?:\.[\w-]+)+""")
     private val IP4 = Regex("""\b\d{1,3}(?:\.\d{1,3}){3}\b""")

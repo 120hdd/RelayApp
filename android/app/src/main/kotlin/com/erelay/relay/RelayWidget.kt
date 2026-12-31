@@ -149,7 +149,7 @@ class RelayWidget : AppWidgetProvider() {
         fun face(conn: Conn, picked: String, palette: Palette, able: Boolean, stalled: Boolean): Face {
             val up = conn.exitAddress.isNotEmpty()
             val own = up && conn.exitProvider.isEmpty()
-            val code = (if (up && !own) conn.exitName.take(2) else if (own) "" else countryOfPick(picked)).lowercase()
+            val code = (if (up && !own) conn.exitCountry else if (own) "" else countryOfPick(picked)).lowercase()
             return Face(
                 mode = conn.mode, code = code, palette = palette, able = able,
                 place = when {

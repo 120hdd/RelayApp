@@ -162,12 +162,24 @@ class LinkTest {
 
     /** Proton goes as a sign-in of the TV's own: the session, and nothing else of this phone's. */
     @Test fun protonGoesWithItsOwnSession() {
-        val out = LinkShare.protonOut(LinkShare.TvProton("{\"uid\":1}", "me", JSONObject().put("free", true)))
+        val out = LinkShare.ownOut(LinkShare.TvLogin("proton", "{\"uid\":1}", "me", JSONObject().put("free", true)))
         assertEquals("proton", out.getString("provider"))
         assertEquals(listOf("session"), out.getJSONObject("secrets").keys().asSequence().toList())
         assertTrue(out.getBoolean("active"))
         assertTrue(LinkPayload.fileAllowed("state/proton-fleet.json"))
         assertFalse(LinkPayload.fileAllowed("state/proton-session.json"))
+    }
+
+    /** TunnelBear's too, with the token its servers take: the TV can connect before it has asked for one. */
+    @Test fun tunnelbearGoesWithItsOwnSession() {
+        val out = LinkShare.ownOut(LinkShare.TvLogin("tunnelbear", "{\"uid\":\"a\"}", "b@example.test", null, "tok"))
+        assertEquals("tunnelbear", out.getString("provider"))
+        val secrets = out.getJSONObject("secrets")
+        assertEquals(listOf("tok", "tok", "{\"uid\":\"a\"}"),
+            listOf("proxyUser", "proxyPass", "session").map(secrets::getString))
+        assertTrue(LinkPayload.fileAllowed("state/tunnelbear-meta.json"))
+        assertTrue(LinkPayload.fileAllowed("pinned/us-new.tb.ip-10-0-0-1.lazerpenguin.com_10.0.0.1.ovpn"))
+        assertFalse(LinkPayload.fileAllowed("state/tunnelbear-session.json"))
     }
 
     // -- the two ends together -----------------------------------------------------

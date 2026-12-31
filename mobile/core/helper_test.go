@@ -20,7 +20,7 @@ func lent(t *testing.T, logins Logins, n int) *int {
 	t.Helper()
 	atHome(t)
 	SetLive(nil)
-	mark := map[string]string{"firefox": ".fx.", "nordvpn": ".nv.", "windscribe": ".ws.", "surfshark": ".", "proton": ".pv.443."}
+	mark := map[string]string{"firefox": ".fx.", "nordvpn": ".nv.", "windscribe": ".ws.", "surfshark": ".", "proton": ".pv.443.", "tunnelbear": ".tb."}
 	block := 0
 	for p := range mark {
 		block++

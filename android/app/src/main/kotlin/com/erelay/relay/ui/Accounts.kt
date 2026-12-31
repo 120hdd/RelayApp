@@ -66,7 +66,8 @@ private enum class Who(val key: String, val label: String) {
     WINDSCRIBE("windscribe", "Windscribe"),
     NORDVPN("nordvpn", "NordVPN"),
     FIREFOX("firefox", "Firefox VPN"),
-    PROTON("proton", "Proton VPN")
+    PROTON("proton", "Proton VPN"),
+    TUNNELBEAR("tunnelbear", "TunnelBear")
 }
 
 /** Proton VPN's sign-in, step by step - see RelayCore.beginProton. */
@@ -78,6 +79,13 @@ class ProtonSignIn(
     /** The connection that is up, for the captcha's page (PageProxy). */
     val lend: suspend () -> Boolean,
     val giveBack: () -> Unit,
+)
+
+/** TunnelBear's, the same without the captcha - see RelayCore.beginBear. */
+class BearSignIn(
+    val begin: suspend (String, String, String) -> ProtonStep,
+    val code: suspend (String) -> ProtonStep,
+    val cancel: () -> Unit,
 )
 
 /**
@@ -105,7 +113,8 @@ fun AddAccount(
     cancelWindscribe: () -> Unit,
     finishWindscribe: suspend (String, String, List<Int>, List<Int>, String) -> Said,
     proton: ProtonSignIn,
-    /** Proton's sign-in is being made for a television: see LinkShare.TvProton. */
+    bear: BearSignIn,
+    /** The sign-in is being made for a television: see LinkShare.TvLogin. */
     forTv: Boolean = false,
     /**
      * Surfshark's own page, in a sheet, the same way. The service login can
@@ -145,7 +154,11 @@ fun AddAccount(
     fun drop2fa() {
         if (!need2fa) return
         need2fa = false
-        if (who == Who.PROTON) proton.cancel() else cancelWindscribe()
+        when (who) {
+            Who.PROTON -> proton.cancel()
+            Who.TUNNELBEAR -> bear.cancel()
+            else -> cancelWindscribe()
+        }
     }
 
     // From the list's Add account nothing is chosen yet: the three companies
@@ -162,6 +175,7 @@ fun AddAccount(
         if (!open) {
             drop2fa()
             if (who == Who.PROTON) proton.cancel()
+            if (who == Who.TUNNELBEAR) bear.cancel()
             protonPage = ""
             user = ""; password = ""; twoFa = ""; label = ""; said = null; busy = false; puzzle = null
             paste = false
@@ -204,7 +218,9 @@ fun AddAccount(
         else finish(token, "", emptyList(), emptyList())
     }
 
-    /** What Proton answered, and on to what it wants next. */
+    suspend fun sendCode() = if (who == Who.TUNNELBEAR) bear.code(twoFa) else proton.code(twoFa)
+
+    /** What Proton or TunnelBear answered, and on to what it wants next. */
     suspend fun stepped(r: ProtonStep) {
         protonPage = if (r.said.ok) r.captcha else ""
         // Kept busy under the captcha: the form is not to be sent twice.
@@ -220,24 +236,25 @@ fun AddAccount(
             r.next == "code" && !need2fa && twoFa.isNotBlank() -> {
                 busy = true
                 need2fa = true
-                stepped(proton.code(twoFa))
+                stepped(sendCode())
             }
             r.next == "code" -> {
                 need2fa = true
                 twoFa = ""
-                said = Said(true, "Signed in. Now the code from your authenticator app.")
+                said = Said(true, if (who == Who.TUNNELBEAR) "Now the code TunnelBear asks for: from your " +
+                    "authenticator app, or from its email." else "Signed in. Now the code from your authenticator app.")
             }
             r.next == "done" -> {
                 need2fa = false
-                onDone(r.said.text, Who.PROTON.key)
+                onDone(r.said.text, who.key)
             }
         }
     }
 
     // Opened from a provider's page it is for that provider, with nothing to
     // switch; opened from the list's Add account it asks which first.
-    val tvs = forTv && who == Who.PROTON
-    Sheet(open, if (tvs) "Link a TV" else "Accounts", if (!chosen) "Add an account" else if (tvs) "Proton VPN for your TV"
+    val tvs = forTv && (who == Who.PROTON || who == Who.TUNNELBEAR)
+    Sheet(open, if (tvs) "Link a TV" else "Accounts", if (!chosen) "Add an account" else if (tvs) "${who.label} for your TV"
         else "Add a ${who.label} account", onClose,
         // With something typed it takes its button or Back to leave.
         holds = busy || user.isNotEmpty() || password.isNotEmpty()) {
@@ -312,24 +329,33 @@ fun AddAccount(
         } else {
 
         Spacer(Modifier.height(18.dp))
-        Eyebrow(if (who == Who.SURFSHARK) "Service username" else "Username")
+        Eyebrow(when (who) {
+            Who.SURFSHARK -> "Service username"
+            Who.TUNNELBEAR -> "Email"
+            else -> "Username"
+        })
         // Another name or password is another sign-in: one held for its code
         // is let go rather than finished under the wrong name.
-        Field(user, { user = it; drop2fa() }, if (who == Who.SURFSHARK) "From the manual-setup page"
-            else if (who == Who.PROTON) "Your Proton username or email" else "Your Windscribe username")
+        Field(user, { user = it; drop2fa() }, when (who) {
+            Who.SURFSHARK -> "From the manual-setup page"
+            Who.PROTON -> "Your Proton username or email"
+            Who.TUNNELBEAR -> "The one you sign in to TunnelBear with"
+            else -> "Your Windscribe username"
+        })
         Spacer(Modifier.height(12.dp))
         Eyebrow("Password")
         Field(password, { password = it; drop2fa() }, "Password", secret = true)
-        if (who == Who.WINDSCRIBE || who == Who.PROTON) {
+        if (who != Who.SURFSHARK) {
             Spacer(Modifier.height(12.dp))
             Eyebrow("Two-factor code", hint = if (need2fa) "needed for this account" else "optional")
-            Field(twoFa, { twoFa = it }, if (need2fa) "From your authenticator app" else "Only if it is on",
+            Field(twoFa, { twoFa = it }, if (need2fa && who == Who.TUNNELBEAR) "From your app or their email"
+                else if (need2fa) "From your authenticator app" else "Only if it is on",
                 keyboard = androidx.compose.ui.text.input.KeyboardType.Number)
         }
         if (!tvs) {
             Spacer(Modifier.height(12.dp))
             Eyebrow("Name", hint = "optional")
-            Field(label, { label = it }, "The username, if you leave this")
+            Field(label, { label = it }, "The ${if (who == Who.TUNNELBEAR) "email" else "username"}, if you leave this")
         }
 
         Spacer(Modifier.height(14.dp))
@@ -341,7 +367,10 @@ fun AddAccount(
         ) {
             Icon(Glyph.key, null, Modifier.size(16.dp), tint = Tone.ok)
             Spacer(Modifier.width(10.dp))
-            Text(if (tvs) "The password is not sent or kept. The TV gets a sign-in of its own: Proton allows each one " +
+            Text(if (who == Who.TUNNELBEAR) "The password is sent to TunnelBear once, and not kept. " +
+                (if (tvs) "The TV gets a sign-in of its own, so this phone's is left alone."
+                else "This ${com.erelay.relay.Device.word} keeps the sign-in, encrypted.")
+            else if (tvs) "The password is not sent or kept. The TV gets a sign-in of its own: Proton allows each one " +
                 "on one device only, so this phone's is left alone. It is ended if you close this without sending it."
             else if (who == Who.PROTON) "The password is not sent or kept: Proton gets a proof of it, and this " +
                 "${com.erelay.relay.Device.word} keeps the sign-in, encrypted."
@@ -354,12 +383,13 @@ fun AddAccount(
             when {
                 busy -> "Working…"
                 need2fa -> "Continue with the code"
-                who == Who.PROTON -> "Sign in"
+                who == Who.PROTON || who == Who.TUNNELBEAR -> "Sign in"
                 else -> "Save account"
             },
             {
                 if (need2fa && twoFa.isBlank()) {
-                    said = Said(false, "Type the code from your authenticator app.")
+                    said = Said(false, if (who == Who.TUNNELBEAR) "Type the code TunnelBear asks for."
+                        else "Type the code from your authenticator app.")
                     return@Btn
                 }
                 busy = true
@@ -370,7 +400,9 @@ fun AddAccount(
                         busy = false
                         if (r.ok) onDone("Surfshark account saved. Now get its servers.", who.key) else said = r
                     } else if (who == Who.PROTON) {
-                        stepped(if (need2fa) proton.code(twoFa) else proton.begin(label, user, password))
+                        stepped(if (need2fa) sendCode() else proton.begin(label, user, password))
+                    } else if (who == Who.TUNNELBEAR) {
+                        stepped(if (need2fa) sendCode() else bear.begin(label, user, password))
                     } else if (need2fa) {
                         val (r, got) = restartWindscribe()
                         begun(r, got)
@@ -446,6 +478,7 @@ private fun PickRow(w: Who, count: Int, onPick: () -> Unit) {
         Who.NORDVPN -> "your login, on NordVPN's own page"
         Who.FIREFOX -> "your Firefox account, on Mozilla's own page"
         Who.PROTON -> "your login, then Proton's captcha"
+        Who.TUNNELBEAR -> "your TunnelBear email and password"
     }
     Box(
         Modifier.fillMaxWidth().heightIn(min = 84.dp)
@@ -522,6 +555,7 @@ private fun ProviderHero(w: Who) {
         Who.NORDVPN -> "Sign in on NordVPN's own page, which opens next."
         Who.FIREFOX -> "Sign in to your Firefox account on Mozilla's own page, which opens next."
         Who.PROTON -> "Your Proton login, then Proton's captcha."
+        Who.TUNNELBEAR -> "Your TunnelBear email and password."
     }
     val tip = when (w) {
         Who.SURFSHARK -> "Surfshark's login has a check that only works on its own page, so you " +
@@ -535,6 +569,8 @@ private fun ProviderHero(w: Who) {
             "go into it and no further. Relay reads the account it leaves behind, never your password."
         Who.PROTON -> "Your Proton username or email, and password. Relay signs in as a program of its own and " +
             "keeps that sign-in for getting servers; removing the account here ends it at Proton too."
+        Who.TUNNELBEAR -> "Your TunnelBear email and password. A free account works too, with the data TunnelBear " +
+            "gives it. The sign-in is tried once, and never again behind your back."
     }
     val shape = RoundedCornerShape(Shape.card)
     Row(

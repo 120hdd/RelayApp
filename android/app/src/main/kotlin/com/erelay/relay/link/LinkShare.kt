@@ -7,6 +7,7 @@ import com.erelay.relay.AppFiles
 import com.erelay.relay.Secrets
 import com.erelay.relay.data.Act
 import com.erelay.relay.data.PROVIDERS
+import com.erelay.relay.data.TV_OWN_LOGIN
 import com.erelay.relay.data.RulePlan
 import com.erelay.relay.data.guardWanted
 import com.erelay.relay.data.providerOfFile
@@ -74,11 +75,14 @@ object LinkShare {
     }.apply()
 
     /**
-     * A Proton sign-in made for the television. Proton replaces a session's
-     * tokens at each use, so one session lives on one device: the phone signs
-     * in once more, keeps that only until it is sent, and never uses it.
+     * A sign-in made for the television. Proton and TunnelBear replace a
+     * session's tokens as it is used, so one session lives on one device: the
+     * phone signs in once more, keeps that only until it is sent, and never
+     * uses it. [token] is what TunnelBear's servers take; Proton's is bought
+     * by the TV.
      */
-    class TvProton(val session: String, val name: String, val plan: JSONObject?)
+    class TvLogin(val provider: String, val session: String, val name: String, val plan: JSONObject?,
+                  val token: String = "")
 
     private val SLOTS = listOf("pw", "session", "proxyUser", "proxyPass")
 
@@ -99,8 +103,8 @@ object LinkShare {
         val enough = when (provider) {
             Accounts.SURFSHARK -> secrets.has("pw")
             Accounts.FIREFOX -> secrets.has("session")
-            // This phone's own session stays on it: see TvProton.
-            Accounts.PROTON -> false
+            // This phone's own session stays on it: see TvLogin.
+            in TV_OWN_LOGIN -> false
             else -> secrets.has("proxyUser") && secrets.has("proxyPass")
         }
         if (!enough) return null
@@ -111,7 +115,7 @@ object LinkShare {
 
     /** The whole package. Reads every pinned file: call off the main thread. */
     fun pack(ctx: Context, prefs: SharedPreferences, from: String, ids: Set<String>,
-             sites: Boolean, proton: TvProton?): ByteArray {
+             sites: Boolean, own: Collection<TvLogin>): ByteArray {
         val state = Accounts.load(ctx)
         val activeIds = state.optJSONObject("active") ?: JSONObject()
         val rows = state.optJSONArray("accounts") ?: JSONArray()
@@ -123,10 +127,13 @@ object LinkShare {
             val p = a.optString("provider")
             accountOut(ctx, a, activeIds.optString(p) == a.optString("id"))?.let { out.put(it); providers.add(p) }
         }
-        if (proton != null) {
-            out.put(protonOut(proton))
-            // This phone's Proton servers go with it when they are off the same list, free or paid.
-            if (Relay.protonFleetTier() == if (Accounts.isFree(proton.plan)) "free" else "pro") providers.add(Accounts.PROTON)
+        for (login in own) {
+            out.put(ownOut(login))
+            // This phone's servers go with it when that account can use them.
+            val free = Accounts.isFree(login.plan)
+            val fits = if (login.provider == Accounts.PROTON) Relay.protonFleetTier() == (if (free) "free" else "pro")
+                else !free || Accounts.isFree(Accounts.activePlan(ctx, login.provider))
+            if (fits) providers.add(login.provider)
         }
         val about = JSONObject().put("v", 1).put("from", from).put("accounts", out)
         if (sites) about.put("sites", sitesOf(prefs.all))
@@ -140,8 +147,10 @@ object LinkShare {
         })
     }
 
-    fun protonOut(p: TvProton): JSONObject = JSONObject().put("provider", Accounts.PROTON).put("label", p.name)
-        .put("username", p.name).put("active", true).put("secrets", JSONObject().put("session", p.session))
+    fun ownOut(p: TvLogin): JSONObject = JSONObject().put("provider", p.provider).put("label", p.name)
+        .put("username", p.name).put("active", true).put("secrets", JSONObject().put("session", p.session).apply {
+            if (p.token.isNotEmpty()) put("proxyUser", p.token).put("proxyPass", p.token)
+        })
         .apply { p.plan?.let { put("plan", it) } }
 
     /**
@@ -194,7 +203,7 @@ object LinkShare {
                 // show an account here that can never connect.
                 val slot = when (p) {
                     Accounts.SURFSHARK -> "pw"
-                    Accounts.FIREFOX, Accounts.PROTON -> "session"
+                    Accounts.FIREFOX, Accounts.PROTON, Accounts.TUNNELBEAR -> "session"
                     else -> "proxyPass"
                 }
                 if (s.optString(slot).isEmpty() || Secrets.get(ctx, "$slot:$id") != s.optString(slot)) {

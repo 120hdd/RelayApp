@@ -40,7 +40,7 @@ func TestExitRootsCarrySectigoR46(t *testing.T) {
 // it); see roots.go.
 func TestExitRootsCarryProvidersRoots(t *testing.T) {
 	want := map[string]string{
-		// Surfshark: GlobeSSL under Sectigo.
+		// Surfshark: GlobeSSL under Sectigo. TunnelBear (seen 2026-12-31).
 		"7BB647A62AEEAC88BF257AA522D01FFEA395E0AB45C73F93F65654EC38F25A06": "Sectigo Public Server Authentication Root R46",
 		// Firefox VPN (Fastly), until 2026-12.
 		"C90F26F0FB1B4018B22227519B5CA2B53E2CA5B3BE5CF18EFE1BEF47380C5383": "Sectigo Public Server Authentication Root E46",

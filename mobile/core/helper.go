@@ -28,7 +28,7 @@ import (
 // the one a filtered line leaves alone. NordVPN's last, because a run of
 // sign-ins is what makes it refuse an account for a while. Proton's are not
 // here at all: its own login is one of the things this is for.
-var helperOrder = []string{"firefox", "surfshark", "windscribe", "nordvpn"}
+var helperOrder = []string{"firefox", "surfshark", "windscribe", "tunnelbear", "nordvpn"}
 
 const (
 	helperWidth = 3 // at once: more is what gets an account turned away

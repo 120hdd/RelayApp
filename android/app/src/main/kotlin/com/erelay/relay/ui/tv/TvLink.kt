@@ -91,7 +91,7 @@ class TvLinkState {
 
 private const val LINK_SECONDS = 5 * 60
 
-private const val PROTON = "Proton VPN needs a separate sign-in for the TV, once, on the phone."
+private const val OWN_LOGIN = "Proton VPN and TunnelBear need a separate sign-in for the TV, once, on the phone."
 
 /** Waits for a phone for as long as this is on the screen, and no longer. */
 @Composable
@@ -184,9 +184,9 @@ fun TvLink(core: RelayCore, onSurfshark: () -> Unit, onBack: (() -> Unit)?) {
                 s.expired -> "That code was only good for five minutes. Show a new one when the phone is in your hand."
                 s.direct && s.code.isEmpty() -> "Starting a Wi-Fi of its own…"
                 s.direct -> "In Relay on the phone, open Settings, then Link a TV, and scan this. The phone joins the " +
-                    "TV for a moment. No shared Wi-Fi and no internet are needed. $PROTON"
+                    "TV for a moment. No shared Wi-Fi and no internet are needed. $OWN_LOGIN"
                 else -> "In Relay on the phone, open Settings, then Link a TV, and scan this. It asks what to send. Both " +
-                    "have to be on the same Wi-Fi. No Relay on the phone yet? Its camera opens a page that gets it. $PROTON"
+                    "have to be on the same Wi-Fi. No Relay on the phone yet? Its camera opens a page that gets it. $OWN_LOGIN"
             }, style = TvType.body.copy(color = if (s.said?.ok == false) Tone.fail else Tone.textMuted))
             s.wifi?.let {
                 Spacer(Modifier.height(12.dp))

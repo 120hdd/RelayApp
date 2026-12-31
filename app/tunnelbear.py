@@ -543,6 +543,8 @@ def servers():
         session = load_session()
         if not session:
             raise ApiError('Sign in to TunnelBear first.')
+        # One paid for since it was last asked about has more towns.
+        session, _ = _ask_user(session)
         places, session = _places(session)
     trouble = []
 

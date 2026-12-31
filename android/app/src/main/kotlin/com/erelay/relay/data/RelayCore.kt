@@ -76,34 +76,46 @@ private const val NOTHING = "\u0000none"
 /** The most of a Proton city's servers that are kept (core maxProtonPerCity). */
 const val PROTON_PER_MAX = 50
 
-/** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.", Proton's ".pv.". */
+/** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.", Proton's ".pv.", TunnelBear's ".tb.". */
 fun providerOfFile(name: String): String = when {
     name.contains(".ws.") -> com.erelay.relay.Accounts.WINDSCRIBE
     name.contains(".nv.") -> com.erelay.relay.Accounts.NORDVPN
     name.contains(".fx.") -> com.erelay.relay.Accounts.FIREFOX
     name.contains(".pv.") -> com.erelay.relay.Accounts.PROTON
+    name.contains(".tb.") -> com.erelay.relay.Accounts.TUNNELBEAR
     else -> com.erelay.relay.Accounts.SURFSHARK
 }
 
+private val FILE_COUNTRY = Regex("""^(?:\d+\.\d+s-)?([A-Za-z]{2})-[A-Za-z]{3}\.""")
+
 /**
- * Where an exit takes the proxy: NordVPN's on 89, Firefox's on 2499, and each
- * of Proton's on its own port, which is in its config's name (core ExitPort).
+ * The country an exit is sold as. Its config's name says so; the host does
+ * not for everybody: Proton's start with "node-" and TunnelBear's with "ip-".
+ */
+fun countryOfExit(file: String, host: String): String =
+    (FILE_COUNTRY.find(file.substringAfterLast('/'))?.groupValues?.get(1) ?: host.take(2)).lowercase()
+
+/**
+ * Where an exit takes the proxy: NordVPN's on 89, Firefox's on 2499,
+ * TunnelBear's on 8080, and each of Proton's on its own port, which is in its config's name (core ExitPort).
  */
 fun exitPort(file: String): Int = when (providerOfFile(file)) {
     com.erelay.relay.Accounts.NORDVPN -> 89
     com.erelay.relay.Accounts.FIREFOX -> 2499
+    com.erelay.relay.Accounts.TUNNELBEAR -> 8080
     com.erelay.relay.Accounts.PROTON ->
         Regex("""\.pv\.(\d{2,5})\.""").find(file)?.groupValues?.get(1)?.toIntOrNull() ?: 4443
     else -> 443
 }
 
-/** The five providers, in the order every list shows them. */
+/** The six providers, in the order every list shows them. */
 val PROVIDERS = listOf(
     com.erelay.relay.Accounts.SURFSHARK,
     com.erelay.relay.Accounts.WINDSCRIBE,
     com.erelay.relay.Accounts.NORDVPN,
     com.erelay.relay.Accounts.FIREFOX,
     com.erelay.relay.Accounts.PROTON,
+    com.erelay.relay.Accounts.TUNNELBEAR,
 )
 
 /** The ones whose list carries each server's address: written pinned, with no pin step. */
@@ -111,7 +123,17 @@ val LISTED_PINNED = setOf(
     com.erelay.relay.Accounts.NORDVPN,
     com.erelay.relay.Accounts.FIREFOX,
     com.erelay.relay.Accounts.PROTON,
+    com.erelay.relay.Accounts.TUNNELBEAR,
 )
+
+/** The ones whose fetch keeps the servers that answered lately and swaps the rest. */
+val KEEPS_WORKING = setOf(com.erelay.relay.Accounts.PROTON, com.erelay.relay.Accounts.TUNNELBEAR)
+
+/**
+ * The ones whose sign-in is replaced each time it is used: a copy on a
+ * television would put this phone's out, so the TV gets one of its own.
+ */
+val TV_OWN_LOGIN = listOf(com.erelay.relay.Accounts.PROTON, com.erelay.relay.Accounts.TUNNELBEAR)
 
 const val WS_NEED_2FA = 1340
 const val WS_BAD_2FA = 1341
@@ -425,6 +447,7 @@ class RelayCore(private val app: Application) {
     suspend fun pinnedServers(provider: String): Said = when (provider) {
         Accounts.FIREFOX -> firefoxServers()
         Accounts.PROTON -> protonServers()
+        Accounts.TUNNELBEAR -> tunnelbearServers()
         else -> nordServers()
     }
 
@@ -726,7 +749,7 @@ class RelayCore(private val app: Application) {
             if (swapping) failed = false
             else if (answered != attempt && why.startsWith("credentials-refused")) {
                 answered = attempt
-                if (failOver(why)) failed = false
+                if (askBear(why) || failOver(why)) failed = false
             }
         }
         val busy = !up && (swapping || (!failed && !note.startsWith("failed") && (RelayVpnService.total > 0 ||
@@ -757,6 +780,7 @@ class RelayCore(private val app: Application) {
             total = RelayVpnService.total,
             exitAddress = RelayVpnService.exitAddress,
             exitName = RelayVpnService.exitName,
+            exitFile = RelayVpnService.exitFile,
             exitProvider = RelayVpnService.exitProvider,
             since = RelayVpnService.since,
             failure = if (failed) whyFailed(note.removePrefix("failed: ").removePrefix("failed")) else null,
@@ -766,7 +790,10 @@ class RelayCore(private val app: Application) {
             _hopOffer.value = if (failed && lineShut(_conn.value.failure.orEmpty()) && mayOfferHop()) "failed" else ""
             refreshHop()
         }
-        if (up && was.exitAddress != RelayVpnService.exitAddress) startSeenAs()
+        if (up && was.exitAddress != RelayVpnService.exitAddress) {
+            startSeenAs()
+            if (RelayVpnService.exitProvider == Accounts.TUNNELBEAR) askBearData()
+        }
         if (!up) {
             seenFor = ""
             _seen.value = null
@@ -826,6 +853,52 @@ class RelayCore(private val app: Application) {
             return true
         }
         return false
+    }
+
+    /** The press of Connect TunnelBear was last asked for another token on. */
+    @Volatile private var bearAsked = false
+
+    /**
+     * TunnelBear's servers all turned the account away. They cannot say why
+     * and TunnelBear can, so it is asked, once per press of Connect: with
+     * another token in hand the same pick is connected again, and otherwise
+     * it is the next account's turn. True while that is being found out.
+     */
+    private fun askBear(why: String): Boolean {
+        val code = lastCode ?: return false
+        if (bearAsked || Accounts.title(Accounts.TUNNELBEAR) !in why) return false
+        bearAsked = true
+        swapping = true
+        scope.launch(io) {
+            val was = credentials(Accounts.TUNNELBEAR)
+            val got = try { Providers.bearPass(app, force = true) } catch (e: Exception) { JSONObject() }
+            refreshAccounts()
+            val spent = Accounts.liveLimit(Accounts.activePlan(app, Accounts.TUNNELBEAR)).isNotEmpty()
+            if (got.optBoolean("ok") && !spent && credentials(Accounts.TUNNELBEAR) != was) {
+                val r = try { start(code) } catch (e: Exception) { Said.no(e.message ?: e.toString()) }
+                swapping = false
+                if (!r.ok) {
+                    _events.tryEmit(r.text)
+                    readService()
+                }
+            } else if (!failOver(why)) {
+                swapping = false
+                readService()
+            }
+        }
+        return true
+    }
+
+    /**
+     * Up through TunnelBear: what is left of a free account's data is asked
+     * for when that was last done a while ago, so its row says what is so.
+     */
+    private fun askBearData() {
+        scope.launch(io) {
+            if (Providers.bearAge(app) < 1800) return@launch
+            try { Providers.bearPass(app, force = true) } catch (e: Exception) { return@launch }
+            refreshAccounts()
+        }
     }
 
     private fun nameOf(a: org.json.JSONObject) = a.optString("label").ifEmpty { a.optString("username") }
@@ -893,6 +966,10 @@ class RelayCore(private val app: Application) {
         if (Accounts.title(Accounts.PROTON) in why) {
             if (planEnded == attempt) return "proton-plan"
             askProtonPlan()
+        }
+        if (Accounts.title(Accounts.TUNNELBEAR) in why) {
+            val spent = Accounts.liveLimit(Accounts.activePlan(app, Accounts.TUNNELBEAR))
+            if (spent.isNotEmpty()) return "tunnelbear-limit: $spent"
         }
         if (Accounts.active(app, Accounts.WINDSCRIBE) == null) return why
         val plan = Accounts.activePlan(app, Accounts.WINDSCRIBE)
@@ -1207,6 +1284,10 @@ class RelayCore(private val app: Application) {
         val exits = JSONArray()
         for (f in files.distinct()) {
             val p = pool[f] ?: return@withContext null to "$f is no longer in the list. Open the screen again."
+            if (p.exit.provider == Accounts.TUNNELBEAR) {
+                return@withContext null to "${p.exit.host} is TunnelBear, which can't be put in a phone's file: Relay " +
+                    "renews its login. Leave it out."
+            }
             if (p.exit.provider == Accounts.FIREFOX || p.exit.provider == Accounts.PROTON) {
                 // What they sign in with is renewed every few minutes, and a
                 // phone's file is written once.
@@ -1450,6 +1531,7 @@ class RelayCore(private val app: Application) {
             when (provider) {
                 Accounts.FIREFOX -> Providers.firefoxPass(app)
                 Accounts.PROTON -> Providers.protonPass(app)
+                Accounts.TUNNELBEAR -> Providers.bearKeep(app)
             }
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "$provider login not renewed: ${e.message}")
@@ -1459,7 +1541,7 @@ class RelayCore(private val app: Application) {
     private var portLogins: kotlinx.coroutines.Job? = null
 
     /**
-     * While a port is open through Firefox VPN or Proton VPN, the login its
+     * While a port is open through Firefox VPN, Proton VPN or TunnelBear, the login its
      * exit signs in with is kept a live one. Ends with the last such port,
      * however it was closed.
      */
@@ -1473,7 +1555,7 @@ class RelayCore(private val app: Application) {
                 emptySet()
             }
             return _multi.value.filter { it.port in open }.map { providerOfFile(it.file) }
-                .filter { it == Accounts.FIREFOX || it == Accounts.PROTON }.toSet()
+                .filter { it == Accounts.FIREFOX || it in TV_OWN_LOGIN }.toSet()
         }
         if (portLogins?.isActive == true || due().isEmpty()) return
         portLogins = scope.launch(io) {
@@ -1519,6 +1601,7 @@ class RelayCore(private val app: Application) {
         var nordvpn = 0
         var firefox = 0
         var proton = 0
+        var tunnelbear = 0
         for (name in AppFiles.pinned(app).list() ?: emptyArray()) {
             if (!name.endsWith(".ovpn")) continue
             when {
@@ -1526,6 +1609,7 @@ class RelayCore(private val app: Application) {
                 name.contains(".nv.") -> nordvpn++
                 name.contains(".fx.") -> firefox++
                 name.contains(".pv.") -> proton++
+                name.contains(".tb.") -> tunnelbear++
                 else -> surfshark++
             }
         }
@@ -1558,6 +1642,11 @@ class RelayCore(private val app: Application) {
             Accounts.PROTON to ProviderCard(
                 servers = proton,
                 account = roster.any { it.provider == Accounts.PROTON && it.signedIn },
+                waiting = 0,
+            ),
+            Accounts.TUNNELBEAR to ProviderCard(
+                servers = tunnelbear,
+                account = roster.any { it.provider == Accounts.TUNNELBEAR && it.signedIn },
                 waiting = 0,
             ),
         )
@@ -1703,6 +1792,7 @@ class RelayCore(private val app: Application) {
     fun connect(code: String): Said {
         // A press of Connect starts the accounts tried over again.
         tried.clear()
+        bearAsked = false
         return start(code)
     }
 
@@ -1725,7 +1815,8 @@ class RelayCore(private val app: Application) {
             val nordvpn = usable(Accounts.NORDVPN)
             val firefox = usable(Accounts.FIREFOX)
             val proton = usable(Accounts.PROTON)
-            if (surfshark == null && windscribe == null && nordvpn == null && firefox == null && proton == null) {
+            val tunnelbear = usable(Accounts.TUNNELBEAR)
+            if (listOf(surfshark, windscribe, nordvpn, firefox, proton, tunnelbear).all { it == null }) {
                 return Said.no("No account yet. Add one under Settings → Accounts.")
             }
             // The exact configs behind the row that was tapped, read off the
@@ -1782,6 +1873,7 @@ class RelayCore(private val app: Application) {
                 intent.putExtra(RelayVpnService.EXTRA_PV_USER, user)
                     .putExtra(RelayVpnService.EXTRA_PV_PASSWORD, password)
             }
+            tunnelbear?.let { (_, token) -> intent.putExtra(RelayVpnService.EXTRA_TB_TOKEN, token) }
             if (only.isNotBlank()) intent.putExtra(RelayVpnService.EXTRA_ONLY, only)
         } else {
             val domain = prefs.getString("tunnelDomain", "").orEmpty()
@@ -1863,6 +1955,7 @@ class RelayCore(private val app: Application) {
             if (check == "login") {
                 try { Providers.firefoxPass(app) } catch (e: Exception) { /* Firefox exits will say no */ }
                 if (pool.contains(".pv.")) freshLogin(Accounts.PROTON)
+                if (pool.contains(".tb.")) freshLogin(Accounts.TUNNELBEAR)
             }
             var againFrom = 0
             val answer = try {
@@ -2061,40 +2154,48 @@ class RelayCore(private val app: Application) {
 
     // -- a television and a phone (link/) -----------------------------------------
 
-    private val _tvProton = MutableStateFlow<com.erelay.relay.link.LinkShare.TvProton?>(null)
-    /** A Proton sign-in made for the television, waiting to be sent. In memory only. */
-    val tvProton: StateFlow<com.erelay.relay.link.LinkShare.TvProton?> = _tvProton.asStateFlow()
-    /** Whether the sheet it is for is open. */
-    @Volatile private var tvProtonWanted = false
+    private val _tvLogins = MutableStateFlow<Map<String, com.erelay.relay.link.LinkShare.TvLogin>>(emptyMap())
+    /** The sign-ins made for the television ([TV_OWN_LOGIN]), by provider, waiting to be sent. In memory only. */
+    val tvLogins: StateFlow<Map<String, com.erelay.relay.link.LinkShare.TvLogin>> = _tvLogins.asStateFlow()
+    /** Whether the sheet they are for is open. */
+    @Volatile private var tvLoginsWanted = false
 
     /** The sheet that sends to a TV opened or closed. Closing ends a sign-in that was not sent. */
     fun linking(on: Boolean) {
-        tvProtonWanted = on
-        if (!on) endTvProton()
+        tvLoginsWanted = on
+        if (!on) TV_OWN_LOGIN.forEach(::endTvLogin)
     }
 
-    private fun endTvProton() {
-        val left = _tvProton.value ?: return
-        _tvProton.value = null
-        scope.launch(io) { Relay.protonEnd(left.session, 20000L) }
+    /** Lets one go. Proton is told; there is no request that ends one at TunnelBear. */
+    private fun endTvLogin(provider: String) {
+        val left = _tvLogins.value[provider] ?: return
+        _tvLogins.update { it - provider }
+        if (provider == Accounts.PROTON) scope.launch(io) { Relay.protonEnd(left.session, 20000L) }
+    }
+
+    private fun keepTvLogin(login: com.erelay.relay.link.LinkShare.TvLogin) {
+        endTvLogin(login.provider)
+        _tvLogins.update { it + (login.provider to login) }
+        // The sheet it was for closed while the provider was answering.
+        if (!tvLoginsWanted) endTvLogin(login.provider)
     }
 
     /**
      * Accounts, their servers and settings to the television at [to], and with
-     * [proton] the Proton sign-in made for it, which is then the TV's alone.
+     * [own] the sign-ins made for it, which are then the TV's alone.
      */
     suspend fun linkSend(to: com.erelay.relay.link.LinkAddress, ids: Set<String>, sites: Boolean,
-                         proton: Boolean): Said = withContext(io) {
-        val given = _tvProton.value.takeIf { proton }
+                         own: Set<String>): Said = withContext(io) {
+        val given = _tvLogins.value.filterKeys { it in own }
         val packed = try {
-            com.erelay.relay.link.LinkShare.pack(app, prefs, com.erelay.relay.Device.name(app), ids, sites, given)
+            com.erelay.relay.link.LinkShare.pack(app, prefs, com.erelay.relay.Device.name(app), ids, sites, given.values)
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "link: ${e.message}")
             return@withContext Said.no("The accounts could not be read on this phone.")
         }
         val said = com.erelay.relay.link.LinkSend.send(app, to, packed)
         // One the TV may have is not ended either: that would sign the TV out.
-        if (given != null && (said.ok || said.code == com.erelay.relay.link.LinkSend.UNSURE)) _tvProton.value = null
+        if (said.ok || said.code == com.erelay.relay.link.LinkSend.UNSURE) _tvLogins.update { it - given.keys }
         said
     }
 
@@ -2418,11 +2519,8 @@ class RelayCore(private val app: Application) {
 
     private fun protonToTv(got: JSONObject): ProtonStep {
         if (!got.optBoolean("ok")) return ProtonStep(Said.no(got.optString("error").ifEmpty { "Proton said no." }))
-        endTvProton()
-        _tvProton.value = com.erelay.relay.link.LinkShare.TvProton(
-            got.optString("session"), got.optString("name"), got.optJSONObject("plan"))
-        // The sheet it was for closed while Proton was answering.
-        if (!tvProtonWanted) endTvProton()
+        keepTvLogin(com.erelay.relay.link.LinkShare.TvLogin(Accounts.PROTON,
+            got.optString("session"), got.optString("name"), got.optJSONObject("plan")))
         return ProtonStep(Said(true, "Signed in for the TV."), "done")
     }
 
@@ -2430,7 +2528,7 @@ class RelayCore(private val app: Application) {
      * Sign in to Proton VPN with a username and password. Only a proof of the
      * password is sent. What comes back says what Proton wants next: its
      * captcha solved, a two-factor code, or nothing more. With [forTv] it is
-     * kept in [tvProton] rather than among this phone's accounts.
+     * kept in [tvLogins] rather than among this phone's accounts.
      */
     suspend fun beginProton(label: String, user: String, password: String, forTv: Boolean = false): ProtonStep {
         cancelProton()
@@ -2460,9 +2558,7 @@ class RelayCore(private val app: Application) {
      * ones, but never the one connected to, the one chosen or a starred one.
      */
     suspend fun protonServers(): Said = withContext(io) {
-        val stay = (favouriteSet() + _picked.value).filter { it.startsWith("file:") }.map { it.removePrefix("file:") } +
-            RelayVpnService.exitFile.substringAfterLast('/')
-        val o = Providers.proton(app, _protonPerCity.value, stay.filter { it.isNotEmpty() })
+        val o = Providers.proton(app, _protonPerCity.value, staying())
         if (o.optBoolean("over")) refreshAccounts()
         if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "Proton did not answer."))
         refreshList()
@@ -2472,6 +2568,78 @@ class RelayCore(private val app: Application) {
             changedSaid(o.optInt("kept"), o.optInt("written"), o.optInt("removed")) +
             (if (lost > 0) "; $lost could not be looked up from here" else "") + "." +
             (if (Accounts.isFree(o.optJSONObject("plan"))) " A free account opens only Proton's free servers." else ""))
+    }
+
+    // -- TunnelBear ----------------------------------------------------------------
+
+    /** The sign-in under way, between its steps. */
+    private var bear: relay.TunnelbearLogin? = null
+    private var bearLabel = ""
+    /** The sign-in under way is for a television, and is not kept here. */
+    private var bearForTv = false
+
+    /** What came of one step, and what TunnelBear wants next: "code" or nothing more. */
+    private suspend fun bearStep(coded: Boolean, ask: (relay.TunnelbearLogin) -> String): ProtonStep = withContext(io) {
+        val login = bear ?: return@withContext ProtonStep(Said.no("Start the sign-in again."))
+        val got = JSONObject(ask(login))
+        if (bear !== login) return@withContext ProtonStep(Said.no("")) // stopped meanwhile
+        if (!got.optBoolean("ok")) {
+            // A code that was not taken, or got no answer, can be typed again.
+            if (!coded) cancelBear()
+            return@withContext ProtonStep(Said.no(got.optString("error").ifEmpty { "TunnelBear said no." }),
+                if (coded) "code" else "")
+        }
+        if (got.optString("next") == "code") return@withContext ProtonStep(Said.OK, "code")
+        bear = null
+        val out = if (bearForTv) JSONObject(login.finishJSON(45000L)) else Providers.bearComplete(app, login, bearLabel)
+        if (!out.optBoolean("ok")) {
+            return@withContext ProtonStep(Said.no(out.optString("error").ifEmpty { "TunnelBear said no." }))
+        }
+        if (bearForTv) {
+            keepTvLogin(com.erelay.relay.link.LinkShare.TvLogin(Accounts.TUNNELBEAR, out.optString("session"),
+                out.optString("name"), out.optJSONObject("plan"), out.optString("token")))
+            return@withContext ProtonStep(Said(true, "Signed in for the TV."), "done")
+        }
+        forget()
+        refreshAccounts()
+        val limit = out.optJSONObject("plan")?.optString("limit").orEmpty()
+        ProtonStep(Said(true, "Signed in to TunnelBear." + (if (limit.isEmpty()) "" else " $limit")), "done")
+    }
+
+    /**
+     * Sign in to TunnelBear with an email and password: they are sent once,
+     * and the password is not kept. What comes back says whether a code is
+     * wanted. With [forTv] it is kept in [tvLogins].
+     */
+    suspend fun beginBear(label: String, user: String, password: String, forTv: Boolean = false): ProtonStep {
+        bearForTv = forTv
+        bear = Relay.newTunnelbearLogin(user.trim(), password)
+        bearLabel = label.trim()
+        return bearStep(coded = false) { it.submitJSON(45000L) }
+    }
+
+    suspend fun codeBear(code: String): ProtonStep =
+        bearStep(coded = true) { it.codeJSON(code.filterNot { c -> c.isWhitespace() }, 45000L) }
+
+    /** Lets a sign-in that is not finished go. */
+    fun cancelBear() { bear = null }
+
+    /** The files a fetch may not swap for others: the one connected to, the one chosen and the starred. */
+    private fun staying(): List<String> =
+        ((favouriteSet() + _picked.value).filter { it.startsWith("file:") }.map { it.removePrefix("file:") } +
+            RelayVpnService.exitFile.substringAfterLast('/')).filter { it.isNotEmpty() }
+
+    /** TunnelBear's servers for the account in use, four to a place, each written already pinned. */
+    suspend fun tunnelbearServers(): Said = withContext(io) {
+        val o = Providers.tunnelbear(app, staying())
+        refreshAccounts()
+        if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "TunnelBear did not answer."))
+        refreshList()
+        refreshPinPlan()
+        val missed = o.optInt("unasked")
+        Said(true, "${o.optInt("total")} servers in ${o.optInt("countries")} countries ready" +
+            changedSaid(o.optInt("kept"), o.optInt("written"), o.optInt("removed")) +
+            (if (missed > 0) "; $missed places did not answer and keep what they had" else "") + ".")
     }
 
     suspend fun useAccount(id: String): Said = withContext(io) {

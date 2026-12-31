@@ -98,6 +98,8 @@ func providerTitle(p string) string {
 		return "Firefox VPN"
 	case "proton":
 		return "Proton VPN"
+	case "tunnelbear":
+		return "TunnelBear"
 	case "", "surfshark":
 		return "Surfshark"
 	}
@@ -283,7 +285,7 @@ func Race(ctx context.Context, servers []Server, logins Logins,
 			asked := int(atomic.LoadInt64(&done))
 			resting.refused(refusers, logins)
 			// Behind the first hop a stalled way out times every exit out,
-			// and none of them is to blame (_proton_known on the desktop).
+			// and none of them is to blame (_exits_known on the desktop).
 			if HopOn() {
 				lost = nil
 			}

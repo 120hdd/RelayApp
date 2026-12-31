@@ -30,6 +30,7 @@ fun brandMark(provider: String): ImageVector = when (provider) {
     "nordvpn" -> Glyph.nordvpn
     "firefox" -> Glyph.firefox
     "proton" -> Glyph.proton
+    "tunnelbear" -> Glyph.tunnelbear
     else -> Glyph.surfshark
 }
 
@@ -39,6 +40,7 @@ fun brandColor(provider: String): Color = when (provider) {
     "nordvpn" -> Tone.nordvpn
     "firefox" -> Tone.firefox
     "proton" -> Tone.proton
+    "tunnelbear" -> Tone.tunnelbear
     else -> Tone.surfshark
 }
 
@@ -47,6 +49,7 @@ private fun tileOf(provider: String): Color = when (provider) {
     "nordvpn" -> Color(0xFF10224A)
     "firefox" -> Color(0xFF3B1F0C)
     "proton" -> Color(0xFF0D3527)
+    "tunnelbear" -> Color(0xFF38290A)
     else -> Color(0xFF0A3A3C)
 }
 
@@ -55,6 +58,7 @@ private fun inkOf(provider: String): Color = when (provider) {
     "nordvpn" -> Color(0xFF5B95FF)
     "firefox" -> Color(0xFFFFAB63)
     "proton" -> Color(0xFF66DEB1)
+    "tunnelbear" -> Color(0xFFF2C14E)
     else -> Color(0xFF36D4CC)
 }
 
@@ -64,6 +68,7 @@ private fun fill(provider: String): Float = when (provider) {
     "nordvpn" -> 0.64f
     "firefox" -> 0.66f
     "proton" -> 0.6f
+    "tunnelbear" -> 0.68f
     else -> 0.62f
 }
 

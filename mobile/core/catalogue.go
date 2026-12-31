@@ -23,7 +23,7 @@ import (
 // Identical to engine.py's CONFIG, and it has to stay identical: a phone that
 // grouped its exits differently from the desktop that pinned them would show a
 // different world for the same folder.
-var configName = regexp.MustCompile(`^(?:(\d+\.\d+)s-)?([a-zA-Z]{2})-([a-zA-Z]{3})\.(?i:prod|ws|nv|fx|pv)\.`)
+var configName = regexp.MustCompile(`^(?:(\d+\.\d+)s-)?([a-zA-Z]{2})-([a-zA-Z]{3})\.(?i:prod|ws|nv|fx|pv|tb)\.`)
 
 // windscribeMark is what tells the two providers apart. Windscribe's configs
 // carry `.ws.` where Surfshark's carry `.prod.`.
@@ -140,6 +140,9 @@ func providerOf(name string) string {
 	}
 	if strings.Contains(name, protonMark) {
 		return "proton"
+	}
+	if strings.Contains(name, bearMark) {
+		return "tunnelbear"
 	}
 	return "surfshark"
 }

@@ -11,6 +11,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.core.content.ContextCompat
+import com.erelay.relay.data.countryOfExit
 import com.erelay.relay.ui.countryName
 
 /**
@@ -89,7 +90,7 @@ class RelayTile : TileService() {
         if (Build.VERSION.SDK_INT >= 29) {
             tile.subtitle = when {
                 up && RelayVpnService.stalled -> "Reconnecting…"
-                up -> RelayVpnService.exitName.take(2).let { cc ->
+                up -> countryOfExit(RelayVpnService.exitFile, RelayVpnService.exitName).let { cc ->
                     countryName(cc).ifEmpty { "Connected" }.takeIf { RelayVpnService.exitProvider.isNotEmpty() }
                         ?: "Your server"
                 }

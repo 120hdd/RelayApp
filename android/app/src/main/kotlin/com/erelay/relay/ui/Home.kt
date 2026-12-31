@@ -417,7 +417,7 @@ private fun statusOf(s: HomeState): Status {
             val place = when {
                 s.seen != null -> countryName(s.seen.country)
                 s.way != Way.PROVIDER -> "Your server"
-                else -> countryName(c.exitName.take(2))
+                else -> countryName(c.exitCountry)
             }
             Status(place, c.exitAddress.let { if (it.isNotEmpty() && s.way == Way.PROVIDER) "$it:${com.erelay.relay.data.exitPort(com.erelay.relay.RelayVpnService.exitFile)}" else it })
         }
@@ -630,7 +630,7 @@ private fun Addresses(s: HomeState, onCopy: (String) -> Unit) {
         s.realIpAsked -> "could not check"
         else -> "checking…"
     }
-    val claimed = if (s.way == Way.PROVIDER) s.conn.exitName.take(2).lowercase() else ""
+    val claimed = if (s.way == Way.PROVIDER) s.conn.exitCountry else ""
     val exitIp = when {
         !on -> "—"
         s.seen != null -> s.seen.ip

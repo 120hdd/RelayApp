@@ -140,6 +140,9 @@ class RelayVpnService : VpnService() {
         // Proton VPN's, the same: a login that lasts ten minutes.
         const val EXTRA_PV_USER = "pvUser"
         const val EXTRA_PV_PASSWORD = "pvPassword"
+
+        // TunnelBear's: one token, which is the username and the password.
+        const val EXTRA_TB_TOKEN = "tbToken"
         const val EXTRA_CONFIG_DIR = "configDir"
         const val EXTRA_COUNTRY = "country"
 
@@ -408,6 +411,7 @@ class RelayVpnService : VpnService() {
         val fxPassword = intent.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
         val pvUser = intent.getStringExtra(EXTRA_PV_USER).orEmpty()
         val pvPassword = intent.getStringExtra(EXTRA_PV_PASSWORD).orEmpty()
+        val tbToken = intent.getStringExtra(EXTRA_TB_TOKEN).orEmpty()
         val configDir = intent.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
         val country = intent.getStringExtra(EXTRA_COUNTRY) ?: "auto"
         val only = intent.getStringExtra(EXTRA_ONLY).orEmpty()
@@ -422,7 +426,7 @@ class RelayVpnService : VpnService() {
             stopTunnel()
             if (provider == "surfshark") {
                 connect(ask, user, password, wsUser, wsPassword, nordUser, nordPassword,
-                    fxUser, fxPassword, pvUser, pvPassword, configDir, country, only)
+                    fxUser, fxPassword, pvUser, pvPassword, tbToken, configDir, country, only)
             } else {
                 // Each exit is signed in to with its own provider's account,
                 // NordVPN's on its port 89 (BestServerExit).
@@ -888,6 +892,7 @@ class RelayVpnService : VpnService() {
         nordUser: String, nordPassword: String,
         fxUser: String, fxPassword: String,
         pvUser: String, pvPassword: String,
+        tbToken: String,
         configDir: String, country: String, only: String,
     ) {
         try {
@@ -963,6 +968,9 @@ class RelayVpnService : VpnService() {
                 else pvWhy = got.optString("error").ifEmpty { "Proton VPN did not answer." }
                 if (pvWhy.isNotEmpty()) Log.i(TAG, "no Proton login: $pvWhy")
             }
+            // TunnelBear's, the sixth: the one here, which keepLogins renews.
+            if (tbToken.isNotEmpty()) Relay.setTunnelbearLogin(tbToken)
+            c.setCredentials("tunnelbear", tbToken, tbToken)
             if (ask != asks.get()) return
             client = c
             live = c
@@ -1056,7 +1064,7 @@ class RelayVpnService : VpnService() {
             shareOnLan(c)
             // A replacement comes from the same pick: the narrowed list again.
             watch(c) { switchExit(c, pool) }
-            keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty())
+            keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty(), tbToken.isNotEmpty())
         } catch (e: Exception) {
             Log.e(TAG, "connect failed", e)
             // One that was stopped has not failed.
@@ -1203,10 +1211,10 @@ class RelayVpnService : VpnService() {
      * when the exit in use is anyone else's: asking every few minutes for a
      * pass nothing is using would be a request made for no one.
      */
-    private fun keepLogins(c: Client, firefox: Boolean, proton: Boolean) {
+    private fun keepLogins(c: Client, firefox: Boolean, proton: Boolean, bear: Boolean) {
         keeper?.cancel()
         protonAccount = proton
-        if (!firefox && !proton) return
+        if (!firefox && !proton && !bear) return
         keeper = scope.launch {
             while (isActive) {
                 if (exitProvider == "firefox") {
@@ -1214,6 +1222,11 @@ class RelayVpnService : VpnService() {
                     if (got?.optBoolean("ok") != true) Log.w(TAG, "Firefox pass not renewed: ${got?.optString("error")}")
                 }
                 if (exitProvider == "proton") renewProton(c)
+                // Every few hours rather than minutes (Providers.bearKeep).
+                if (exitProvider == "tunnelbear") {
+                    val got = try { Providers.bearKeep(applicationContext) } catch (e: Exception) { null }
+                    if (got?.optBoolean("ok") == true) c.setCredentials("tunnelbear", got.optString("user"), got.optString("pass"))
+                }
                 delay(30_000)
             }
         }
@@ -1633,7 +1646,8 @@ class RelayVpnService : VpnService() {
     private fun spoken(text: String): Pair<String, String> {
         val place = when {
             seenCountry.isNotEmpty() -> com.erelay.relay.ui.countryName(seenCountry)
-            exitProvider.isNotEmpty() -> com.erelay.relay.ui.countryName(exitName.take(2))
+            exitProvider.isNotEmpty() -> com.erelay.relay.ui.countryName(
+                com.erelay.relay.data.countryOfExit(exitFile, exitName))
             exitName.contains("server + exit") -> "your server's exit"
             exitAddress.isNotEmpty() -> "your server"
             else -> ""

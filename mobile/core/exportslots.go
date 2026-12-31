@@ -109,6 +109,9 @@ func ExportSlots(host string, port int, apiPassword, pin string,
 		if e.Provider == "proton" {
 			return "", fmt.Errorf("%s is Proton VPN, which can't be put in a phone's file: its login runs out in minutes. Leave it out", short(e.File))
 		}
+		if e.Provider == "tunnelbear" {
+			return "", fmt.Errorf("%s is TunnelBear, which can't be put in a phone's file: Relay renews its login. Leave it out", short(e.File))
+		}
 	}
 
 	// From the server, with the account.

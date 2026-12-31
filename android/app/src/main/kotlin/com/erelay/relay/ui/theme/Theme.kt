@@ -150,6 +150,8 @@ object Tone {
     val firefox get() = if (light) Color(0xFFC75A0A) else Color(0xFFFF9A47)
     // --brand-pv: Proton VPN's green, darkened on the light theme.
     val proton get() = if (light) Color(0xFF15845C) else Color(0xFF66DEB1)
+    // --brand-tb: TunnelBear's yellow, darkened on the light theme.
+    val tunnelbear get() = if (light) Color(0xFF8F6200) else Color(0xFFF2C14E)
 }
 
 /** The orb's colours per state: `--blob-a/b/c`, `--blob-glow`, `--state-accent`. */
