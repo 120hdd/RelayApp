@@ -9,9 +9,9 @@ Section: net
 Priority: optional
 Homepage: https://github.com/120hdd/RelayApp
 Description: Relay desktop VPN and proxy
- Connects through Surfshark, Windscribe, NordVPN, Firefox VPN and Proton VPN
- servers, as the system proxy or as a network adapter that carries every
- program.
+ Connects through Surfshark, Windscribe, NordVPN, Firefox VPN, Proton VPN
+ and TunnelBear servers, as the system proxy or as a network adapter that
+ carries every program.
  .
  The same window as Relay for Windows, with GNOME's proxy setting, a tray
  menu, a desktop widget, a kill switch and split tunnelling.

@@ -97,6 +97,8 @@ KEEP = (
     '.state/proton-state.json',
     '.state/proton-fleet.json',
     '.state/proton-offered.json',
+    '.state/tunnelbear-meta.json',
+    '.state/tunnelbear-state.json',
     '.state/reach.json',           # what the last timing run measured
     '.state/owners.tsv',           # fallback only, as with .ovpn-auth below
     '.state/tunnel',               # which CDN addresses answered, and when
@@ -106,6 +108,8 @@ KEEP = (
     '.firefox-account',
     '.proton-auth',                # Proton VPN's, and what renews it
     '.proton-account',
+    '.tunnelbear-auth',            # TunnelBear's, and what renews it
+    '.tunnelbear-account',
     '.ovpn-auth',                  # fallback only - see restore_user_data
     '.state/dropped.json',         # where each set-aside exit came from
     'pinned',                      # what a pin run resolved - minutes of it
@@ -493,6 +497,8 @@ def audit_public_output(out):
         'firefox-meta.json', 'firefox-state.json',
         'proton-meta.json', 'proton-state.json', 'proton-fleet.json',
         'proton-offered.json',
+        '.tunnelbear-auth', '.tunnelbear-account',
+        'tunnelbear-meta.json', 'tunnelbear-state.json',
         'owners.tsv', 'reach.json', 'dropped.json',
         'pinned', 'success', 'dropped', 'windscribe',
     )
@@ -524,7 +530,8 @@ DEMO_NAME = 'RelayDemo'
 # Never copied into the demo: anything that is somebody's data rather than
 # part of the program. The demo keeps its own under LocalAppData\RelayDemo.
 DEMO_SKIP = {'.ovpn-auth', '.windscribe-auth', '.nordvpn-auth', '.firefox-auth',
-             '.firefox-account', '.proton-auth', '.proton-account', '.env', '.state', 'servers',
+             '.firefox-account', '.proton-auth', '.proton-account',
+             '.tunnelbear-auth', '.tunnelbear-account', '.env', '.state', 'servers',
              'pinned', 'configs', 'windscribe', 'dropped', 'accounts.json',
              'settings.json'}
 
@@ -670,6 +677,7 @@ def main():
         '--hidden-import', 'proton',
         '--hidden-import', 'protonwindow',
         '--hidden-import', 'protonsrp',
+        '--hidden-import', 'tunnelbear',
         '--hidden-import', 'bcrypt',
         '--hidden-import', 'linepage',
         '--hidden-import', 'engine',

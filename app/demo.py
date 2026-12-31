@@ -416,6 +416,29 @@ def _install_proton(proton):
     proton.touch = lambda: None
 
 
+def _install_tunnelbear(tunnelbear):
+    """TunnelBear without TunnelBear, there to be added."""
+    def servers():
+        return [{'country': code, 'city': name, 'code': short,
+                 'exits': [(f'ip-{fake_ip(code + str(i)).replace(".", "-")}'
+                            '.lazerpenguin.com', fake_ip(code + str(i)))
+                           for i in range(4)]}
+                for code, name, _city, short in FIREFOX]
+
+    def _fresh(force=False):
+        tunnelbear.proton._write_private(tunnelbear.AUTH_FILE, 'demo\ndemo\n')
+        return {'uid': 'demo', 'at': time.time()}
+
+    tunnelbear.servers = servers
+    tunnelbear.activate = lambda uid: _fresh()
+    tunnelbear.ensure_pass = _fresh
+    tunnelbear.sign_out = lambda uid: None
+    tunnelbear.plan_of = lambda uid=None: {
+        'tier': tunnelbear.FREE, 'max': 2097152000, 'used': 340 * 1024 ** 2,
+        'at': int(time.time())}
+    tunnelbear.touch = lambda: None
+
+
 def _seed_firefox(firefox, accounts, pin):
     """One Firefox account, signed in and with its servers pinned, so the
     demo opens with it. Once: the marker says it was done, and a person who
@@ -535,6 +558,12 @@ def install_api(Api, accounts):
                                 'email': username or 'demo-proton@example.test'},
                                label)
 
+    def tunnelbearSignIn(self, label='', username='', password=''):
+        time.sleep(0.8)
+        return self._tb_finish({'uid': 'demo', 'plan': None,
+                                'email': username or 'demo-bear@example.test'},
+                               label)
+
     def surfsharkSignIn(self, label=''):
         # The same: Surfshark's page has nothing to show in the demo.
         time.sleep(0.8)
@@ -544,6 +573,7 @@ def install_api(Api, accounts):
     Api.firefoxSignIn = firefoxSignIn
     Api.surfsharkSignIn = surfsharkSignIn
     Api.protonSignIn = protonSignIn
+    Api.tunnelbearSignIn = tunnelbearSignIn
     Api.fixLanShareFirewall = fixLanShareFirewall
     Api.demoAccounts = demoAccounts
 
@@ -560,6 +590,7 @@ def install():
     import surfshark
     import sweep
     import tun
+    import tunnelbear
     import windscribe
     import winproxy
     px = engine.px
@@ -577,6 +608,7 @@ def install():
     _install_multi()
     _install_firefox(firefox)
     _install_proton(proton)
+    _install_tunnelbear(tunnelbear)
     os.makedirs(paths.STATE_DIR, exist_ok=True)
     _seed(surfshark, windscribe, pin, sweep)
     _seed_firefox(firefox, accounts, pin)

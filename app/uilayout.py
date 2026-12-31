@@ -197,7 +197,7 @@ def _many(p):
     screen here. Every name has to fit whole, and every row be one height."""
     p.do("""(() => {
       window.__manyWas = state.countries;
-      const keys = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'sixth'];
+      const keys = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'tunnelbear'];
       const say = [
         ['us', 'United States', 24, 1316, 5, 405], ['de', 'Germany', 3, 58, 4, 142],
         ['nl', 'Netherlands', 2, 8, 3, 131], ['ba', 'Bosnia and Herzegovina', 1, 4, 2, 1288],
@@ -923,8 +923,43 @@ def _accounts_proton(p):
     })()""", 0.8)
 
 
+def _accounts_tunnelbear(p):
+    """TunnelBear's own page with two accounts on it, one past its data."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      const row = (id, label, active, used, limit) => ({id, label, username: label,
+        provider: 'tunnelbear', providerName: 'TunnelBear', active,
+        hasPassword: false, signedIn: true, health: null, limit,
+        usage: `Free · ${used} of 2 GB used`, plan: {tier: 'free'}});
+      acct.rows = [row('t1', 'someone@example.com', true, '0.3', null),
+        row('t2', 'someone-else@example.com', false, '2', 'used up')];
+      acctPaint();
+      paintUse({providers: state.providers, providerState: {...state.provState,
+        tunnelbear: {servers: 188, account: true, waiting: 0, usable: true}}});
+      showScreen('tunnelbear');
+    })()""", 0.8)
+
+
+def _add_tunnelbear(p):
+    """The add sheet for TunnelBear: an email and a password."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("acctSetProvider('tunnelbear'); acctShowForm(true)", 0.8)
+
+
+def _tunnelbear_code(p):
+    _add_tunnelbear(p)
+    p.do("tbAskCode(true)", 0.5)
+
+
+def _shut_tunnelbear_code(p):
+    p.do("tbAskCode(false)", 0.3)
+    _shut_add_nordvpn(p)
+
+
 def _add_picker(p):
-    """Add account: one row per provider, five of them now."""
+    """Add account: one row per provider, six of them now."""
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
     p.do("showScreen('addprov')", 0.6)
@@ -1320,6 +1355,9 @@ SCENES = [
     ('add-proton', _add_proton, _shut_add_nordvpn),
     ('captcha-proton', _proton_captcha, _shut_proton_captcha),
     ('code-proton', _proton_code, _shut_proton_captcha),
+    ('accounts-tunnelbear', _accounts_tunnelbear, _shut_accounts_plan),
+    ('add-tunnelbear', _add_tunnelbear, _shut_add_nordvpn),
+    ('code-tunnelbear', _tunnelbear_code, _shut_tunnelbear_code),
     # The last thing in Settings, so below the fold: scrolled to, then
     # shown asking, as it does when a connection is up.
     ('prefs-reset', lambda p: (_prefs(p), p.do(

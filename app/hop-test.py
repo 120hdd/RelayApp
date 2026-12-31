@@ -587,11 +587,11 @@ def test_what_fails_behind_it_is_not_the_servers_doing():
     main.proton.known = lambda reach, stay, lost, *_: given.append(lost)
     try:
         assert a.testDead()['ok'] and asked == ['dead']
-        a._proton_known()
+        a._exits_known(main.proton)
         a._settings['firstHop'] = True
         assert a._hop_on()
         assert not a.testDead()['ok'] and asked == ['dead']
-        a._proton_known()
+        a._exits_known(main.proton)
     finally:
         main.proton.known = was
     assert given == [['x.ovpn'], []], given

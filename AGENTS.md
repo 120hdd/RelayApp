@@ -62,6 +62,25 @@ Details and history: `note.md`, "Exit certificates".
   three a city for ever, blocked or not. `proton-offered.json` is what keeps
   it from going round the same two sets.
 
+## TunnelBear
+
+`app/tunnelbear.py` says how it works. Desktop only so far.
+
+- The exits are CONNECT proxies on 8080, whatever port the API writes beside
+  them, and `vpn_token` is both the username and the password.
+- Filtered lines cut the names of both its APIs while the exits answer. Each
+  has a second address on Amazon (`_HOSTS`): keep both.
+- The refresh token is replaced at every use: keep the new one before using
+  it, and never copy a session to a second device.
+- A sign-in is one request for each press, never repeated by itself.
+- Which countries and towns an account gets is what TunnelBear's lists say
+  (`enabled`, `paidOnly`, `tier`), not a rule of ours. A place above the
+  account's tier is answered 401.
+- How much data a free account has is `data_limit_bytes`, not always 2 GB: one
+  had 2 and then 101 (2026-12-31). Never write the number in a sentence.
+- How long `vpn_token` lives is not known, so it is in `accounts.RENEWED` and
+  goes into no phone file.
+
 ## Windscribe and its servers' names
 
 Whether a Windscribe server has to be named depends on the line. On one line in

@@ -36,6 +36,7 @@ import proton
 import surfshark
 import split
 import tun
+import tunnelbear
 import windscribe
 from sweep import CREATE_NO_WINDOW, _ps_array, _ps_string
 from countries import aliases, canon, city_name, continent, country_name, known_city
@@ -76,8 +77,11 @@ px = load_proxy_module()
 #
 # `pv` is Proton VPN, with the exit's port before its host - "nl-ams.pv.4445.
 # node-nl-01.protonvpn.net_62.112.9.164" (app/proton.py).
-CONFIG = re.compile(r'^(?:(\d+\.\d+)s-)?([a-z]{2})-([a-z]{3})\.(?:prod|ws|nv|fx|pv)\.',
-                    re.I)
+#
+# `tb` is TunnelBear - "de-ger.tb.ip-164-90-1-2.lazerpenguin.com_164.90.1.2"
+# (app/tunnelbear.py).
+CONFIG = re.compile(r'^(?:(\d+\.\d+)s-)?([a-z]{2})-([a-z]{3})\.'
+                    r'(?:prod|ws|nv|fx|pv|tb)\.', re.I)
 
 # The port the proxy sits on. 8877 rather than 8899, which is what the command
 # line half of this repo uses for a second proxy beside somebody's own: the two
@@ -228,7 +232,8 @@ def place_names():
              ('windscribe', windscribe.META_PATH),
              ('nordvpn', nordvpn.META_PATH),
              ('firefox', firefox.META_PATH),
-             ('proton', proton.META_PATH))
+             ('proton', proton.META_PATH),
+             ('tunnelbear', tunnelbear.META_PATH))
     stamp = []
     for _, path in files:
         try:
@@ -371,6 +376,8 @@ def provider_of(name):
         return accounts.FIREFOX
     if proton.is_proton(name):
         return accounts.PROTON
+    if tunnelbear.is_tunnelbear(name):
+        return accounts.TUNNELBEAR
     return accounts.SURFSHARK
 
 
@@ -384,6 +391,8 @@ def auth_file_of(provider, default):
         return firefox.AUTH_FILE
     if provider == accounts.PROTON:
         return proton.AUTH_FILE
+    if provider == accounts.TUNNELBEAR:
+        return tunnelbear.AUTH_FILE
     return default
 
 
@@ -940,9 +949,11 @@ class Engine:
         # And Proton's twenty. Asked of the workers themselves, so that the
         # ones of More connections (multi.py) count, and one that was left
         # up by the last window.
-        proton.IN_USE = lambda: any(
-            str(rec.get('name') or '').endswith(paths.PROTON_PROXY_SUFFIX)
-            for rec in px.read_states())
+        def carrying(suffix):
+            return any(str(rec.get('name') or '').endswith(suffix)
+                       for rec in px.read_states())
+        proton.IN_USE = lambda: carrying(paths.PROTON_PROXY_SUFFIX)
+        tunnelbear.IN_USE = lambda: carrying(paths.TUNNELBEAR_PROXY_SUFFIX)
 
     @property
     def via(self):
@@ -1205,10 +1216,11 @@ class Engine:
 
     @staticmethod
     def renew(path):
-        """For the two whose credential lasts minutes (accounts.RENEWED):
+        """For those whose credential is replaced (accounts.RENEWED):
         there is one to buy before there is anything to read. Raises
         no-<provider>-credentials when nobody has signed in."""
-        for who, name in ((firefox, 'firefox'), (proton, 'proton')):
+        for who, name in ((firefox, 'firefox'), (proton, 'proton'),
+                          (tunnelbear, 'tunnelbear')):
             if path == who.AUTH_FILE:
                 try:
                     who.touch()
@@ -1232,6 +1244,8 @@ class Engine:
                 raise RuntimeError('no-firefox-credentials')
             if path == proton.AUTH_FILE:
                 raise RuntimeError('no-proton-credentials')
+            if path == tunnelbear.AUTH_FILE:
+                raise RuntimeError('no-tunnelbear-credentials')
             raise RuntimeError('no-windscribe-credentials')
 
     def username(self):
@@ -1561,7 +1575,9 @@ class Engine:
     @staticmethod
     def ping_port(server):
         """Proton's proxy is not on 443, and a line that filters one of its
-        ports need not filter the other."""
+        ports need not filter the other. TunnelBear's is not either."""
+        if server.provider == accounts.TUNNELBEAR:
+            return paths.TUNNELBEAR_PROXY_PORT
         if server.provider != accounts.PROTON:
             return 443
         return paths.exit_port(paths.PROTON_PROXY_SUFFIX, server.path)

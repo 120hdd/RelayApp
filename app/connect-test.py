@@ -117,6 +117,42 @@ def test_a_proton_plan_that_ended_says_so():
         assert failed and failed[0]['kind'] == kind, failed
 
 
+def test_a_refused_tunnelbear_account_is_asked_about_once():
+    refused = 'credentials-refused'
+    # (what _tb_refused said, what every race says) -> how many races, the end
+    for answer, wins, races, kind in (
+            ((True, None), True, 2, None), ((True, None), False, 2, refused),
+            ((False, None), False, 1, refused),
+            ((False, 'used up'), False, 1, 'tunnelbear-limit')):
+        api, failed, calls = main.Api(), [], {'race': 0, 'asked': 0}
+        api._emit = lambda name, data=None: failed.append(data) if name == 'Failed' else None
+
+        def connect(*a, **k):
+            calls['race'] += 1
+            if wins and calls['race'] == 2:
+                return {'provider': 'tunnelbear', 'country': 'de'}
+            api._engine.refused_by = {'tunnelbear': 4}
+            raise RuntimeError('credentials-refused: 4 of 4 exits turned '
+                               'this account away')
+
+        def ask():
+            calls['asked'] += 1
+            return answer
+        api._engine.connect = connect
+        api._engine.disconnect = lambda quiet=False: None
+        api._next_account = lambda e, tried: None
+        api._mark_active = lambda *a: None
+        api._tb_refused = ask
+        api._tb_watch = api._ws_watch = lambda result: None
+        api.connect('de')
+        for _ in range(100):
+            if not api._busy:
+                break
+            time.sleep(0.05)
+        assert calls == {'race': races, 'asked': 1}, (answer, calls)
+        assert (failed[0]['kind'] if failed else None) == kind, (answer, failed)
+
+
 def test_kept_answer_past_its_reset_is_not_believed():
     failed = []
     plan = {'premium': False, 'status': 2, 'used': 1, 'max': 10,
@@ -507,5 +543,9 @@ if __name__ == '__main__':
     print('ok test_used_up_month_says_so_and_is_not_raced_again')
     test_kept_answer_used_when_the_api_cannot_be_asked()
     print('ok test_kept_answer_used_when_the_api_cannot_be_asked')
+    test_a_refused_tunnelbear_account_is_asked_about_once()
+    print('ok test_a_refused_tunnelbear_account_is_asked_about_once')
+    test_a_proton_plan_that_ended_says_so()
+    print('ok test_a_proton_plan_that_ended_says_so')
     test_kept_answer_past_its_reset_is_not_believed()
     print('ok test_kept_answer_past_its_reset_is_not_believed')

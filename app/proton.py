@@ -620,7 +620,8 @@ def exit_key(name):
     return re.sub(r'\.ovpn$', '', (name or '').partition(MARK)[2])
 
 
-def known(reach, stay=(), lost=(), alive_for=6 * 3600, blames=None):
+def known(reach, stay=(), lost=(), alive_for=6 * 3600, blames=None,
+          key=exit_key):
     """{exit: rank} out of what the tests found, for pick(): (0, 0) must
     stay, (1, ms) answered lately, (4, 0) failed. One left out is one nothing
     is known of.
@@ -633,26 +634,27 @@ def known(reach, stay=(), lost=(), alive_for=6 * 3600, blames=None):
                within the day, and one that answered yesterday is what people
                press Update servers to be rid of.
     blames     why -> whether that failure is the exit's own
+    key        which exit a filename is, for another provider's names
     """
     newest = {}
     for name, rec in reach.items():
-        key = exit_key(name)
-        if key and isinstance(rec, dict) and rec.get('ok') is not None and (
-                key not in newest
-                or (rec.get('at') or 0) > (newest[key].get('at') or 0)):
-            newest[key] = rec
+        which = key(name)
+        if which and isinstance(rec, dict) and rec.get('ok') is not None and (
+                which not in newest
+                or (rec.get('at') or 0) > (newest[which].get('at') or 0)):
+            newest[which] = rec
     out = {}
-    lost = {exit_key(name) for name in lost}
-    for key, rec in newest.items():
+    lost = {key(name) for name in lost}
+    for which, rec in newest.items():
         if not rec['ok']:
             if blames is None or blames(rec.get('why') or ''):
-                out[key] = (4, 0)
-        elif (key not in lost
+                out[which] = (4, 0)
+        elif (which not in lost
               and time.time() - (rec.get('at') or 0) < alive_for):
-            out[key] = (1, rec.get('ms') or 9999)
+            out[which] = (1, rec.get('ms') or 9999)
     for name in stay:
-        if exit_key(name):
-            out[exit_key(name)] = (0, 0)
+        if key(name):
+            out[key(name)] = (0, 0)
     return out
 
 

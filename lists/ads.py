@@ -51,7 +51,11 @@ NEEDED = (
     'nordvpn.com', 'nordaccount.com', 'api.nordvpn.com', 'proton.me',
     'account.proton.me', 'verify.proton.me', 'vpn-api.proton.me',
     'protonvpn.net', 'accounts.firefox.com', 'cdn.accounts.firefox.com',
-    'api.accounts.firefox.com', 'vpn.mozilla.org')
+    'api.accounts.firefox.com', 'vpn.mozilla.org', 'tunnelbear.com',
+    'api.tunnelbear.com', 'prod-api-dashboard.tunnelbear.com',
+    'api.polargrizzly.com', 'lazerpenguin.com',
+    '8tiodxhk8a.execute-api.us-east-1.amazonaws.com',
+    'w6wgmwa4bd.execute-api.us-east-1.amazonaws.com')
 
 LABEL = re.compile(r'[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?')
 
