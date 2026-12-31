@@ -40,15 +40,16 @@ type Exit struct {
 	bearer bool
 	token  string
 
-	// Named says the exit's name in the handshake where that is a choice:
-	// Windscribe's answer with and without, and it depends on the line which
-	// of the two carries. Only Diagnose sets it, to find out.
-	Named bool
+	// Say is whether the exit is called by its name in the handshake, where
+	// that is a choice (sayname.go). The zero value finds out which this line
+	// carries; only Diagnose sets it, to compare the two.
+	Say Saying
 
 	// Via, when set, is how the exit is reached: the user's own server in
 	// single mode, asked for a tunnel to Addr:Port, with the TLS to the exit
 	// run inside it. The server then dials the exit and the line sees only
-	// the server. Nil is a straight dial, as before.
+	// the server. Nil is a straight dial - or one through the person's own
+	// proxy, when they have set one (upstream.go).
 	Via Way
 }
 
@@ -74,6 +75,11 @@ func (e *Exit) authz() string {
 	}
 	if e.isProton() {
 		if v := protonLogin.Load(); v != nil {
+			return "Basic " + *v
+		}
+	}
+	if strings.HasSuffix(strings.ToLower(e.Name), bearSuffix) {
+		if v := bearLogin.Load(); v != nil {
 			return "Basic " + *v
 		}
 	}
@@ -110,7 +116,8 @@ var ErrFiltered = errors.New("filtered here - TCP answers, TLS gets nothing back
 var ErrTargetRefused = errors.New("CONNECT refused")
 
 // Dial opens the TLS connection to the exit: to the address, without the
-// name, proving the name anyway.
+// name, proving the name anyway. Windscribe's are the exception: whether they
+// are named is up to the line (sayname.go).
 //
 // This function is the reason the core is Go. Three settings have to hold at
 // once and no two of them are usually allowed together:
@@ -134,31 +141,50 @@ var ErrTargetRefused = errors.New("CONNECT refused")
 // from the address it was given, which would put the exit's IP in the SNI
 // extension and undo the first setting without saying so.
 func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
+	if e.eitherWay() && e.Say == SayByLine {
+		return e.dialByLine(timeout)
+	}
 	deadline := time.Now().Add(timeout)
-
-	// Control rather than a plain DialTimeout, because on Android this is
-	// where the socket has to be marked as not belonging inside the tunnel.
-	// See SetSocketProtector; on every other platform dialControl is nil and
-	// this is an ordinary dial.
 	raw, err := e.reach(timeout)
 	if err != nil {
 		return nil, err
 	}
+	name := ""
+	if e.behindFastly() || e.isProton() || e.eitherWay() && e.Say == SayName {
+		name = e.Name
+	}
+	return e.shake(raw, deadline, name)
+}
+
+// certificateError is an exit that answered with a certificate that is not
+// its own: a verdict about who is there, and not one to be asked around.
+type certificateError struct{ error }
+
+func (e certificateError) Unwrap() error { return e.error }
+
+func isCertificate(err error) bool {
+	var bad certificateError
+	return errors.As(err, &bad)
+}
+
+// shake is the handshake over raw, saying name or, when it is empty, none. It
+// closes raw when it fails.
+func (e *Exit) shake(raw net.Conn, deadline time.Time, name string) (*tls.Conn, error) {
 	if tcp, ok := raw.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
 	}
-
 	cfg := &tls.Config{
-		ServerName:            "",
-		InsecureSkipVerify:    true,
-		VerifyPeerCertificate: e.verify,
+		ServerName:         name,
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(certs [][]byte, chains [][]*x509.Certificate) error {
+			if err := e.verify(certs, chains); err != nil {
+				return certificateError{err}
+			}
+			return nil
+		},
 	}
 	if e.behindFastly() {
-		cfg.ServerName = e.Name
 		cfg.NextProtos = []string{"http/1.1"}
-	}
-	if e.isProton() || e.Named {
-		cfg.ServerName = e.Name
 	}
 	conn := tls.Client(raw, cfg)
 	_ = conn.SetDeadline(deadline)
@@ -166,25 +192,53 @@ func (e *Exit) Dial(timeout time.Duration) (*tls.Conn, error) {
 		conn.Close()
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
-			return nil, ErrFiltered
+			err = ErrFiltered
 		}
-		return nil, err
+		return nil, e.throughWhat(err)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
+}
+
+// throughWhat says it was through the person's own proxy that a handshake got
+// nowhere. A proxy often says yes before it has tried, so an exit it cannot
+// reach shows only then. A bad certificate is the exit's own answer.
+func (e *Exit) throughWhat(err error) error {
+	if u := CurrentUpstream(); e.Via == nil && u != nil && !said(err, "certificate") {
+		return fmt.Errorf("%w: %w", u.noWay(), err)
+	}
+	return err
 }
 
 // reach is the connection the TLS to the exit runs over: a plain dial, or a
 // tunnel through Via to the same address. Anything Via read past its own
 // answer is handed to the first reads, ahead of the socket, because it is
 // already the exit talking.
+//
+// Control rather than a plain DialTimeout, because on Android this is where the
+// socket has to be marked as not belonging inside the tunnel. See
+// SetSocketProtector; on every other platform dialControl is nil and this is an
+// ordinary dial.
 func (e *Exit) reach(timeout time.Duration) (net.Conn, error) {
 	target := net.JoinHostPort(e.Addr, strconv.Itoa(e.Port))
-	if e.Via == nil {
+	via := e.Via
+	if via == nil {
+		via = UpstreamWay()
+	}
+	if via == nil {
 		dialer := net.Dialer{Timeout: timeout, Control: dialControl}
 		return dialer.Dial("tcp", target)
 	}
-	conn, early, err := e.Via.Open(target, timeout)
+	conn, early, err := via.Open(target, timeout)
+	if err != nil && e.Via == nil {
+		if errors.Is(err, ErrUpstream) {
+			return nil, err
+		}
+		if u, ok := via.(*Upstream); ok {
+			err = fmt.Errorf("%w: %w", u.noWay(), err)
+		}
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("your relay server did not open the way to %s: %w", e.Addr, err)
 	}

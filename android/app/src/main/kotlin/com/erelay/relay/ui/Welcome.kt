@@ -108,9 +108,12 @@ fun Welcome(
                     Btn("Firefox VPN", { onProvider(Accounts.FIREFOX) }, Modifier.weight(1f),
                         strong = true, icon = Glyph.firefox)
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Btn("Proton VPN", { onProvider(Accounts.PROTON) }, Modifier.fillMaxWidth(),
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("Proton VPN", { onProvider(Accounts.PROTON) }, Modifier.weight(1f),
                         strong = true, icon = Glyph.proton)
+                    Btn("TunnelBear", { onProvider(Accounts.TUNNELBEAR) }, Modifier.weight(1f),
+                        strong = true, icon = Glyph.tunnelbear)
                 }
             } }
             if (onServer != null) {

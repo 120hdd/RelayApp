@@ -32,7 +32,7 @@ out too, so a reachability test still measures this line and not the exit's.
 Running from source that means every python.exe, which is the price of the
 worker being an ordinary interpreter there.
 
-Split tunnelling (split.py) is decided here too when the adapter is up:
+The rules (split.py) are decided here too when the adapter is up:
 sing-box sees each connection's program, address and - by sniffing its
 first packet - its name, which is more than the worker is ever told. What
 goes around the exit leaves by the direct outbound, UDP included, and a
@@ -216,55 +216,153 @@ def line_dns_checked():
     return resolver if resolver and line_answers(resolver) else None
 
 
-def smart_dns(r, line_resolver):
-    """With the Iran switch on: every other name is asked of this line's
-    resolver first, and that answer is kept only when it is an Iranian
-    address - sing-box's address filter: an answer outside `ip_cidr` skips
-    the rule, and the name goes on to the exit's resolver. Kept, it brings
-    the connection to an Iranian address, which the route sends straight.
-    Iran's filtering address (10.10.34.x) is not in the ranges, so a
-    filtered name always falls through to the exit."""
-    if not (r and r.get('smart') and r.get('iranNets') and line_resolver):
+def _under(name, others):
+    return [o for o in others if o.endswith('.' + name)]
+
+
+def _both(*conds):
+    """One sing-box condition out of several that must all hold."""
+    conds = [c for c in conds if c]
+    return (dict(conds[0]) if len(conds) == 1 else
+            {'type': 'logical', 'mode': 'and', 'rules': conds})
+
+
+def _but(key, values):
+    return {key: list(values), 'invert': True} if values else None
+
+
+def _names(r, act):
+    """The conditions under which the person's own rule for a name is `act`.
+    sing-box takes the first rule that fits and has no notion of the closer
+    one, so a rule with an exception under it leaves that out in so many
+    words."""
+    mine = [n for n, a in r['names'].items() if a == act]
+    other = [n for n, a in r['names'].items() if a != act]
+    held = {n: _under(n, other) for n in mine}
+    plain = [n for n in mine if not held[n]]
+    return ([{'domain_suffix': plain}] if plain else []) + [
+        _both({'domain_suffix': [n]}, _but('domain_suffix', held[n]))
+        for n in mine if held[n]]
+
+
+def _nets(r, act):
+    """The same for addresses, where a rule for the name comes first."""
+    named = _but('domain_suffix', r['names'])
+    out = []
+    for net, a in r['nets']:
+        if a == act:
+            inside = ipaddress.ip_network(net)
+            closer = [n for n, b in r['nets'] if b != act and n != net
+                      and ipaddress.ip_network(n).subnet_of(inside)]
+            out.append(_both({'ip_cidr': [net]}, _but('ip_cidr', closer), named))
+    return out
+
+
+def _spared(r):
+    """The names whose own rule keeps them off the list of ads."""
+    return _but('domain_suffix', [n for n, a in r['names'].items() if a != 'block'])
+
+
+def rule_set(r):
+    """The list of ads as sing-box is given it. A file, which it reads again
+    by itself when a newer list is written there."""
+    if not (r and r.get('ads') and r.get('adsFile')):
         return []
-    if line_resolver in DNS_PROXIES:
-        return []
-    return [{'ip_cidr': list(r['iranNets']), 'action': 'route',
-             'server': 'dns-line'}]
+    return [{'type': 'local', 'tag': 'ads', 'format': 'source',
+             'path': r['adsFile']}]
 
 
-def _split_rules(r, line_resolver):
-    """Route and DNS rules for split tunnelling, from split.rules().
+REFUSE = {'action': 'reject', 'no_drop': True}
 
-    Programs and destinations are separate rules because sing-box ANDs the
-    two kinds of condition within one rule, and these are meant as either.
-    In "only", a listed UDP flow is refused rather than sent through: the
-    exit is TCP and nothing else, and refusing at once is what makes QUIC
-    fall back to TCP straight away.
+
+def _rule_routes(r):
+    """Route rules for the person's rules (split.rules()), in the order
+    split.py gives. A program, a name and an address are separate rules
+    because sing-box ANDs the kinds of condition within one, and these are
+    meant as either.
+
+    What goes through the exit is refused over UDP rather than sent: the exit
+    is TCP and nothing else, and refusing at once is what makes QUIC fall back
+    to TCP straight away. `no_drop`, or a page that asks for its ads fifty
+    times would wait for the fifty-first.
     """
-    route, dns = [], []
-    apps = list(r.get('apps') or ())
-    dest = {}
-    if r.get('names'):
-        dest['domain_suffix'] = list(r['names'])
-    if r.get('nets'):
-        dest['ip_cidr'] = list(r['nets'])
+    def programs(act):
+        found = [a for a, b in r['apps'].items() if b == act]
+        return [{'process_name': found}] if found else []
 
-    if r['mode'] == 'bypass':
-        if apps:
-            route.append({'process_name': apps, 'action': 'route',
-                          'outbound': 'direct'})
-        if dest:
-            route.append(dict(dest, action='route', outbound='direct'))
-        if r.get('names') and line_resolver:
-            dns.append({'domain_suffix': list(r['names']), 'action': 'route',
-                        'server': 'dns-line'})
-        dns.extend(smart_dns(r, line_resolver))
-    else:
-        conds = ([{'process_name': apps}] if apps else []) + ([dest] if dest else [])
-        for cond in conds:
-            route.append(dict(cond, network='udp', action='reject'))
-            route.append(dict(cond, action='route', outbound='proxy'))
-    return route, dns
+    def to(cond, act):
+        if act == 'line':
+            return [dict(cond, action='route', outbound='direct')]
+        if act == 'block':
+            return [dict(cond, **REFUSE)]
+        # Said beside the condition where it can be: linuxify rewrites the
+        # programs of a plain rule and looks no deeper.
+        udp = (_both(cond, {'network': ['udp']}) if 'rules' in cond
+               else dict(cond, network='udp'))
+        return [dict(udp, action='reject'),
+                dict(cond, action='route', outbound='proxy')]
+
+    out = []
+    for cond in programs('block') + _names(r, 'block') + _nets(r, 'block'):
+        out += to(cond, 'block')
+    if rule_set(r):
+        out += to(_both({'rule_set': 'ads'}, _spared(r), _but(
+            'ip_cidr', [n for n, a in r['nets'] if a != 'block'])), 'block')
+    # WebRTC leak protection (guard.py): browsers' UDP is refused even where
+    # the rules send their traffic straight out, or a STUN server reached
+    # that way answers with this line's address. Not for a browser whose own
+    # rule is to go straight - that is somebody sending it around on purpose.
+    guard = [b for b in r.get('guardUdp') or ()
+             if r['apps'].get(b.lower()) != 'line']
+    if guard:
+        out.append({'process_name': guard, 'network': 'udp', 'action': 'reject'})
+    for find in (programs, lambda act: _names(r, act) + _nets(r, act)):
+        for act in ('line', 'relay'):
+            for cond in find(act):
+                out += to(cond, act)
+    iran = [{k: list(v)} for k, v in (('domain_suffix', r['iranNames']),
+                                      ('ip_cidr', r['iranNets'])) if v]
+    if r['iran']:
+        for cond in iran:
+            out += to(cond, r['iran'])
+    return out
+
+
+def _rule_dns(r, line_resolver, blocked_at=None):
+    """And for lookups. A blocked name is answered that there is no such name:
+    by the worker, at `blocked_at`, which writes down what was asked for, or
+    without one by sing-box itself.
+
+    A name that goes straight is asked of the line's own resolver, only while
+    the rest goes through the exit: the other way round, a name without a rule
+    may still belong to a program that goes through, and this line's answer
+    for it is the forged one for anything filtered here.
+    """
+    refuse = ({'action': 'route', 'server': 'dns-blocked'} if blocked_at else
+              {'action': 'predefined', 'rcode': 'NXDOMAIN'})
+    out = [dict(cond, **refuse) for cond in _names(r, 'block')]
+    if rule_set(r):
+        out.append(_both({'rule_set': 'ads'}, _spared(r)) | refuse)
+    if r['rest'] != 'relay' or not line_resolver:
+        return out
+    line = {'action': 'route', 'server': 'dns-line'}
+    out += [dict(cond, **line) for cond in _names(r, 'line')]
+    if r['iran'] == 'line' and r['iranNames']:
+        out.append(_both({'domain_suffix': list(r['iranNames'])},
+                         _but('domain_suffix', r['names'])) | line)
+    if r.get('smart') and r['iranNets'] and line_resolver not in DNS_PROXIES:
+        # With Iran straight: every other name is asked of this line's
+        # resolver first, and that answer is kept only when it is an Iranian
+        # address - sing-box's address filter: an answer outside `ip_cidr`
+        # skips the rule, and the name goes on to the exit's resolver. Kept,
+        # it brings the connection to an Iranian address, which the route
+        # sends straight. Iran's filtering address (10.10.34.x) is not in the
+        # ranges, so a filtered name always falls through to the exit. Never
+        # a name with a rule of its own: those are answered first.
+        out += [dict(cond, action='route', server='dns-remote')
+                for cond in _names(r, 'relay')]
+        out.append({'ip_cidr': list(r['iranNets']), **line})
+    return out
 
 
 def build_config(port, keep=(), own=(), carriers=(), log_path=None,
@@ -282,7 +380,8 @@ def build_config(port, keep=(), own=(), carriers=(), log_path=None,
     carriers  programs that carry the tunnel itself: gost. Their DNS is
               asked directly too - asked through the exit, it would wait on
               the very connection it was trying to bring back.
-    split_rules    split.rules(), or None for everything through the exit.
+    split_rules    split.rules(), or None for everything through the exit;
+              with `adsFile`, the list of ads as sing-box reads it.
     line_resolver  this line's own DNS server, for names going around.
     """
     kept = []
@@ -298,12 +397,12 @@ def build_config(port, keep=(), own=(), carriers=(), log_path=None,
                 if p]
     carried = [_path_rx(p) for p in carriers or () if p]
 
-    split_route, split_dns = (_split_rules(split_rules, line_resolver)
-                              if split_rules else ([], []))
-    only = bool(split_rules) and split_rules.get('mode') == 'only'
+    r = split_rules
+    rest_line = bool(r) and r['rest'] == 'line'
+    split_dns = _rule_dns(r, line_resolver, port) if r else []
 
     rules = []
-    if split_rules and split_rules.get('names'):
+    if r and (r['names'] or r['iranNames'] or rule_set(r)):
         # A name is only known if it is read off the connection: the TLS
         # ClientHello, the HTTP Host, QUIC's Initial. Only when names are
         # listed, because sniffing holds every new connection for a moment.
@@ -314,19 +413,9 @@ def build_config(port, keep=(), own=(), carriers=(), log_path=None,
     if straight:
         rules.append({'process_path_regex': straight,
                       'action': 'route', 'outbound': 'direct'})
-    # WebRTC leak protection (guard.py): browsers' UDP is refused even where
-    # the split sends their traffic straight out, or a STUN server reached
-    # that way answers with this line's address. Not for a browser put on
-    # "except these" by name - that is somebody sending it around on purpose.
-    guard = list((split_rules or {}).get('guardUdp') or ())
-    if guard and split_rules.get('mode') == 'bypass':
-        chosen = {a.lower() for a in split_rules.get('apps') or ()}
-        guard = [b for b in guard if b.lower() not in chosen]
-    if guard:
-        rules.append({'process_name': guard, 'network': 'udp',
-                      'action': 'reject'})
-    rules.extend(split_route)
-    if not only:
+    if r:
+        rules.extend(_rule_routes(r))
+    if not rest_line:
         rules.append({'network': 'udp', 'action': 'reject'})
 
     dns_rules = []
@@ -340,9 +429,14 @@ def build_config(port, keep=(), own=(), carriers=(), log_path=None,
          'detour': 'proxy'},
         {'type': 'https', 'tag': 'dns-direct', 'server': DOH},
     ]
-    if split_dns:
+    asked = {x.get('server') for x in split_dns}
+    if 'dns-line' in asked:
         dns_servers.append({'type': 'udp', 'tag': 'dns-line',
                             'server': line_resolver})
+    if 'dns-blocked' in asked:
+        # The worker, on its own port's number: see BlockedNames there.
+        dns_servers.append({'type': 'udp', 'tag': 'dns-blocked',
+                            'server': '127.0.0.1', 'server_port': int(port)})
 
     log = {'level': 'warn', 'timestamp': True}
     if log_path:
@@ -384,12 +478,13 @@ def build_config(port, keep=(), own=(), carriers=(), log_path=None,
         ],
         'route': {
             'rules': rules,
-            # In "only", what is not listed goes straight out - UDP and all.
-            'final': 'direct' if only else 'proxy',
+            # With the rest set to go straight, that is UDP and all.
+            'final': 'direct' if rest_line else 'proxy',
             # Without it, sing-box's own connections - the direct ones, and
             # its DNS - would be routed into its own adapter.
             'auto_detect_interface': True,
             'default_domain_resolver': 'dns-direct',
+            **({'rule_set': rule_set(r)} if rule_set(r) else {}),
         },
     }
 
@@ -1023,7 +1118,7 @@ def carriers_of_a_reconnect():
                     and name.lower() != other:
                 out.append(os.path.join(folder, other))
     # gost and Xray only where this copy has them (it ships sing-box alone).
-    for found in (paths.singbox_exe(),
+    for found in (paths.singbox_exe(), paths.first_hop_exe(),
                   *(getattr(paths, n)() for n in ('gost_exe', 'xray_exe')
                     if hasattr(paths, n))):
         if found:

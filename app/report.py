@@ -13,6 +13,7 @@ than everything minus the secrets, and every line taken from a log goes
 through scrub().
 """
 
+import collections
 import os
 import re
 import sys
@@ -28,14 +29,14 @@ PASTE = ('The report is on your clipboard. Delete this line and press Ctrl+V '
          'here.')
 
 PROVIDERS = {'prod': 'Surfshark', 'ws': 'Windscribe', 'nv': 'NordVPN',
-             'fx': 'Firefox VPN', 'pv': 'Proton VPN'}
-EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv)\.'
+             'fx': 'Firefox VPN', 'pv': 'Proton VPN', 'tb': 'TunnelBear'}
+EXIT = re.compile(r'(?:\d+\.\d+s-)?\b([a-z]{2}-[a-z]{3})\.(prod|ws|nv|fx|pv|tb)\.'
                   r'[^\s:\'"]+', re.I)
 
 # The settings a report carries: each is a switch or a word out of a list.
 # Nothing a person typed is here, and nothing gets here without being added.
 SETTINGS = ('routeWith', 'systemProxy', 'killSwitch', 'webrtcGuard',
-            'geoSpoof', 'proxyUse', 'relayOn', 'lanShare', 'source')
+            'geoSpoof', 'proxyUse', 'firstHop', 'hopMode', 'relayOn', 'lanShare', 'source')
 
 _SECRET_KEY = re.compile(r'pass|key|host|pin$|user|domain|token|secret|label',
                          re.I)
@@ -169,10 +170,15 @@ def build(version, runs_on, settings, split=None, providers=(),
             v = 'on' if v else 'off'
         if v is not None and re.fullmatch(r'[\w-]{1,20}', str(v)):
             out.append(f'{key}: {v}')
-    out.append(f'Split tunnel: {split.get("mode", "off")}, Iranian sites '
-               f'{"on" if split.get("iran") else "off"}, '
-               f'{len(split.get("apps") or [])} programs, '
-               f'{len(split.get("domains") or [])} sites')
+    out.append('Rules: ' + ', '.join(
+        [f'everything else {split.get("rest", "relay")}',
+         f'ads {"blocked" if split.get("ads") else "off"}',
+         f'Iranian sites {split.get("iran", "off")}',
+         f'torrents {split.get("torrents", "off")}']
+        + [f'{n} {what} {act}' for key, what in (('apps', 'programs'),
+                                                 ('sites', 'sites'))
+           for act, n in sorted(collections.Counter(
+               (split.get(key) or {}).values()).items())]))
     errs = connect_errors(errors, secrets)
     out += ['', 'Last failed connects', '```'] + (errs or ['none']) + ['```']
     seen = log_summary(log, secrets)

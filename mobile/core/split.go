@@ -1,26 +1,7 @@
 package core
 
-// Split tunnelling: which connections go through the exit and which go
-// straight out by the phone's own line.
-//
-// One mode decides the direction and one list decides what it applies to:
-//
-//	off     everything through the exit - what there was before this
-//	bypass  everything through the exit except what is listed
-//	only    only what is listed goes through the exit
-//
-// The list is names (a domain means itself and everything under it),
-// addresses and prefixes, and - in "only" - the uids of apps. Apps in
-// "bypass" never reach this file: Android leaves them out of the VPN
-// altogether, which is both cheaper and the only way an app that refuses to
-// run under a VPN stops seeing one. In "only" an app is listed here instead
-// when sites are listed too, because then every app has to enter the tun for
-// the sites to be found, and the app has to be recognised once it is inside.
-//
-// What a connection is matched by is what the tun can know about it before
-// the first byte is sent anywhere: its address, the name the phone looked
-// that address up under (dnsnames.go saw the answer go past), and - when
-// neither settles it and names are listed - the name in its TLS ClientHello.
+// What rules.go is made of: the three Iran lists, what somebody typed turned
+// into the one form a rule is kept in, and addresses as ranges.
 //
 // The Iran preset is three lists kept in lists/: Iran's registered address
 // ranges, the domains of Iranian services, and Iranian apps' package names.
@@ -49,273 +30,19 @@ var iranDomains string
 //go:embed lists/iran-apps.txt
 var iranApps string
 
-const (
-	SplitOff    = "off"
-	SplitBypass = "bypass"
-	SplitOnly   = "only"
-)
-
-// Split is one decided set of rules. Built once per connect and never
-// changed after - a new set is a new Split - so it is read from every
-// connection's goroutine without a lock.
-type Split struct {
-	mode  string
-	names map[string]struct{}
-	nets  []span
-	uids  map[int]struct{}
-	// Apps whose UDP is never let out around the exit (Settings, WebRTC
-	// leak protection): browsers, whose STUN would otherwise answer with
-	// this line's address from wherever the split sends them straight.
-	guard map[int]struct{}
-	// guardAll: every app's straight-out UDP is held back, not only guard's.
-	guardAll bool
-
-	// The resolver of the line underneath, for names that go straight out.
-	// Asked directly rather than through the exit, because a name that is
-	// going to be reached from here should be answered as seen from here:
-	// Iranian services answer inside Iran with addresses abroad would not.
-	dns netip.AddrPort
-}
+//go:embed lists/torrent-apps.txt
+var torrentApps string
 
 // span is an inclusive range of IPv4 addresses. Ranges rather than
 // prefixes, because a sorted list of non-overlapping ranges answers "is
 // this address in it" with one binary search however many prefixes went in.
 type span struct{ lo, hi uint32 }
 
-// NewSplit builds the rules. `entries` are what the person typed, already
-// normalised or not - each is normalised again here and a bad one is an
-// error rather than a rule that silently never matches. `directDNS` is the
-// underlying network's resolver, "" when the platform did not say.
-func NewSplit(mode string, iran bool, entries []string, uids []int, directDNS string) (*Split, error) {
-	return NewSplitIran(mode, iran, nil, nil, entries, uids, directDNS)
-}
-
-// NewSplitIran is NewSplit with the person's own edits to the Iran preset:
-// `off` is lines of it taken out, as they are written there, and `own` is
-// lines of theirs put in. Neither means anything while the preset is off.
-func NewSplitIran(mode string, iran bool, off, own, entries []string, uids []int, directDNS string) (*Split, error) {
-	switch mode {
-	case SplitOff, SplitBypass, SplitOnly:
-	case "":
-		mode = SplitOff
-	default:
-		return nil, errors.New("split mode must be off, bypass or only, not " + strconv.Quote(mode))
-	}
-	s := &Split{mode: mode, names: map[string]struct{}{}, uids: map[int]struct{}{}}
-
-	var prefixes []netip.Prefix
-	add := func(entry string) error {
-		norm, err := NormalizeSplitEntry(entry)
-		if err != nil {
-			return err
-		}
-		if p, err := netip.ParsePrefix(norm); err == nil {
-			prefixes = append(prefixes, p)
-		} else if a, err := netip.ParseAddr(norm); err == nil {
-			prefixes = append(prefixes, netip.PrefixFrom(a, 32))
-		} else {
-			s.names[norm] = struct{}{}
-		}
-		return nil
-	}
-	if iran {
-		out := map[string]bool{}
-		for _, line := range off {
-			out[strings.TrimSpace(line)] = true
-		}
-		for _, line := range listLines(iranDomains) {
-			if out[line] {
-				continue
-			}
-			if err := add(line); err != nil {
-				return nil, errors.New("the Iran domain list: " + err.Error())
-			}
-		}
-		for _, line := range listLines(iranIPv4) {
-			if out[line] {
-				continue
-			}
-			if err := add(line); err != nil {
-				return nil, errors.New("the Iran address list: " + err.Error())
-			}
-		}
-		for _, line := range own {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			if err := add(line); err != nil {
-				return nil, err
-			}
-		}
-	}
-	for _, e := range entries {
-		if strings.TrimSpace(e) == "" {
-			continue
-		}
-		if err := add(e); err != nil {
-			return nil, err
-		}
-	}
-	s.nets = spans(prefixes)
-	for _, u := range uids {
-		if u >= 0 {
-			s.uids[u] = struct{}{}
-		}
-	}
-
-	if directDNS != "" {
-		a, err := netip.ParseAddr(directDNS)
-		if err != nil || !a.Is4() {
-			return nil, errors.New("the direct resolver is not an IPv4 address: " + strconv.Quote(directDNS))
-		}
-		s.dns = netip.AddrPortFrom(a, 53)
-	}
-	return s, nil
-}
-
-// Active is whether there is anything to decide. A split whose list came
-// out empty decides nothing either way, so it is treated as off: "only
-// nothing" through the exit would be a VPN that carries nothing, and the
-// window says so before it gets here.
-func (s *Split) Active() bool {
-	if s == nil || s.mode == SplitOff {
-		return false
-	}
-	return len(s.names) > 0 || len(s.nets) > 0 || len(s.uids) > 0
-}
-
-// Mode is what was asked for, for a status line.
-func (s *Split) Mode() string {
-	if s == nil {
-		return SplitOff
-	}
-	return s.mode
-}
-
-// NeedsName is whether a connection's name can change the answer - that is,
-// whether any names are listed. Without any, peeking at a ClientHello would
-// cost every connection a read for nothing.
-func (s *Split) NeedsName() bool { return s.Active() && len(s.names) > 0 }
-
-// NeedsOwner is whether the app behind a connection can change the answer.
-// Asking costs a binder call per connection, so only when it can.
-func (s *Split) NeedsOwner() bool { return s.Active() && len(s.uids) > 0 }
-
-// NameListed is whether a name, or any domain above it, is on the list.
-func (s *Split) NameListed(name string) bool {
-	if s == nil || name == "" {
-		return false
-	}
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
-	for {
-		if _, ok := s.names[name]; ok {
-			return true
-		}
-		i := strings.IndexByte(name, '.')
-		if i < 0 {
-			return false
-		}
-		name = name[i+1:]
-	}
-}
-
-// AddrListed is whether an address falls in a listed range. IPv4 only, like
-// the tun: an IPv6 address is never listed.
-func (s *Split) AddrListed(ip netip.Addr) bool {
-	if s == nil {
-		return false
-	}
-	ip = ip.Unmap()
-	if !ip.Is4() || len(s.nets) == 0 {
-		return false
-	}
-	v := be32(ip)
-	// The first range starting above v; the one before it is the only one
-	// that can hold v, since the ranges are sorted and do not overlap.
-	i := sort.Search(len(s.nets), func(i int) bool { return s.nets[i].lo > v })
-	return i > 0 && s.nets[i-1].hi >= v
-}
-
-// Guard sets the apps whose straight-out UDP is dropped. Called once, right
-// after NewSplit and before the Split is handed to a tunnel.
-func (s *Split) Guard(uids []int) {
-	if s == nil {
-		return
-	}
-	s.guard = map[int]struct{}{}
-	for _, u := range uids {
-		if u >= 0 {
-			s.guard[u] = struct{}{}
-		}
-	}
-}
-
-// GuardAll holds back every app's straight-out UDP - leak protection in
-// "except these", where an app whose web traffic leaves from the exit could
-// otherwise still reach a STUN server on a listed (Iranian) address and be
-// told this line's own address.
-func (s *Split) GuardAll() {
-	if s != nil {
-		s.guardAll = true
-	}
-}
-
-// GuardsAll is whether every app is held back, so no owner need be asked.
-func (s *Split) GuardsAll() bool { return s != nil && s.guardAll }
-
-// Guards is whether any app's UDP is held back - so an owner is asked only
-// when the answer can change something.
-func (s *Split) Guards() bool { return s != nil && (s.guardAll || len(s.guard) > 0) }
-
-// Guarded is whether this app's UDP may not go around the exit.
-func (s *Split) Guarded(uid int) bool {
-	if s != nil && s.guardAll {
-		return true
-	}
-	if s == nil || uid < 0 {
-		return false
-	}
-	_, ok := s.guard[uid]
-	return ok
-}
-
-// UidListed is whether an app is listed (in "only", the one place apps are).
-func (s *Split) UidListed(uid int) bool {
-	if s == nil || uid < 0 {
-		return false
-	}
-	_, ok := s.uids[uid]
-	return ok
-}
-
-// Direct turns "is it listed" into "does it go around the exit", which is
-// the same question asked the right way round for each mode.
-func (s *Split) Direct(listed bool) bool {
-	if !s.Active() {
-		return false
-	}
-	if s.mode == SplitBypass {
-		return listed
-	}
-	return !listed
-}
-
-// DirectDNS is whether a lookup should be asked of the line's own resolver
-// rather than through the exit. Only names that are going straight out, and
-// only in "bypass": in "only", a name not on the list may still be looked
-// up by an app that is, and an answer from this line's resolver is the
-// forged one for anything filtered here. Through the exit, every answer is
-// the true one, and the direct connections that follow work just as well.
-func (s *Split) DirectDNS(name string) bool {
-	return s.Active() && s.mode == SplitBypass && s.NameListed(name)
-}
-
-// Resolver is the line's own resolver, when the platform said what it was.
-func (s *Split) Resolver() (netip.AddrPort, bool) {
-	if s == nil || !s.dns.IsValid() {
-		return netip.AddrPort{}, false
-	}
-	return s.dns, true
+// inSpans is whether v is in one of them: the first range starting above v,
+// and the one before it is the only one that can hold v.
+func inSpans(list []span, v uint32) bool {
+	i := sort.Search(len(list), func(i int) bool { return list[i].lo > v })
+	return i > 0 && list[i-1].hi >= v
 }
 
 // NormalizeSplitEntry turns what somebody typed or pasted into the one form
@@ -384,6 +111,9 @@ func NormalizeSplitEntry(text string) (string, error) {
 
 // IranApps is the preset's package names, for the platform to look for.
 func IranApps() []string { return listLines(iranApps) }
+
+// TorrentApps is the torrent clients' package names, likewise.
+func TorrentApps() []string { return listLines(torrentApps) }
 
 // IranCounts is how much the preset holds, for a help line.
 func IranCounts() (domains, ranges int) {
@@ -630,12 +360,7 @@ func spans(prefixes []netip.Prefix) []span {
 		if !p.Addr().Is4() {
 			continue
 		}
-		lo := be32(p.Addr())
-		hi := lo | (uint32(1)<<(32-p.Bits()) - 1)
-		if p.Bits() == 0 {
-			hi = ^uint32(0)
-		}
-		out = append(out, span{lo, hi})
+		out = append(out, spanOf(p))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].lo < out[j].lo })
 	merged := out[:0]
@@ -649,6 +374,14 @@ func spans(prefixes []netip.Prefix) []span {
 		merged = append(merged, r)
 	}
 	return merged
+}
+
+func spanOf(p netip.Prefix) span {
+	lo := be32(p.Masked().Addr())
+	if p.Bits() == 0 {
+		return span{0, ^uint32(0)}
+	}
+	return span{lo, lo | (uint32(1)<<(32-p.Bits()) - 1)}
 }
 
 func be32(a netip.Addr) uint32 {

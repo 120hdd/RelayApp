@@ -78,7 +78,7 @@ var (
 )
 
 // ProxyPortFor is the port a provider's proxy answers on: 89 for NordVPN, 2499
-// for Firefox, 443 for the rest. Proton's is each exit's own: dial an exit on
+// for Firefox, 8080 for TunnelBear, 443 for the rest. Proton's is each exit's own: dial an exit on
 // ExitPort, not this.
 func ProxyPortFor(provider string) int {
 	switch provider {
@@ -88,6 +88,8 @@ func ProxyPortFor(provider string) int {
 		return FirefoxProxyPort
 	case "proton":
 		return ProtonProxyPort
+	case "tunnelbear":
+		return BearProxyPort
 	}
 	return ProxyPort
 }

@@ -1,16 +1,28 @@
-"""Split tunnelling: which connections go through the exit and which go
-straight out by this machine's own line.
+"""The rules: what happens to a connection. It goes through the exit, it goes
+straight out by this machine's own line, or it does not go at all.
 
-One mode decides the direction and one list decides what it applies to:
+Each program and each site can have a rule of its own, and everything without
+one does what the rest does. There is no order to get right. What is asked,
+and the first of these that has an answer gives it:
 
-  off     everything through the exit - what there was before this
-  bypass  everything through the exit except what is listed
-  only    only what is listed goes through the exit
+  1  the program is blocked
+  2  the site is blocked
+  3  the name is on the list of ads and trackers (adlist.py), unless the site
+     has a rule of its own
+  4  the program's rule
+  5  the site's rule
+  6  Iranian sites: Iran's registered address ranges and the domains of
+     Iranian services, read from lists/ at the top of the repo, the same
+     files the phone embeds
+  7  the rest
 
-The list is programs (by exe name), names (a domain means itself and
-everything under it), addresses and prefixes, and the Iran preset - Iran's
-registered address ranges and the domains of Iranian services, read from
-lists/ at the top of the repo, the same files the phone embeds.
+Between two rules for sites the closer one wins: a.example.com over
+example.com, a /24 over the /8 around it, a name over an address. So .ir can
+go straight and one site of it through the exit. The torrent clients in
+lists/torrent-programs.txt are programs with one rule between them.
+
+mobile/core/rules.go is the phone's half and says why the order is what it is.
+lists/rule-cases.json is what both have to answer alike: change it first.
 
 Who carries the rules depends on how Windows is routed, because the two
 ways see different things:
@@ -24,9 +36,9 @@ ways see different things:
           up to compare its address would send the whole browsing history
           to this line's resolver.
 
-Never both at once: in tun mode the worker is told "off", so a connection
-sing-box already decided is not decided again by something that can see
-less of it. This module is what both are built from, so they agree.
+Never both at once: in tun mode the worker is told there are none, so a
+connection sing-box already decided is not decided again by something that
+can see less of it. This module is what both are built from, so they agree.
 """
 
 import bisect
@@ -37,10 +49,10 @@ import re
 
 import paths
 
-MODES = ('off', 'bypass', 'only')
+# What a rule does. 'off' is a rule that is kept and not in use.
+ACTS = ('relay', 'line', 'block', 'off')
 
-LISTS_DIR = os.path.join(paths.RES_DIR if paths.INSTALLED else paths.DATA_DIR,
-                         'lists')
+LISTS_DIR = paths.LISTS_DIR
 WORKER_FILE = os.path.join(paths.STATE_DIR, 'split.json')
 
 
@@ -240,50 +252,83 @@ def iran_counts():
     return {'domains': len(d), 'ranges': len(r)}
 
 
-def clean(settings):
-    """The settings as they are kept, from whatever was saved or sent.
+def torrent_programs():
+    """The torrent clients there are for this system, as rules name them."""
+    return [n for n in _lines('torrent-programs.txt')
+            if n.endswith('.exe') == (os.name == 'nt')]
 
-    Returns (split, rejected): what survived, and every entry that could not
+
+DEFAULT = {'rest': 'relay', 'ads': False, 'iran': 'off', 'torrents': 'off'}
+FRESH = {'iran': 'line'}      # where nothing was ever set
+
+
+def from_modes(old):
+    """The rules a split tunnel of before 0.5.1 stands for. It had one list and
+    one switch over all of it: off, everything through the exit except the
+    list ('bypass'), or only the list through it. Off kept the list for later,
+    and Iranian sites went straight all the same."""
+    mode, iran = old.get('mode'), bool(old.get('iran', True))
+    act = {'bypass': 'line', 'only': 'relay'}.get(mode, 'off')
+    return {'rest': 'line' if mode == 'only' else 'relay',
+            'iran': ('relay' if mode == 'only' else 'line') if iran else 'off',
+            'apps': {str(v): act for v in old.get('apps') or ()},
+            'sites': {str(v): act for v in old.get('domains') or ()},
+            'iranOff': old.get('iranOff'), 'iranAdd': old.get('iranAdd')}
+
+
+def load(settings):
+    """The rules out of the app's settings: `rules`, or before there were any,
+    the `split` that is still there. That one is left as it is, for whoever
+    goes back to an older version."""
+    settings = settings or {}
+    return clean(settings.get('rules') or settings.get('split'))[0]
+
+
+def clean(plan):
+    """The rules as they are kept, from whatever was saved or sent.
+
+    Returns (rules, rejected): what survived, and every entry that could not
     be a rule, as it was typed - so the window can say which and why rather
     than dropping it in silence.
     """
-    settings = settings or {}
-    mode = settings.get('mode')
-    split = {'mode': mode if mode in MODES else 'off',
-             'iran': bool(settings.get('iran', True)),
-             'apps': [], 'domains': [], 'iranOff': [], 'iranAdd': []}
+    plan = plan if plan and isinstance(plan, dict) else FRESH
+    if 'rest' not in plan and ('mode' in plan or 'domains' in plan
+                               or isinstance(plan.get('iran'), bool)):
+        plan = from_modes(plan)
+
+    def one_of(key, *words):
+        return plan.get(key) if plan.get(key) in words else DEFAULT[key]
+
+    out = {'rest': one_of('rest', 'relay', 'line'),
+           'ads': bool(plan.get('ads', DEFAULT['ads'])),
+           'iran': one_of('iran', 'relay', 'line', 'off'),
+           'torrents': one_of('torrents', 'line', 'block', 'off'),
+           'apps': {}, 'sites': {}, 'iranOff': [], 'iranAdd': []}
     # Lines of the Iran preset taken out of it, as they are written there.
-    for value in settings.get('iranOff') or []:
+    for value in plan.get('iranOff') or []:
         value = str(value).strip()[:120]
-        if value and value not in split['iranOff']:
-            split['iranOff'].append(value)
+        if value and value not in out['iranOff']:
+            out['iranOff'].append(value)
     rejected = []
-    for value in settings.get('apps') or []:
-        try:
-            name = normalize_app(value)
-        except Invalid:
-            rejected.append(str(value))
-            continue
-        if name not in split['apps']:
-            split['apps'].append(name)
-    for value in settings.get('domains') or []:
-        try:
-            entry = normalize(value)
-        except Invalid:
-            rejected.append(str(value))
-            continue
-        if entry not in split['domains']:
-            split['domains'].append(entry)
+    for key, fix in (('apps', normalize_app), ('sites', normalize)):
+        for value, act in dict(plan.get(key) or {}).items():
+            try:
+                name = fix(value)
+            except Invalid:
+                rejected.append(str(value))
+                continue
+            if name not in out[key]:
+                out[key][name] = act if act in ACTS else 'off'
     # And lines of the person's own put into the preset.
-    for value in settings.get('iranAdd') or []:
+    for value in plan.get('iranAdd') or []:
         try:
             entry = normalize(value)
         except Invalid:
             rejected.append(str(value))
             continue
-        if entry not in split['iranAdd']:
-            split['iranAdd'].append(entry)
-    return split, rejected
+        if entry not in out['iranAdd']:
+            out['iranAdd'].append(entry)
+    return out, rejected
 
 
 # Iranian DNS services that answer blocked or sanctioned names with the
@@ -304,17 +349,6 @@ def smart_ok(resolver):
     return bool(resolver) and str(resolver).strip() not in DNS_PROXIES
 
 
-def iran_direct(split):
-    """Whether Iranian destinations go straight out under this split: the
-    Iran switch on, in Off or "except these", and the lists there to say
-    what is Iranian. In "only these" the switch keeps its old meaning -
-    Iranian sites are on the list, and go through - which is what somebody
-    abroad reaching Iranian sites wants."""
-    split, _ = clean(split)
-    return (split['iran'] and split['mode'] in ('off', 'bypass')
-            and bool(iran_lists()[1]))
-
-
 def _collapse(entries):
     names, nets = [], []
     for entry in entries:
@@ -331,46 +365,57 @@ def _collapse(entries):
     return sorted(set(names)), nets
 
 
-def rules(split):
-    """Everything a carrier needs to decide, expanded: the preset folded in,
-    names and prefixes apart. None when there is nothing to decide - off
-    with the Iran switch off, or "only" with nothing listed, which would be
-    a VPN that carries nothing.
+def rules(plan):
+    """Everything a carrier needs to decide, expanded: names and prefixes
+    apart, the Iran preset folded together, the torrent clients among the
+    programs. None when there is nothing to decide.
 
-    Off with the Iran switch on is not nothing: it is "except these" with
-    Iran alone on the list, the user's own list left waiting. Wherever Iran
-    goes straight, `smart` says so, and `iranNets` carries Iran's ranges on
-    their own: a name the list does not know is asked of this line's DNS
-    too, and sent straight when that answer is an Iranian address - how an
-    Iranian site on a foreign CDN, whose answer through the exit is
-    foreign, is still found (see the worker's SplitRules and tun.py).
+    The rest straight out and nothing set to go through the exit would be a
+    VPN that carries nothing, so there the rest goes through too; the window
+    says so.
+
+    Wherever Iran goes straight and the rest does not, `smart` says so: a name
+    no rule knows is asked of this line's DNS too, and sent straight when that
+    answer is an Iranian address - how an Iranian site on a foreign CDN, whose
+    answer through the exit is foreign, is still found (see the worker's Rules
+    and tun.py).
     """
-    split, _ = clean(split)
-    smart = iran_direct(split)
-    if split['mode'] == 'off' and not smart:
-        return None
-    entries = [] if split['mode'] == 'off' else list(split['domains'])
-    apps = [] if split['mode'] == 'off' else list(split['apps'])
-    iran_nets = []
-    if split['iran']:
+    plan, _ = clean(plan)
+    names, nets = {}, []
+    for entry, act in plan['sites'].items():
+        if act == 'off':
+            continue
+        if _net(entry):
+            nets.append([str(_net(entry)), act])
+        else:
+            names[entry] = act
+    nets.sort(key=lambda n: -_net(n[0]).prefixlen)
+    apps = {}
+    if plan['torrents'] != 'off':
+        apps.update(dict.fromkeys(torrent_programs(), plan['torrents']))
+    apps.update((a, act) for a, act in plan['apps'].items() if act != 'off')
+
+    iran = plan['iran'] if plan['iran'] != 'off' else None
+    iran_names, iran_nets = [], []
+    if iran:
+        # Entries of the preset the person took out are not Iranian for any
+        # purpose, and their own are for every one: a range of theirs counts
+        # when the line's DNS is asked, too.
         d, r = iran_lists()
-        # Entries of the preset the person switched off (Settings, Iranian
-        # sites) are not Iranian for any purpose: not listed, not ranges.
-        off = set(split['iranOff'])
-        d = [e for e in d if e not in off]
-        r = [e for e in r if e not in off]
-        # The person's own are Iranian for every purpose: a range of theirs
-        # counts when the line's DNS is asked, too.
-        for e in split['iranAdd']:
-            (r if _net(e) else d).append(e)
-        entries = d + r + entries
-        iran_nets = _collapse(r)[1]
-    names, nets = _collapse(entries)
-    if not (names or nets or apps):
+        off = set(plan['iranOff'])
+        iran_names, iran_nets = _collapse(
+            [e for e in d + r if e not in off] + plan['iranAdd'])
+        if not (iran_names or iran_nets):
+            iran = None
+
+    acts = {iran, *names.values(), *apps.values(), *(act for _, act in nets)}
+    rest = plan['rest'] if 'relay' in acts else 'relay'
+    if rest == 'relay' and not (plan['ads'] or acts - {None}):
         return None
-    return {'mode': 'bypass' if split['mode'] == 'off' else split['mode'],
-            'names': names, 'nets': nets, 'apps': apps,
-            'smart': smart, 'iranNets': iran_nets if smart else []}
+    return {'rest': rest, 'ads': plan['ads'], 'names': names, 'nets': nets,
+            'apps': apps, 'iran': iran, 'iranNames': iran_names,
+            'iranNets': iran_nets,
+            'smart': iran == 'line' and rest == 'relay' and bool(iran_nets)}
 
 
 def private(r):
@@ -381,22 +426,34 @@ def private(r):
     line. Iranian sites still go straight by the list and by address; one
     on a foreign CDN that only the lookup would have caught goes through
     the exit instead."""
-    return dict(r, smart=False, iranNets=[]) if r and r.get('smart') else r
+    return dict(r, smart=False) if r and r.get('smart') else r
 
 
-def write_worker_file(split, path=WORKER_FILE, resolver=None, leakproof=False):
+def with_ads(r, path):
+    """The rules, naming the file the list of ads is in."""
+    return dict(r, adsFile=path) if r and r['ads'] else r
+
+
+def write_worker_file(plan, path=WORKER_FILE, resolver=None, leakproof=False,
+                      ads=None, shared=False):
     """The worker's copy of the rules, which it reads again whenever the file
     changes - so a change applies to the next connection without a restart.
     `resolver` is the line's DNS server the worker's own lookups reach: when
     it is not one to trust with the decision (smart_ok), the worker goes by
-    the lists alone.
+    the lists alone. `ads` is the path of the list of ads, which it reads
+    itself. `shared`: the adapter decides for this machine, and the worker is
+    left with what other devices ask of it (SplitRules there).
     """
-    r = rules(split) if split else None
+    r = rules(plan) if plan else None
     if r and r.get('smart') and not smart_ok(resolver):
         r = dict(r, smart=False)
     if leakproof:
         r = private(r)
-    data = r or {'mode': 'off'}
+    data = with_ads(r, ads) or {}
+    if shared:
+        data = (dict(data, shared=True, smart=False) if data and (
+            data['ads'] or 'block' in data['names'].values()
+            or any(act == 'block' for _, act in data['nets'])) else {})
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
@@ -406,43 +463,55 @@ def write_worker_file(split, path=WORKER_FILE, resolver=None, leakproof=False):
 
 
 class Matcher:
-    """The rules as a question with a yes or no, for tests and the selftest;
-    the worker carries its own copy of this logic, being a separate program.
+    """The rules as a question with an answer - 'relay', 'line' or 'block' -
+    for the tests; the worker carries its own copy of this logic, being a
+    separate program. `ads` is the set of names to block as ads.
     """
 
-    def __init__(self, r):
-        r = r or {'mode': 'off'}
-        self.mode = r.get('mode', 'off')
-        self.names = set(r.get('names') or ())
-        self.apps = {a.lower() for a in r.get('apps') or ()}
-        spans = []
-        for n in r.get('nets') or ():
-            net = ipaddress.ip_network(n, strict=False)
-            spans.append((int(net.network_address), int(net.broadcast_address)))
-        spans.sort()
+    def __init__(self, r, ads=()):
+        r = r or {}
+        self.r = r
+        self.ads = ads if r.get('ads') else ()
+        self.iran_names = set(r.get('iranNames') or ())
+        self.nets = [(_net(n), act) for n, act in r.get('nets') or ()]
+        spans = sorted((int(n.network_address), int(n.broadcast_address))
+                       for n in map(_net, r.get('iranNets') or ()))
         self.lo = [s[0] for s in spans]
         self.hi = [s[1] for s in spans]
 
-    def listed(self, host, app=None):
-        if app and app.lower() in self.apps:
-            return True
-        host = (host or '').strip('[]').rstrip('.').lower()
-        try:
-            v = int(ipaddress.IPv4Address(host))
-        except ValueError:
-            v = None
-        if v is not None:
-            i = bisect.bisect_right(self.lo, v)
-            return i > 0 and self.hi[i - 1] >= v
-        while host:
-            if host in self.names:
-                return True
-            host = host.partition('.')[2]
-        return False
+    @staticmethod
+    def _up(name, found):
+        """The first of a name and the domains above it that is in `found`."""
+        while name:
+            if name in found:
+                return name
+            name = name.partition('.')[2]
+        return None
 
-    def straight(self, host, app=None):
-        if self.mode == 'bypass':
-            return self.listed(host, app)
-        if self.mode == 'only':
-            return not self.listed(host, app)
-        return False
+    def decide(self, name='', ip='', app=None):
+        r = self.r
+        name = (name or '').rstrip('.').lower()
+        addr = ipaddress.ip_address(ip) if ip else None
+        prog = (r.get('apps') or {}).get((app or '').lower())
+        if prog == 'block':
+            return 'block'
+        site = (r.get('names') or {}).get(self._up(name, r.get('names') or ()))
+        if not site and addr:
+            site = next((act for net, act in self.nets if addr in net), None)
+        if site == 'block' or (not site and self._up(name, self.ads)):
+            return 'block'
+        if prog or site:
+            return prog or site
+        if r.get('iran'):
+            i = bisect.bisect_right(self.lo, int(addr)) if addr else 0
+            if self._up(name, self.iran_names) or (
+                    i > 0 and self.hi[i - 1] >= int(addr)):
+                return r['iran']
+        return r.get('rest', 'relay')
+
+    def host(self, host, app=None):
+        """decide() for the one thing a proxy is told: a name or an address."""
+        try:
+            return self.decide(ip=str(ipaddress.IPv4Address(host)), app=app)
+        except ValueError:
+            return self.decide(name=host, app=app)

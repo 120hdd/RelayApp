@@ -47,6 +47,9 @@ func (c *Client) StartLANShare(port int) (string, error) {
 	if port < 1 || port > 65535 {
 		return "", errors.New("that is not a port")
 	}
+	if core.UpstreamHolds(port) {
+		return "", errors.New("that is your own proxy's port - choose another")
+	}
 	c.mu.Lock()
 	t, old := c.tunnel, c.lan
 	c.lan = nil

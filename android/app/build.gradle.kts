@@ -17,9 +17,17 @@ val generatedAssets = layout.buildDirectory.dir("generated/relay-assets")
 // by both apps and by the release page - shown once after an update.
 val whatsNewList = rootProject.file("../whatsnew.json")
 
+// The program behind "Through Cloudflare", for every phone CPU it is made for,
+// with its licence. Not in the repo: `python tunnel/first_hop.py android` puts
+// it here, checked against its digest. An APK built without it runs, and does
+// not show that setting.
+val firstHop = file("first-hop")
+
 val copyInstaller by tasks.registering(Copy::class) {
     from(serverInstaller)
     from(whatsNewList)
+    // Under the GPL, so its licence goes where the list does (in the core).
+    from(rootProject.file("../lists/ads-LICENSE.txt"))
     into(generatedAssets)
 }
 
@@ -39,8 +47,8 @@ android {
         minSdk = 24
         targetSdk = 36
         // Above the Flutter build's 1, or Android refuses the upgrade.
-        versionCode = 19
-        versionName = "0.5.0"
+        versionCode = 21
+        versionName = "0.5.1"
     }
 
     // Android identifies an app by the key that signed it, so a release has
@@ -101,6 +109,19 @@ android {
     }
 
     sourceSets["main"].assets.directories.add(generatedAssets.get().asFile.path)
+    sourceSets["main"].assets.directories.add(File(firstHop, "assets").path)
+    sourceSets["main"].jniLibs.directories.add(File(firstHop, "lib").path)
+
+    packaging {
+        jniLibs {
+            // Unpacked as the app is installed: it is a program, and one can
+            // only be run from a file. It also compresses the Go core, which
+            // makes the APK smaller than it was without either.
+            useLegacyPackaging = true
+            // As published, to the byte.
+            keepDebugSymbols += "**/libfirsthop.so"
+        }
+    }
 }
 
 kotlin {
@@ -117,6 +138,10 @@ tasks.named("preBuild") {
                 "android/app/libs/relay.aar is missing. Build the Go core first:\n" +
                     "    mobile/build-android.sh\n" +
                     "It writes the .aar there as well as into mobile/.")
+        }
+        if (!File(firstHop, "lib/arm64-v8a/libfirsthop.so").exists()) {
+            logger.warn("w: no android/app/first-hop, so this APK has no Through Cloudflare. " +
+                "Get it with: python tunnel/first_hop.py android")
         }
     }
 }

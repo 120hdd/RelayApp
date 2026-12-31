@@ -64,7 +64,18 @@ def main():
     check('surfshark keeps its own user', outs['de-fra-138.199.19.157']['username'], 'u1')
     check('the group lists both', outs['exit']['outbounds'],
           ['de-fra-138.199.19.157', 'x-1.2.3.4'])
-    check('sni never sent', outs['x-1.2.3.4']['tls']['disable_sni'], True)
+    check('sni not sent', outs['x-1.2.3.4']['tls']['disable_sni'], True)
+
+    # Windscribe's servers can be named, where the person says so. Nobody
+    # else's: those names are cut on the line.
+    both = exits[:1] + [{'ip': '1.2.3.4', 'name': 'nl-024.totallyacdn.com',
+                         'user': 'w', 'password': 'wp'}]
+    for named, want in ((False, [True, True]), (True, [True, False])):
+        tls = [o['tls'] for o in pe.build(both, named=named)['outbounds'] if 'tls' in o]
+        check(f'named={named}: only Windscribe can be', [t['disable_sni'] for t in tls], want)
+        check(f'named={named}: the certificate is checked all the same',
+              [t['server_name'] for t in tls],
+              ['de-fra.prod.surfshark.com', 'nl-024.totallyacdn.com'])
 
     # Through the person's relay: one plain Shadowsocks node per exit, each
     # a port on the server that leaves by that exit. No detour anywhere and

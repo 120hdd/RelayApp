@@ -108,6 +108,7 @@ fun providerName(key: String) = when (key) {
     "nordvpn" -> "NordVPN"
     "firefox" -> "Firefox VPN"
     "proton" -> "Proton VPN"
+    "tunnelbear" -> "TunnelBear"
     else -> key.replaceFirstChar { it.uppercase() }
 }
 

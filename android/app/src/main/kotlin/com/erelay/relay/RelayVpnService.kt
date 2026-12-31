@@ -15,7 +15,10 @@ import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import android.os.PowerManager
 import android.os.SystemClock
-import com.erelay.relay.data.SplitMode
+import com.erelay.relay.data.Act
+import com.erelay.relay.data.Carry
+import com.erelay.relay.data.RulePlan
+import com.erelay.relay.data.carry
 import com.erelay.relay.data.parseHosts
 import java.net.Inet4Address
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +87,13 @@ class RelayVpnService : VpnService() {
     private var keeper: Job? = null
     private var protonAccount = false
 
+    // Whether the interface last built lets every app in but the ones named.
+    // The other kind lets in the ones named alone: see admit.
+    private var everyApp = true
+
+    // The rules the tunnel that is up was built with.
+    @Volatile private var built: Carry? = null
+
     // The sentence the tunnel came up with, said again when a stall clears
     // without the exit having changed.
     private var connectedText = ""
@@ -130,6 +140,9 @@ class RelayVpnService : VpnService() {
         // Proton VPN's, the same: a login that lasts ten minutes.
         const val EXTRA_PV_USER = "pvUser"
         const val EXTRA_PV_PASSWORD = "pvPassword"
+
+        // TunnelBear's: one token, which is the username and the password.
+        const val EXTRA_TB_TOKEN = "tbToken"
         const val EXTRA_CONFIG_DIR = "configDir"
         const val EXTRA_COUNTRY = "country"
 
@@ -216,6 +229,9 @@ class RelayVpnService : VpnService() {
         // while somebody is looking at the phone, and at once when the counts
         // say apps are failing.
         private const val WATCH_EVERY_MS = 10_000L
+
+        /** For the person's own proxy to take a connection: most are on this phone. */
+        private const val PROXY_TIMEOUT_MS = 5_000L
         private const val BOOT_WAIT_MS = 10 * 60_000L
         private const val CHECK_EVERY_MS = 60_000L
         // A working exit answers the check in one to two seconds from Iran;
@@ -239,6 +255,19 @@ class RelayVpnService : VpnService() {
 
         fun hostsJSON(): String =
             live?.hostsJSON() ?: """{"live":false,"rows":[]}"""
+
+        /** How many times a rule has stopped something since the tunnel came up. */
+        fun blocks(): Int = live?.blocks()?.toInt() ?: 0
+
+        // Whose tunnel [live] is, for the one thing that takes the service: it
+        // is what knows the apps an interface lets in.
+        @Volatile private var running: RelayVpnService? = null
+
+        /** The rules were changed: whether the tunnel that is up took them. Not for the main thread. */
+        fun takeRules(): Boolean {
+            val c = live ?: return false
+            return running?.retell(c) ?: false
+        }
 
         /** The connections open now, for the end of a log. */
         fun openText(): String = live?.openText().orEmpty()
@@ -382,6 +411,7 @@ class RelayVpnService : VpnService() {
         val fxPassword = intent.getStringExtra(EXTRA_FX_PASSWORD).orEmpty()
         val pvUser = intent.getStringExtra(EXTRA_PV_USER).orEmpty()
         val pvPassword = intent.getStringExtra(EXTRA_PV_PASSWORD).orEmpty()
+        val tbToken = intent.getStringExtra(EXTRA_TB_TOKEN).orEmpty()
         val configDir = intent.getStringExtra(EXTRA_CONFIG_DIR).orEmpty()
         val country = intent.getStringExtra(EXTRA_COUNTRY) ?: "auto"
         val only = intent.getStringExtra(EXTRA_ONLY).orEmpty()
@@ -396,7 +426,7 @@ class RelayVpnService : VpnService() {
             stopTunnel()
             if (provider == "surfshark") {
                 connect(ask, user, password, wsUser, wsPassword, nordUser, nordPassword,
-                    fxUser, fxPassword, pvUser, pvPassword, configDir, country, only)
+                    fxUser, fxPassword, pvUser, pvPassword, tbToken, configDir, country, only)
             } else {
                 // Each exit is signed in to with its own provider's account,
                 // NordVPN's on its port 89 (BestServerExit).
@@ -417,11 +447,11 @@ class RelayVpnService : VpnService() {
      * of it. Two copies would agree today and disagree the first time one is
      * changed.
      *
-     * Handed back with it, the core's half of the split tunnel, which is
-     * worked out here because it depends on what the interface was told:
-     * the caller passes it on with [applySplit] before the tunnel starts.
+     * Handed back with it, the core's half of the rules, which is worked out
+     * here because it depends on what the interface was told: the caller
+     * passes it on with [applyRules] before the tunnel starts.
      */
-    private fun buildInterface(): Pair<Builder, CoreSplit> {
+    private fun buildInterface(): Pair<Builder, Carry> {
         val b = Builder()
             .setSession("Relay")
             .addAddress(Relay.tunAddress(), Relay.tunPrefix().toInt())
@@ -455,170 +485,96 @@ class RelayVpnService : VpnService() {
         }
 
         // Which apps the interface admits, and what the core does with what
-        // it is handed - Settings → Split tunnel. This app leaving itself
-        // out happens in there too, because one of the ways to split cannot
-        // have it said by name.
-        val split = splitInto(b)
+        // it is handed - Settings → Routing. This app leaving itself out
+        // happens in there too, because one of the ways cannot have it said
+        // by name.
+        val door = admit(b)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
-        return b to split
+        return b to door
     }
 
     /**
-     * What the core is told about the split tunnel. [mode] is what the core
-     * does with what reaches it, and is not always the mode the setting
-     * names: see [splitInto].
-     */
-    private class CoreSplit(
-        val mode: SplitMode,
-        val iran: Boolean,
-        /** Lines taken out of that preset, and put into it, one a line, as saved. */
-        val iranOff: String,
-        val iranOwn: String,
-        /** The user's domains, addresses and ranges, one a line, as saved. */
-        val entries: String,
-        /** The listed apps' uids, comma-joined, when the core is to ask whose a connection is. */
-        val uids: String,
-        /** Browsers' uids, comma-joined, whose UDP never goes around the exit. */
-        val guarded: String = "",
-    )
-
-    /**
-     * Split tunnelling, decided half here and half in the core, because each
-     * of them can do only half of it.
-     *
-     * The interface admits or leaves out an app by its name, and nothing
-     * finer. The core sees every connection and where it is going, so it can
-     * send a destination straight out - but only what the interface admitted
-     * ever reaches it. So apps are settled here, and sites and ranges are the
-     * core's to send round the tunnel:
-     *
-     *   Except these   the listed apps are left out of the interface, and
-     *                  the core sends the listed destinations straight out.
-     *
-     *   Only these     apps alone: only they are let in, and the core carries
-     *                  all of what arrives. Destinations alone: every app is
-     *                  let in, and the core carries only what goes to them.
-     *                  Both: every app is let in, and the core asks whose each
-     *                  connection is (AppNamer, as relay.Owner) and carries
-     *                  the listed apps' along with the listed destinations.
-     *
-     * Both at once needs that question answered, and Android only answers it
-     * from 10 on. Below 10 the listed apps are let in and the destinations
-     * are not acted on: an interface that admits only some apps cannot also
-     * catch a site opened by any app. The window says so where it is chosen.
+     * The rules, divided between the interface and the core (RulePlan.carry),
+     * and the interface told its half: which apps it lets in.
      *
      * Android throws when one interface is given apps to let in and apps to
-     * leave out, so Only these with apps let in never leaves this app out by
-     * name. It need not: an app that is not let in is out already.
+     * leave out, so with apps let in this app is never left out by name. It
+     * need not be: an app that is not let in is out already.
      */
-    private fun splitInto(b: Builder): CoreSplit {
-        val prefs = getSharedPreferences("relay", MODE_PRIVATE)
-        val mode = SplitMode.of(prefs.getString("splitMode", "off"))
-        val iran = prefs.getBoolean("splitIran", true)
-        val iranOff = prefs.getString("splitIranOff", "").orEmpty().trim()
-        val iranOwn = prefs.getString("splitIranOwn", "").orEmpty().trim()
-        val entries = prefs.getString("splitDomains", "").orEmpty().trim()
-        val hasDest = iran || entries.isNotEmpty()
-
+    private fun admit(b: Builder): Carry {
+        val door = carry()
+        everyApp = door.only == null
+        if (door.only != null) {
+            var admitted = 0
+            for (pkg in door.only) {
+                try {
+                    b.addAllowedApplication(pkg)
+                    admitted++
+                } catch (e: PackageManager.NameNotFoundException) {
+                    // Uninstalled since it was looked up.
+                }
+            }
+            if (admitted > 0) return door
+            // An interface with no app let in carries every app, this one
+            // included: then it leaves itself out as usual.
+            everyApp = true
+        }
         // This app must not route its own traffic. Without it, the socket to
         // the exit is protected but every other thing the process does - a
         // crash report, an update check - re-enters its own tunnel.
-        fun leaveSelfOut() = b.addDisallowedApplication(packageName)
-        // WebRTC leak protection: browsers' UDP never goes around the exit,
-        // wherever the split sends the rest of what they do.
+        b.addDisallowedApplication(packageName)
+        for (pkg in door.out + carriers()) {
+            try {
+                b.addDisallowedApplication(pkg)
+            } catch (e: PackageManager.NameNotFoundException) {
+                // As above: nothing to leave out.
+            }
+        }
+        return door
+    }
+
+    /** The app that runs the person's own proxy, left out whatever the rules say. */
+    private fun carriers(): Set<String> =
+        if (OwnProxy.applied.value != null && Relay.upstreamHere()) OwnProxy.carriers.value else emptySet()
+
+    /** The rules as they are saved now, for the apps on this phone now. */
+    private fun carry(): Carry {
+        val prefs = getSharedPreferences("relay", MODE_PRIVATE)
+        val plan = RulePlan.of(prefs.all)
+        fun listed(use: Boolean, list: () -> String): Set<String> = if (!use) emptySet() else
+            list().lines().map { it.trim() }.filterTo(LinkedHashSet()) { it.isNotEmpty() }
+        val torrentApps = listed(plan.torrents != Act.OFF, Relay::torrentApps)
+        val iranApps = listed(plan.iran != Act.OFF, Relay::splitIranApps)
+        // Most of either list is not on any one phone, and an interface told
+        // about an app that is not there throws rather than shrugging.
+        val here = LinkedHashMap<String, Int>()
+        for (pkg in plan.apps.keys + torrentApps + iranApps - carriers() - packageName) {
+            try {
+                here[pkg] = packageManager.getApplicationInfo(pkg, 0).uid
+            } catch (e: PackageManager.NameNotFoundException) {
+                // Not on this phone.
+            }
+        }
         val guard = com.erelay.relay.data.guardWanted(prefs)
-        var guarded = ""
-        fun told(m: SplitMode, uids: String = "") =
-            CoreSplit(m, iran, iranOff, iranOwn, entries, uids, guarded)
-
-        if (mode == SplitMode.OFF) {
-            leaveSelfOut()
-            return told(SplitMode.OFF)
-        }
-        val apps = splitApps(prefs.getString("splitApps", "").orEmpty(), iran)
-        // Leak protection. In "except these" every app's UDP stays off the
-        // line: an app whose web traffic leaves from the exit could still
-        // reach a STUN server on an Iranian address straight, and be told
-        // this line's own. (An app listed by name is out of the interface
-        // entirely - somebody sending it around on purpose.) In "only these"
-        // the unlisted apps' TCP goes straight too, so holding their UDP
-        // back would hide nothing; there it is the browsers, as before.
-        if (guard) guarded = if (mode == SplitMode.BYPASS) "*" else browserUids(emptySet())
-
-        if (mode == SplitMode.BYPASS) {
-            for (pkg in apps.keys) {
-                try {
-                    b.addDisallowedApplication(pkg)
-                } catch (e: PackageManager.NameNotFoundException) {
-                    // Uninstalled since it was looked up: nothing to leave out.
-                }
-            }
-            leaveSelfOut()
-            return told(if (hasDest) SplitMode.BYPASS else SplitMode.OFF)
-        }
-
-        // Only these.
-        return when {
-            // Nothing listed. A tunnel that carries nothing is a tunnel that
-            // does nothing; carrying everything is the safer way to be wrong,
-            // and the window warns before it comes to this.
-            apps.isEmpty() && !hasDest -> {
-                leaveSelfOut()
-                told(SplitMode.OFF)
-            }
-            apps.isEmpty() -> {
-                leaveSelfOut()
-                told(SplitMode.ONLY)
-            }
-            // With protection on, browsers have to be inside to be held back:
-            // left out of an "only these" interface, their UDP would go
-            // straight out where nothing could stop it. So every app comes
-            // in, and the core sends the unlisted ones straight on - minus
-            // the browsers' UDP.
-            (hasDest || (guard && guarded.isNotEmpty())) &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                leaveSelfOut()
-                told(SplitMode.ONLY, apps.values.distinct().joinToString(","))
-            }
-            // Apps alone, or apps and destinations on a phone that cannot say
-            // whose a connection is: the apps are let in, and whatever they
-            // send is carried.
-            else -> {
-                var admitted = 0
-                for (pkg in apps.keys) {
-                    try {
-                        b.addAllowedApplication(pkg)
-                        admitted++
-                    } catch (e: PackageManager.NameNotFoundException) {
-                        // As above.
-                    }
-                }
-                // An interface with no app let in carries every app, this one
-                // included. If every listed app went away meanwhile, that is
-                // what this is, and this app leaves itself out as usual.
-                if (admitted == 0) leaveSelfOut()
-                told(SplitMode.OFF)
-            }
-        }
+        return plan.carry(here, torrentApps, iranApps, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+            guard, if (guard && plan.rest == Act.LINE) browserUids() else emptySet())
     }
 
     /**
      * Every app that opens web links - the browsers, found by asking rather
      * than by a list of names, so a new one is covered the day it is
-     * installed. Their uids, comma-joined; never this app.
+     * installed. Never this app.
      */
-    private fun browserUids(except: Set<String>): String = try {
+    private fun browserUids(): Set<Int> = try {
         val probe = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
             .addCategory(Intent.CATEGORY_BROWSABLE)
         packageManager.queryIntentActivities(probe, PackageManager.MATCH_ALL)
             .mapNotNull { it.activityInfo?.applicationInfo }
-            .filter { it.packageName != packageName && it.packageName !in except }
-            .map { it.uid }
-            .distinct()
-            .joinToString(",")
+            .filter { it.packageName != packageName }
+            .mapTo(LinkedHashSet()) { it.uid }
     } catch (e: Exception) {
-        ""
+        emptySet()
     }
 
     private val geo by lazy { GeoMock(applicationContext) }
@@ -659,31 +615,8 @@ class RelayVpnService : VpnService() {
     }
 
     /**
-     * The listed apps that are on this phone, with their uids: the user's
-     * picks, and the core's list of Iranian apps while that preset is on.
-     * Never this app - [splitInto] leaves it out, or not, itself.
-     */
-    private fun splitApps(picked: String, iran: Boolean): Map<String, Int> {
-        val listed = LinkedHashSet<String>()
-        picked.lines().mapTo(listed) { it.trim() }
-        if (iran) Relay.splitIranApps().lines().mapTo(listed) { it.trim() }
-        val found = LinkedHashMap<String, Int>()
-        for (pkg in listed) {
-            if (pkg.isEmpty() || pkg == packageName) continue
-            try {
-                found[pkg] = packageManager.getApplicationInfo(pkg, 0).uid
-            } catch (e: PackageManager.NameNotFoundException) {
-                // Not on this phone. Most of the Iranian list is not, on any
-                // one phone, and an interface told to leave out an app that is
-                // not there throws rather than shrugging.
-            }
-        }
-        return found
-    }
-
-    /**
-     * The DNS server of the network under the tunnel, for the names the split
-     * tunnel sends straight out. An Iranian site has to be looked up the way
+     * The DNS server of the network under the tunnel, for the names the rules
+     * send straight out. An Iranian site has to be looked up the way
      * the line would look it up, or its CDN answers with a foreign address
      * and "straight out" goes the long way round. IPv4, because that is what
      * the core dials; empty when there is none, and the core falls back on
@@ -715,22 +648,42 @@ class RelayVpnService : VpnService() {
     }
 
     /**
-     * The core's half of the split, handed over after the interface is built
+     * The core's half of the rules, handed over after the interface is built
      * and before the tunnel starts - the stack reads it as it comes up. False,
      * with the failure said, when the core refuses it: a tunnel that came up
      * routing other than it was told to would be worse than none.
      */
-    private fun applySplit(c: Client, s: CoreSplit): Boolean {
-        val dns = if (s.mode == SplitMode.OFF) "" else directDns()
-        Log.i(TAG, "split: ${s.mode.key}, iran ${s.iran}, " +
-            "${s.entries.lines().count { it.isNotBlank() }} entries, " +
-            "${s.uids.split(',').count { it.isNotBlank() }} apps by uid, " +
-            "line DNS ${dns.ifEmpty { "unknown" }}")
+    private fun applyRules(c: Client, door: Carry): Boolean = try {
+        tell(c, door)
+        true
+    } catch (e: Exception) {
+        fail("the routing rules were not taken: " + (e.message ?: e.toString()).take(140))
+        false
+    }
+
+    private fun tell(c: Client, door: Carry) {
+        val plan = RulePlan.of(getSharedPreferences("relay", MODE_PRIVATE).all)
+        val dns = if (door.asksLine) directDns() else ""
+        Log.i(TAG, "rules: ${plan.counts()}; ${door.only?.let { "${it.size} apps let in" } ?: "${door.out.size} apps left out"}, " +
+            "${door.uids.size} told apart, line DNS ${dns.ifEmpty { if (door.asksLine) "unknown" else "not asked" }}")
+        c.setRules(door.spec(plan).toString(), dns)
+        built = door
+    }
+
+    /**
+     * The rules changed under a tunnel that is up. Taken at once when they let
+     * the same apps in: the rest is the core's, and it takes new ones as it
+     * runs. False when they have to wait for the next interface.
+     */
+    private fun retell(c: Client): Boolean {
+        val had = built ?: return false
+        val door = carry()
+        if (!had.sameDoor(door)) return false
         return try {
-            c.setSplit(s.mode.key, s.iran, s.iranOff, s.iranOwn, s.entries, s.uids, s.guarded, dns)
+            tell(c, door)
             true
         } catch (e: Exception) {
-            fail("the split tunnel settings were not taken: " + (e.message ?: e.toString()).take(140))
+            Log.w(TAG, "the running tunnel did not take the rules: ${e.message}")
             false
         }
     }
@@ -790,6 +743,7 @@ class RelayVpnService : VpnService() {
             val c = Relay.newClient("", "")
             client = c
             live = c
+            running = this
 
             val cfg = Relay.newServerConfig()
             cfg.domain = domain
@@ -897,8 +851,8 @@ class RelayVpnService : VpnService() {
 
             say("opening the tunnel to $domain")
 
-            val (builder, split) = buildInterface()
-            if (!applySplit(c, split)) return
+            val (builder, door) = buildInterface()
+            if (!applyRules(c, door)) return
 
             val pfd = builder.establish()
             if (pfd == null) {
@@ -938,6 +892,7 @@ class RelayVpnService : VpnService() {
         nordUser: String, nordPassword: String,
         fxUser: String, fxPassword: String,
         pvUser: String, pvPassword: String,
+        tbToken: String,
         configDir: String, country: String, only: String,
     ) {
         try {
@@ -953,6 +908,31 @@ class RelayVpnService : VpnService() {
             val namer = AppNamer(applicationContext)
             Relay.setNamer(namer)
             Relay.setOwner(namer)
+
+            // The person's own proxy, before anything goes by it. Closed, it is
+            // said as itself: every server would fail, and none of them is why.
+            OwnProxy.apply(applicationContext)
+            if (Hop.inFront.value) {
+                say("reaching Cloudflare")
+                try {
+                    Hop.ensure({ say(if (it == "register") "registering with Cloudflare" else "reaching Cloudflare") }) {
+                        ask != asks.get()
+                    }
+                } catch (e: HopCancelled) {
+                    return
+                }
+                if (ask != asks.get()) return
+                Hop.hold("tunnel")
+            }
+            if (OwnProxy.applied.value != null) {
+                say("asking your proxy")
+                Relay.checkUpstream(PROXY_TIMEOUT_MS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled && Relay.upstreamHere()) {
+                    fail("proxy-lockdown")
+                    return
+                }
+                OwnProxy.findListening(applicationContext)
+            }
 
             val c = Relay.newClient(user, password)
             // Both, when both are signed in. A pool holding one provider the
@@ -988,9 +968,13 @@ class RelayVpnService : VpnService() {
                 else pvWhy = got.optString("error").ifEmpty { "Proton VPN did not answer." }
                 if (pvWhy.isNotEmpty()) Log.i(TAG, "no Proton login: $pvWhy")
             }
+            // TunnelBear's, the sixth: the one here, which keepLogins renews.
+            if (tbToken.isNotEmpty()) Relay.setTunnelbearLogin(tbToken)
+            c.setCredentials("tunnelbear", tbToken, tbToken)
             if (ask != asks.get()) return
             client = c
             live = c
+            running = this
 
             // One scan rather than a file at a time: the folder is the truth,
             // and the same scan is what the window's country list came from -
@@ -1018,15 +1002,34 @@ class RelayVpnService : VpnService() {
 
             total = c.count().toInt()
             say("racing ${c.count()} exits")
-            val winner = race(c, pool)
+            val winner = try {
+                race(c, pool)
+            } catch (e: Exception) {
+                // The hop's own way out can stall with nothing wrong at any
+                // server. Asked now, as it may have begun meanwhile; a new one
+                // is worth one more look.
+                if (!Hop.inFront.value || ask != asks.get() || !e.message.orEmpty().startsWith("all-refused") ||
+                    Hop.answers()) throw e
+                say("reaching Cloudflare")
+                Hop.ensure(cancelled = { ask != asks.get() })
+                race(c, pool)
+            }
             if (ask != asks.get()) return
 
             say("opening the tunnel via ${winner.name}")
 
-            val (builder, split) = buildInterface()
-            if (!applySplit(c, split)) return
+            var (builder, door) = buildInterface()
+            if (!applyRules(c, door)) return
 
-            val pfd = builder.establish()
+            var pfd = builder.establish()
+            // The app behind the person's own proxy, found inside: out with
+            // it, and the interface again, before anything is carried.
+            if (pfd != null && proxyInside()) {
+                pfd.close()
+                buildInterface().let { builder = it.first; door = it.second }
+                if (!applyRules(c, door)) return
+                pfd = builder.establish()
+            }
             if (pfd == null) {
                 fail("Android refused to open the interface")
                 return
@@ -1061,12 +1064,92 @@ class RelayVpnService : VpnService() {
             shareOnLan(c)
             // A replacement comes from the same pick: the narrowed list again.
             watch(c) { switchExit(c, pool) }
-            keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty())
+            keepLogins(c, fxUser.isNotEmpty(), pvUser.isNotEmpty(), tbToken.isNotEmpty())
         } catch (e: Exception) {
             Log.e(TAG, "connect failed", e)
             // One that was stopped has not failed.
             if (ask == asks.get()) fail(e.message ?: e.toString())
         }
+    }
+
+    /**
+     * Whether the app behind the person's own proxy is inside the interface
+     * just built, and is now to be left out of the next. The first time it is
+     * waited for; one that is known already is only checked again.
+     */
+    private fun proxyInside(): Boolean {
+        if (OwnProxy.applied.value == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        // With only the listed apps let in, one that is not found is not in.
+        val sure = !everyApp || OwnProxy.carriers.value.isNotEmpty()
+        return OwnProxy.findInside(applicationContext, if (sure) 300L else 1200L) ||
+            (!sure && OwnProxy.leaveOutVpnApps(applicationContext))
+    }
+
+    /**
+     * The person's own proxy closed under a running tunnel. No server is to
+     * blame and no other would do better, so nothing is switched or set
+     * aside: this waits until it is back. False when there was no such
+     * trouble, and the exit is what has to be looked at.
+     */
+    private suspend fun awaitProxy(c: Client): Boolean {
+        var waited = 0
+        while (client === c) {
+            try {
+                Relay.checkUpstream(PROXY_TIMEOUT_MS)
+                break
+            } catch (e: Exception) {
+                if (waited == 0) Log.w(TAG, "${e.message}")
+                say("reconnecting: waiting for your proxy")
+            }
+            delay(if (waited++ < 24) 5_000L else 15_000L)
+        }
+        if (client !== c) return false
+        // Another app may be the one running it now.
+        val moved = OwnProxy.findListening(applicationContext) || OwnProxy.findInside(applicationContext, 300L)
+        if (moved) {
+            val core = (application as RelayApp).core
+            core.connect(core.picked.value)
+            return true
+        }
+        if (waited == 0) return false
+        // It listens before it has a way out itself, so more than one look.
+        return carriesAgain(c)
+    }
+
+    /** The same for the first hop: it is started again, on the port it had, until it answers. */
+    private suspend fun awaitHop(c: Client): Boolean {
+        if (Hop.answers()) return false
+        // Not waited for: it looks for another gateway by itself, and a new
+        // one does that as fast, and has another way out as well.
+        Hop.stop()
+        var tries = 0
+        while (client === c) {
+            say("reconnecting: the way through Cloudflare went quiet")
+            try {
+                Hop.ensure(cancelled = { client !== c })
+                break
+            } catch (e: Exception) {
+                Log.w(TAG, "the hop did not come back: ${e.message}")
+            }
+            Hop.pause(if (tries++ < 3) 5_000L else 30_000L)
+        }
+        return client === c && carriesAgain(c)
+    }
+
+    /** What the exits are reached through is back; whether this one is, too. */
+    private suspend fun carriesAgain(c: Client): Boolean {
+        repeat(3) {
+            try {
+                c.check(CHECK_TIMEOUT_MS)
+                stalled = false
+                say(connectedText)
+                return true
+            } catch (e: Exception) {
+                delay(3_000L)
+            }
+            if (client !== c) return false
+        }
+        return false
     }
 
     /**
@@ -1128,10 +1211,10 @@ class RelayVpnService : VpnService() {
      * when the exit in use is anyone else's: asking every few minutes for a
      * pass nothing is using would be a request made for no one.
      */
-    private fun keepLogins(c: Client, firefox: Boolean, proton: Boolean) {
+    private fun keepLogins(c: Client, firefox: Boolean, proton: Boolean, bear: Boolean) {
         keeper?.cancel()
         protonAccount = proton
-        if (!firefox && !proton) return
+        if (!firefox && !proton && !bear) return
         keeper = scope.launch {
             while (isActive) {
                 if (exitProvider == "firefox") {
@@ -1139,6 +1222,11 @@ class RelayVpnService : VpnService() {
                     if (got?.optBoolean("ok") != true) Log.w(TAG, "Firefox pass not renewed: ${got?.optString("error")}")
                 }
                 if (exitProvider == "proton") renewProton(c)
+                // Every few hours rather than minutes (Providers.bearKeep).
+                if (exitProvider == "tunnelbear") {
+                    val got = try { Providers.bearKeep(applicationContext) } catch (e: Exception) { null }
+                    if (got?.optBoolean("ok") == true) c.setCredentials("tunnelbear", got.optString("user"), got.optString("pass"))
+                }
                 delay(30_000)
             }
         }
@@ -1211,7 +1299,9 @@ class RelayVpnService : VpnService() {
                     continue
                 }
                 misses++
-                if (misses < MISSES_BEFORE_SWITCH) continue
+                // One miss is enough when it is the first hop that is quiet:
+                // no other server would do better, and it can be asked.
+                if (misses < MISSES_BEFORE_SWITCH && (!Hop.inFront.value || Hop.answers())) continue
 
                 stalled = true
                 val fixed = try {
@@ -1250,7 +1340,15 @@ class RelayVpnService : VpnService() {
      * A provider exit that stopped carrying, replaced by another from the same
      * pick. True when traffic is moving again.
      */
-    private fun switchExit(c: Client, country: String): Boolean {
+    private suspend fun switchExit(c: Client, country: String): Boolean {
+        if (OwnProxy.applied.value != null) {
+            if (awaitProxy(c)) return true
+            if (client !== c) return false
+        }
+        if (Hop.inFront.value) {
+            if (awaitHop(c)) return true
+            if (client !== c) return false
+        }
         val dead = exitAddress
         say("reconnecting: ${exitName.ifEmpty { dead }} stopped answering")
         // Out of this race and every one after it on this Client: it still
@@ -1311,6 +1409,7 @@ class RelayVpnService : VpnService() {
     }
 
     private fun stopTunnel() {
+        Hop.release("tunnel")
         watcher?.cancel()
         watcher = null
         keeper?.cancel()
@@ -1339,6 +1438,8 @@ class RelayVpnService : VpnService() {
         }
         client = null
         live = null
+        running = null
+        built = null
 
         // Handed back, because it belongs to a service that is about to stop
         // being able to answer. VpnService.protect() on a dead service
@@ -1460,7 +1561,7 @@ class RelayVpnService : VpnService() {
     // -- speed in the notification ----------------------------------------------
     //
     // The core's own count of what went through the exit, every two seconds:
-    // the host rows the log sheet lists, less the ones split tunnelling took
+    // the host rows the log sheet lists, less the ones the rules took
     // around the exit. It used to be Android's count of this app's bytes,
     // which is every socket the app opens - and a connection that goes around
     // the exit is a socket of this app too, so a download on the phone's own
@@ -1496,7 +1597,7 @@ class RelayVpnService : VpnService() {
         var down = 0L
         var up = 0L
         for (r in parseHosts(hostsJSON())) {
-            if (r.direct) continue
+            if (r.direct || r.blocked) continue
             down += r.down
             up += r.up
         }
@@ -1534,6 +1635,7 @@ class RelayVpnService : VpnService() {
             FailureLog.add(this, text, said)
             said.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(20).forEach { Log.w(TAG, it) }
         }
+        Hop.release("tunnel")
         say("failed: $text")
     }
 
@@ -1544,7 +1646,8 @@ class RelayVpnService : VpnService() {
     private fun spoken(text: String): Pair<String, String> {
         val place = when {
             seenCountry.isNotEmpty() -> com.erelay.relay.ui.countryName(seenCountry)
-            exitProvider.isNotEmpty() -> com.erelay.relay.ui.countryName(exitName.take(2))
+            exitProvider.isNotEmpty() -> com.erelay.relay.ui.countryName(
+                com.erelay.relay.data.countryOfExit(exitFile, exitName))
             exitName.contains("server + exit") -> "your server's exit"
             exitAddress.isNotEmpty() -> "your server"
             else -> ""
@@ -1556,6 +1659,10 @@ class RelayVpnService : VpnService() {
                 text.removePrefix("reconnecting: ").replaceFirstChar { it.uppercase() }
             text.startsWith("failed: turned-away") -> "Could not connect" to
                 com.erelay.relay.ui.turnedAwaySaid(text.removePrefix("failed: "))
+            text.startsWith("failed: ${OwnProxy.FAULT}") || text.startsWith("failed: proxy-lockdown") ->
+                "Could not connect" to com.erelay.relay.ui.ownProxySaid(text.removePrefix("failed: "))
+            text.startsWith("failed: ${Hop.FAULT}") ->
+                "Could not connect" to com.erelay.relay.ui.hopSaid(text.removePrefix("failed: "))
             text.startsWith("failed: all-refused") -> "Could not connect" to
                 com.erelay.relay.ui.refusalSaid(text.removePrefix("failed: "))
                     .ifEmpty { "No server accepted just now. Try again, or pick another place." }
@@ -1564,7 +1671,8 @@ class RelayVpnService : VpnService() {
             text.startsWith("asked") -> "Connecting…" to "Asked ${asked} of $total exits"
             text.startsWith("racing") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
             text.startsWith("opening") || text.startsWith("finding") ||
-                text.startsWith("checking") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
+                text.startsWith("checking") || text.startsWith("asking") ||
+                text.startsWith("reaching") || text.startsWith("registering") -> "Connecting…" to text.replaceFirstChar { it.uppercase() }
             else -> "Relay" to text.replaceFirstChar { it.uppercase() }
         }
     }

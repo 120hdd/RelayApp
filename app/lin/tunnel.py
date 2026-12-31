@@ -117,6 +117,16 @@ def exits():
     return found[:4000]
 
 
+def hop_used():
+    """Whether the exits have ever been reached through the first hop here
+    (hop.py): the block then lets that one out too, or a reconnect through it
+    could never come up. Either of its keys: a line that takes only TCP has
+    never needed the other one."""
+    return bool(paths.first_hop_exe() and any(
+        os.path.isfile(os.path.join(paths.STATE_DIR, 'first-hop', name))
+        for name in ('key.toml', 'key-masque.toml')))
+
+
 def ask_root(*args, text=None, timeout=300):
     """relay-root through the password prompt: (ok, what it said). Refused -
     the prompt closed, or nobody there to ask - is REFUSED."""
@@ -147,6 +157,13 @@ def explain(error):
 
 
 class Tun(tun.Tun):
+    @classmethod
+    def fingerprint(cls, port, **want):
+        """An adapter from before the first hop was ever used lacks its way
+        out (relay-root's hop_rules), so it is not the one wanted now."""
+        return (super().fingerprint(port, **want)
+                + ('+hop' if hop_used() else ''))
+
     def start(self, port, keep=(), watch=None, own=(), carriers=(),
               split_rules=None, hold=False, config=None):
         if not available():
@@ -175,7 +192,8 @@ class Tun(tun.Tun):
         ok, said = ask_root('up', text=json.dumps({
             'dir': self.dir, 'config': built, 'watch': int(watch or 0),
             'ui': os.getpid(),
-            'exits': [str(k) for k in keep or ()] + exits()}))
+            'exits': [str(k) for k in keep or ()] + exits(),
+            'hop': hop_used()}))
         if not ok:
             self._remove('state.json', 'hold')
             raise RuntimeError(('tun-refused: ' if said == REFUSED

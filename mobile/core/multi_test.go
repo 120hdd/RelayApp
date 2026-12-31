@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bufio"
+	"io"
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A Multi connection port listens on the loopback and nothing else.
@@ -22,7 +25,9 @@ func TestListenLoopbackIsLoopbackOnly(t *testing.T) {
 // The backend is the exit and nothing else: nothing goes around it.
 func TestExitBackendSendsNothingStraight(t *testing.T) {
 	b := NewExitBackend(NewExit("192.0.2.1", "x.example", "u", "p"))
-	if b.Straight("aparat.com") || b.Straight("10.0.0.1") {
+	name, _ := b.Decide("aparat.com")
+	addr, _ := b.Decide("10.0.0.1")
+	if name != ToExit || addr != ToExit {
 		t.Fatal("an exit backend sent a destination around its exit")
 	}
 	if b.Hosts() != nil {
@@ -59,5 +64,58 @@ func TestPortProxyRefusesTheNetwork(t *testing.T) {
 	p := NewPortProxy(NewExit("192.0.2.1", "x.example", "u", "p"))
 	if p.allow(net.ParseIP("192.168.1.20")) || !p.allow(net.ParseIP("127.0.0.1")) {
 		t.Fatal("a port proxy should let in the loopback and nothing else")
+	}
+}
+
+// moveBackend answers every connection with an echo of what it is sent.
+type moveBackend struct{ LANBackend }
+
+func (moveBackend) Open(string, time.Duration) (net.Conn, []byte, error) {
+	near, far := net.Pipe()
+	go io.Copy(far, far)
+	return near, nil, nil
+}
+
+// What a port's row shows as its traffic: both ways, and only its own.
+func TestPortProxyCountsWhatItMoves(t *testing.T) {
+	ln, err := ListenLoopback(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewLANProxy(moveBackend{NewExitBackend(NewExit("192.0.2.1", "x.example", "u", "p"))}, nil)
+	p.LoopbackOnly()
+	if err := p.Serve(ln); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if up, down := p.Moved(); up != 0 || down != 0 {
+		t.Fatalf("nothing has moved yet, got %d up and %d down", up, down)
+	}
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReader(c)
+	c.Write([]byte("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"))
+	for line := ""; line != "\r\n"; {
+		if line, err = br.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const n = 100_000
+	go c.Write(make([]byte, n))
+	if _, err := io.ReadFull(br, make([]byte, n)); err != nil {
+		t.Fatal(err)
+	}
+	// Counted once it is written, so the last piece is here a moment before its
+	// count is.
+	up, down := p.Moved()
+	for end := time.Now().Add(5 * time.Second); down < n && time.Now().Before(end); up, down = p.Moved() {
+		time.Sleep(time.Millisecond)
+	}
+	if up < n || up > n+500 || down < n || down > n+500 {
+		t.Fatalf("moved %d both ways, counted %d up and %d down", n, up, down)
 	}
 }

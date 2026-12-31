@@ -58,13 +58,20 @@ API is content with a client that says what it is, so this one does. The
 token is signed out as soon as the credential is in hand: that is what
 connects, and nothing here needs the account again.
 
-What it will not do
--------------------
-It never deletes. A config already in the folder is left exactly as it is,
-whether or not the published list still mentions it: those files may be the
-user's own download, may be edited, and are certainly not this module's to
-throw away. It writes the ones that are missing and reports the ones that
-have gone quiet.
+What it writes
+--------------
+Its own servers, ready to connect to, into pinned/ - as NordVPN's are. The
+list has names and no addresses, so the addresses are looked up here
+(quickpin.resolve), as many for each city as Settings says, and the folder is
+made to hold that many: more are added, and the ones over are taken away.
+
+It used to only ever add. A name answers with different addresses from one
+hour to the next, so every fetch left a few hundred more: 3286 files for 142
+names on 2026-12-29, with the setting at 3.
+
+What it leaves alone is a config it did not make: one for a name that is not a
+plain city of the list (a static address, a multihop), and anything not pinned
+to an address, which is how a person's own download looks.
 """
 
 import http.client
@@ -80,6 +87,7 @@ import urllib.parse
 import urllib.request
 
 import paths
+import quickpin
 import upstream
 
 CLUSTERS_HOST = 'api.surfshark.com'
@@ -91,10 +99,12 @@ CLUSTERS_PATH = '/v4/server/clusters'
 # rest of the app refuses to trust.
 DOH = 'https://cloudflare-dns.com/dns-query'
 
-# Where downloaded Surfshark configs already live. Written into rather than
-# beside, because the app reads this folder today and the point is to stop
-# needing the download, not to add a second place to look.
-CONFIG_DIR = os.path.join(paths.DATA_DIR, 'configs')
+CONFIG_DIR = os.path.join(paths.DATA_DIR, 'pinned')
+
+# Where configs downloaded by hand live. Only read: when there is one, the
+# files written here are copies of it and stay usable by OpenVPN itself, which
+# is what timing the servers "properly" runs (app/sweep.py).
+TEMPLATE_DIR = os.path.join(paths.DATA_DIR, 'configs')
 
 META_PATH = os.path.join(paths.STATE_DIR, 'surfshark-meta.json')
 
@@ -107,6 +117,14 @@ UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 # nowhere to go and is dropped rather than written somewhere it will confuse
 # the catalogue.
 NAME = re.compile(r'^[a-z]{2}-[a-z]{3}\.prod\.surfshark\.com$')
+
+# A config pinned to an address, timed by a sweep or not: (host, address). One
+# pinned twice carries its address twice.
+TIMED = re.compile(r'^\d+\.\d+s-')
+PINNED = re.compile(
+    r'^(?:\d+\.\d+s-)?([a-z]{2}-[a-z]{3}(?:-[a-z0-9]+)*\.prod\.surfshark\.com)'
+    r'_(?:tcp|udp)(?:_\d{1,3}(?:\.\d{1,3}){3})*_(\d{1,3}(?:\.\d{1,3}){3})\.ovpn$',
+    re.I)
 
 # The line that differs, and the tail of it - so a folder whose configs are
 # udp, or on some other port, keeps whatever it already says.
@@ -487,65 +505,143 @@ def config_text(hostname, template=None):
             f'remote {hostname} 1443\n')
 
 
-def write_configs(dest=None, timeout=TIMEOUT):
-    """Fetch the list and fill in whatever the folder is missing.
+def _pinned_here(folders, fleet):
+    """{host: {address: [path, ...]}} of the servers this module may take
+    away - see "What it writes" at the top."""
+    out = {}
+    for folder in folders:
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names:
+            m = PINNED.match(name)
+            if not m:
+                continue
+            host = m.group(1).lower()
+            if host in fleet or NAME.match(host):
+                out.setdefault(host, {}).setdefault(m.group(2), []).append(
+                    os.path.join(folder, name))
+    return out
 
-    Additive on purpose. A file already here is left alone - it may be the
-    user's own download and it is already correct, since the only line that
-    varies is the one its name says - and a config for a cluster that has
-    since been withdrawn is reported rather than removed.
+
+def write_configs(dest=None, per_host=quickpin.PER_HOST, timeout=TIMEOUT,
+                  also=(), rank=None, resolve=None):
+    """Fetch the list and make the folder hold per_host servers for each city.
+
+    also     other folders the app reads servers from. Ones over the number
+             are taken out of those too, or the list would not get shorter.
+    rank     filename -> what is known of that server, lowest kept first:
+             (0, 0) must stay, (1, ms) answered the last test, (2, 0) nothing
+             known, (4, 0) failed it.
+
+    When Surfshark's list does not answer, the cities already here are used.
+    Raises quickpin.NoAnswer, with nothing changed, when no name could be
+    looked up.
     """
     dest = dest or CONFIG_DIR
-    fleet = servers(timeout)
+    folders = [dest]
+    for folder in also:
+        if folder and os.path.normcase(os.path.abspath(folder)) not in {
+                os.path.normcase(os.path.abspath(f)) for f in folders}:
+            folders.append(folder)
+    rank = rank or (lambda name: (2, 0))
+    unreached = ''
+    try:
+        fleet = {s['hostname']: s for s in servers(timeout)}
+        here = _pinned_here(folders, fleet)
+    except ApiError as e:
+        here = _pinned_here(folders, ())
+        fleet = {h: None for h in here}
+        unreached = str(e)
+        if not fleet:
+            raise
+
+    found, by = (resolve or quickpin.resolve)(fleet, per_host)
+    if not any(found.values()):
+        raise quickpin.NoAnswer(
+            'The addresses of Surfshark\'s servers could not be looked up '
+            'from here. Connect Relay through another provider, or start '
+            'your own proxy, then try again.')
 
     os.makedirs(dest, exist_ok=True)
-    template = _template(dest)
+    template = _template(TEMPLATE_DIR)
+    when = time.strftime('%Y-%m-%d %H:%M')
+    total = written = removed = failed = 0
+    cities, unresolved = set(), 0
 
-    try:
-        already = {f for f in os.listdir(dest) if f.endswith('.ovpn')}
-    except OSError as e:
-        raise ApiError(f'Could not read {dest}: {e}')
-
-    added, failed = 0, 0
-    wanted = set()
-    for server in fleet:
-        name = f"{server['hostname']}_tcp.ovpn"
-        wanted.add(name)
-        if name in already:
-            continue
+    def drop(path):
         try:
-            with open(os.path.join(dest, name), 'w',
-                      encoding='utf-8', newline='\n') as f:
-                f.write(config_text(server['hostname'], template))
-            added += 1
+            os.remove(path)
+            return 1
         except OSError:
-            failed += 1
+            return 0
+
+    for host in fleet:
+        have = here.pop(host, {})
+        got = found.get(host) or []
+
+        def order(ip):
+            known = [r for r in (rank(os.path.basename(p))
+                                 for p in have.get(ip, ())) if r[0] != 2]
+            if known:
+                return min(known)
+            # Nothing known of it: what the name answers now, before what it
+            # answered some other day.
+            return (2, got.index(ip)) if ip in got else (3, 0)
+
+        keep = sorted(dict.fromkeys(got + sorted(have)), key=order)[:per_host]
+        if not keep:
+            unresolved += 1
+            continue
+        for ip, copies in have.items():
+            if ip in keep:
+                # One file a server: the one with a measured time on its
+                # name if there is one, else the first folder's.
+                copies = sorted(copies, key=lambda p: not TIMED.match(
+                    os.path.basename(p)))[1:]
+            removed += sum(map(drop, copies))
+        for ip in keep:
+            if ip not in have:
+                try:
+                    with open(os.path.join(dest, f'{host}_tcp_{ip}.ovpn'), 'w',
+                              encoding='utf-8', newline='\n') as f:
+                        f.write(quickpin.pinned_text(
+                            config_text(host, template), host, ip,
+                            by[host][ip], when))
+                    written += 1
+                except OSError:
+                    failed += 1
+                    continue
+            total += 1
+            cities.add(host)
+    # Cities Surfshark no longer has. Never from a list that did not answer:
+    # there every city here is in `fleet`.
+    for have in here.values():
+        removed += sum(drop(p) for copies in have.values() for p in copies)
 
     # Written whole and moved into place, and never fatal: a folder with no
     # notes beside it is a list that says less, not a broken one.
-    try:
-        os.makedirs(paths.STATE_DIR, exist_ok=True)
-        note = {'fetched': int(time.time()),
-                'servers': {s['hostname']: {'place': s['place'],
-                                            'country': s['countryName'],
-                                            'load': s['load']}
-                            for s in fleet}}
-        tmp = f'{META_PATH}.{os.getpid()}'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(note, f)
-        os.replace(tmp, META_PATH)
-    except OSError:
-        pass
+    if not unreached:
+        try:
+            os.makedirs(paths.STATE_DIR, exist_ok=True)
+            note = {'fetched': int(time.time()),
+                    'servers': {h: {'place': s['place'],
+                                    'country': s['countryName'],
+                                    'load': s['load']}
+                                for h, s in fleet.items()}}
+            tmp = f'{META_PATH}.{os.getpid()}'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(note, f)
+            os.replace(tmp, META_PATH)
+        except OSError:
+            pass
 
-    return {'folder': dest,
-            'total': len(fleet),
-            'countries': len({s['country'] for s in fleet}),
-            'added': added,
-            'kept': len(wanted & already),
-            # Still on disk, no longer published. Left where they are.
-            'gone': sorted(already - wanted),
-            'failed': failed,
-            'template': bool(template)}
+    return {'folder': dest, 'total': total, 'cities': len(cities),
+            'countries': len({h[:2] for h in cities}),
+            'written': written, 'removed': removed,
+            'kept': total - written, 'failed': failed,
+            'unresolved': unresolved, 'unreached': unreached}
 
 
 def meta():

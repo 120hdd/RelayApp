@@ -108,12 +108,19 @@ var (
 	}
 	ping1 = func(s Server, timeout time.Duration) error {
 		// Proton's machines are asked where their proxy is, by name: they
-		// hang up on a handshake without one.
+		// hang up on a handshake without one. TunnelBear's too: whether they
+		// have anything on 443 is not known.
 		at, name := net.JoinHostPort(s.Addr, "443"), ""
+		if s.Provider == "proton" || s.Provider == "tunnelbear" {
+			at = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort()))
+		}
 		if s.Provider == "proton" {
-			at, name = net.JoinHostPort(s.Addr, strconv.Itoa(s.ProxyPort())), s.Name
+			name = s.Name
 		}
 		if via := reachVia(); via != nil {
+			return atServer(helloThrough(via, at, name, timeout))
+		}
+		if via := UpstreamWay(); via != nil {
 			return helloThrough(via, at, name, timeout)
 		}
 		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(
@@ -258,6 +265,16 @@ func TestReach(
 	answered, missed := ping(pool, reach, timeout, max(width, 24), say, stopped, write, total, 0)
 	SaveReach(copyReach(&mu, reach))
 
+	// What the line does with a Windscribe server's name, found out once and
+	// alongside the second look, before the list is asked for handshakes.
+	settled := make(chan struct{})
+	go func(pool []Server) {
+		defer close(settled)
+		if !stopped() {
+			settleName(pool, timeout)
+		}
+	}(answered)
+
 	// A second look at the ones that did not, quietly and narrowly.
 	//
 	// Measured, and the reason this exists. A run over 389 addresses left 94
@@ -296,6 +313,11 @@ func TestReach(
 	}
 
 	// -- and then the handshake, or the sign-in -------------------------------
+
+	select {
+	case <-settled:
+	case <-cancel:
+	}
 
 	if login {
 		answered = aliveFirst(answered, before, reach, &mu, timeout, width, say, stopped, write)

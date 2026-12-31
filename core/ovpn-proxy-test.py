@@ -835,6 +835,69 @@ def test_via():
         shut.close()
 
 
+def test_via_socks5():
+    """--via socks5://: the same, asked in the other kind's words."""
+    print('\nreaching the exit through a SOCKS5 proxy of your own')
+    seen = []
+
+    def serve(method, reply):
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(4)
+
+        def run():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                if conn.recv(3) == b'\x05\x01\x00':
+                    conn.sendall(method)
+                    asked = conn.recv(300)
+                    seen.append(asked)
+                    if asked:
+                        conn.sendall(reply)
+                    if reply[1:2] == b'\0' and asked:
+                        conn.sendall(b'echo:' + conn.recv(100))
+                conn.close()
+        threading.Thread(target=run, daemon=True).start()
+        return srv
+
+    named = b'\x05\0\0\x03\x04here\x01\xbb'
+    good = serve(b'\x05\0', named)
+    locked = serve(b'\x05\xff', b'')
+    shut = serve(b'\x05\0', b'\x05\x05\0\x01' + bytes(6))
+
+    def said(srv):
+        px.VIA = srv.getsockname() + ('socks5',)
+        try:
+            px.dial('203.0.113.7', 443, 3).close()
+        except OSError as e:
+            return str(e)
+
+    try:
+        px.VIA = good.getsockname() + ('socks5',)
+        sock = px.dial('203.0.113.7', 443, 5)
+        sock.sendall(b'hello')
+        check('it asks for the exit by address', seen[-1],
+              b'\x05\x01\0\x01\xcb\0\x71\x07\x01\xbb')
+        check('and nothing of the answer is left in the pipe', sock.recv(100),
+              b'echo:hello')
+        sock.close()
+        check('a password it wants is said',
+              'wants a password' in (said(locked) or ''), True)
+        check('and an exit it will not reach',
+              'would not open the way' in (said(shut) or ''), True)
+        with socket.create_connection(good.getsockname()) as sock:
+            px.socks5_open(sock, 'cloudflare-dns.com', 443, 'x')
+        check('a name goes as a name', seen[-1],
+              b'\x05\x01\0\x03\x12cloudflare-dns.com\x01\xbb')
+    finally:
+        px.VIA = None
+        for srv in (good, locked, shut):
+            srv.close()
+
+
 def test_share_guests():
     """Sharing: a device waits until the person has let it in, and is never
     taken to this machine itself."""
@@ -988,7 +1051,8 @@ def main():
                  test_dead_exit,
                  test_chunked, test_socks5, test_socks5_refused, test_meter,
                  test_exit_health, test_log,
-                 test_ledger, test_via, test_share_guests):
+                 test_ledger, test_via, test_via_socks5,
+                 test_share_guests):
         test()
     print()
     if failed:

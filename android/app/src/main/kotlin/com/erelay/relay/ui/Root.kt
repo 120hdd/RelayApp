@@ -30,10 +30,10 @@ import kotlinx.coroutines.launch
 enum class Gate { LOADING, INTRO, WELCOME, SETUP, READY }
 
 /** Which sheet is over the main screen, if any. */
-enum class Over { NONE, PICKER, PREFS, LOG, DROP }
+enum class Over { NONE, PICKER, PREFS, LOG }
 
 /** A sheet that can open over another one. */
-enum class Over2 { NONE, SOURCES, ADD_ACCOUNT }
+enum class Over2 { NONE, SOURCES, ADD_ACCOUNT, DROP }
 
 /**
  * The window: the main screen, and whichever sheet is over it.
@@ -92,9 +92,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     }
     // Which provider the add-account sheet opens on: the card it came from.
     var addFor by rememberSaveable { mutableStateOf("surfshark") }
-    // The account being added is Proton's for a television, not this phone's.
-    var protonForTv by rememberSaveable { mutableStateOf(false) }
+    // The account being added is for a television, not this phone's (TV_OWN_LOGIN).
+    var ownForTv by rememberSaveable { mutableStateOf(false) }
     val connector = rememberConnector(core)
+    var choosing by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // How long the last tunnel carried, for the line after it closes.
     var lastSince by remember { mutableStateOf(0L) }
     var closedMinutes by remember { mutableStateOf<Int?>(null) }
@@ -181,6 +182,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     }
     val notes by core.notes.collectAsStateWithLifecycle()
     val notesSeen by core.notesSeen.collectAsStateWithLifecycle()
+    val hopOffer by core.hopOffer.collectAsStateWithLifecycle()
+    val hop by core.hop.collectAsStateWithLifecycle()
     // The camera, for the code on a television's screen.
     var scanTv by rememberSaveable { mutableStateOf(false) }
     var relaySheet by rememberSaveable { mutableStateOf(false) }
@@ -219,14 +222,17 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
     // Every line the home screen says goes to the bell, as on the desktop.
     LaunchedEffect(hint, hintBad) { core.note(hint, hintBad) }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalFeel provides feel) {
+    val sheets = remember { Sheets() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalFeel provides feel, LocalSheets provides sheets,
+        androidx.compose.foundation.LocalOverscrollFactory provides RubberBand) {
     Box(Modifier.fillMaxSize()) {
+        UnderSheets {
         when (gate) {
             Gate.LOADING -> Backdrop {}
             Gate.INTRO -> Intro(paused = !foreground || over2 != Over2.NONE) { core.markIntroSeen() }
             Gate.WELCOME -> Welcome(
                 paused = !foreground || over != Over.NONE || over2 != Over2.NONE,
-                onProvider = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
+                onProvider = { provider -> ownForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
                 onServer = if (!OWN_SERVER) null else ({
                     core.setWay(Way.SERVER)
                     prefsStart = "connection"
@@ -246,8 +252,6 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             )
             Gate.READY -> Unit
         }
-        WhatsNewDialog(news) { news = emptyList() }
-        GuestDialog(core)
         if (gate == Gate.READY) Home(
             HomeState(
                 conn = conn, realIp = realIp, realIpAsked = realIpAsked, seen = seen,
@@ -260,7 +264,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
                 deadCount = dead.dead, hint = hint, hintBad = hintBad, feel = feel,
                 retryAt = if (connector.said == null && conn.mode == Mode.FAIL)
                     turnedAwayUntil(conn.failure.orEmpty()) else 0,
-                relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen,
+                relayHost = tunnel.domain, notes = notes, notesSeen = notesSeen, hopOffer = hopOffer,
+                hopRegistered = hop.registered,
             ),
             orbPaused = over != Over.NONE || over2 != Over2.NONE || !foreground || showWelcome,
             onLog = { over = Over.LOG },
@@ -278,6 +283,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             onNotesClear = { core.clearNotes() },
             update = update,
             onUpdate = { core.installUpdate() },
+            onHop = { yes ->
+                if (!yes) core.hopNotNow()
+                else scope.launch { if (core.setHop(on = true).ok) connect(picked) }
+            },
             onWay = { core.setWay(it) },
             onPick = { over = Over.PICKER },
             onAct = {
@@ -291,6 +300,9 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             // tunnel itself when asked to start another.
             onReconnect = { if (conn.mode == Mode.ON) connect(if (way == Way.SERVER) "auto" else picked) },
         )
+        }
+        WhatsNewDialog(news) { news = emptyList() }
+        GuestDialog(core)
 
         Picker(
             open = over == Over.PICKER,
@@ -304,10 +316,15 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
                 onCancelTest = { core.cancelReach() },
                 onChoose = { code ->
                     core.remember(code)
-                    over = Over.NONE
-                    // Choosing is the answer to the question the button asked:
-                    // it connects, moving the tunnel if one is up.
-                    if (conn.mode != Mode.BUSY) connect(code)
+                    choosing?.cancel()
+                    choosing = scope.launch {
+                        // Long enough to see the row light up as the one taken.
+                        kotlinx.coroutines.delay(140)
+                        over = Over.NONE
+                        // Choosing is the answer to the question the button asked:
+                        // it connects, moving the tunnel if one is up.
+                        if (core.conn.value.mode != Mode.BUSY) connect(code)
+                    }
                 },
                 onSources = { over2 = Over2.SOURCES },
                 onTestAll = { core.quickTest().let { if (!it.ok) Toast.makeText(context, it.text, Toast.LENGTH_SHORT).show() } },
@@ -320,12 +337,12 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         Prefs(
             open = over == Over.PREFS, core = core, accounts = accounts, cards = cards,
             tunnel = tunnel, allowLan = allowLan, serverCount = serverCount,
-            countryCount = countries.size, pinPlan = pinPlan, pinRun = pinRun,
+            pinPlan = pinPlan, pinRun = pinRun,
             deadCount = dead.dead, asideCount = dead.aside,
             onClose = { over = Over.NONE; notice = "" },
-            onAddAccount = { provider -> protonForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
+            onAddAccount = { provider -> ownForTv = false; addFor = provider; over2 = Over2.ADD_ACCOUNT },
             onImport = { importer.launch(null) },
-            onDrop = { over = Over.DROP },
+            onDrop = { over2 = Over2.DROP },
             onLinkTv = { scanTv = true },
             notice = notice,
             start = prefsStart,
@@ -344,9 +361,10 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         LogSheet(over == Over.LOG, core, live = conn.mode == Mode.ON,
             onClose = { over = Over.NONE })
 
-        DropSheet(over == Over.DROP, dead,
+        // Over Settings, where it is opened from, so that closing it lands there.
+        DropSheet(over2 == Over2.DROP, dead,
             drop = { core.dropExits(it) }, restore = { core.restoreDropped(it) },
-            onClose = { over = Over.NONE })
+            onClose = { over2 = Over2.NONE })
 
         SourceSheet(over2 == Over2.SOURCES, sources, source,
             onPick = { key -> scope.launch {
@@ -360,8 +378,8 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
         // Under Add account and the sign-in windows, which are opened from it: what
         // comes later here is drawn over what came before.
         LinkTvSheet(linkTo, core, accounts,
-            onAdd = { protonForTv = false; addFor = ""; over2 = Over2.ADD_ACCOUNT },
-            onProton = { protonForTv = true; addFor = "proton"; over2 = Over2.ADD_ACCOUNT },
+            onAdd = { ownForTv = false; addFor = ""; over2 = Over2.ADD_ACCOUNT },
+            onOwn = { p -> ownForTv = true; addFor = p; over2 = Over2.ADD_ACCOUNT },
             covered = over2 != Over2.NONE || nordSheet || firefoxSheet || surfsharkSheet,
             onClose = { onLink(null) })
         ScanTv(scanTv, onClose = { scanTv = false }) { at -> scanTv = false; onLink(at) }
@@ -373,19 +391,23 @@ fun Root(core: RelayCore, homeAsks: Int = 0,
             restartWindscribe = { core.restartWindscribe() },
             cancelWindscribe = { core.cancelWindscribe() },
             finishWindscribe = { token, solution, xs, ys, code -> core.finishWindscribe(token, solution, xs, ys, code) },
-            forTv = protonForTv,
+            forTv = ownForTv,
             proton = ProtonSignIn(
-                begin = { label, user, pass -> core.beginProton(label, user, pass, protonForTv) },
+                begin = { label, user, pass -> core.beginProton(label, user, pass, ownForTv) },
                 solved = { core.solvedProton(it) },
                 code = { core.codeProton(it) },
                 cancel = { core.cancelProton() },
                 lend = { core.lendPageProxy(hosts = "account.proton.me verify.proton.me") },
                 giveBack = { core.returnPageProxy() }),
+            bear = BearSignIn(
+                begin = { label, user, pass -> core.beginBear(label, user, pass, ownForTv) },
+                code = { core.codeBear(it) },
+                cancel = { core.cancelBear() }),
             onSurfsharkLogin = { over2 = Over2.NONE; surfsharkSheet = true },
             onNordLogin = { over2 = Over2.NONE; nordSheet = true },
             onFirefoxLogin = { over2 = Over2.NONE; firefoxSheet = true },
             counts = accounts.groupingBy { it.provider }.eachCount(),
-            onDone = { msg, added -> if (protonForTv) over2 = Over2.NONE else {
+            onDone = { msg, added -> if (ownForTv) over2 = Over2.NONE else {
                 // A new account's provider is fetched and pinned at once, if
                 // it has no servers yet (RelayCore.accountAdded). On a first
                 // run the setup screen shows it; added later from Settings,
@@ -462,7 +484,7 @@ internal fun hintOf(
     hasCredentials: Boolean, picked: String, names: Map<String, String>, closedMinutes: Int?,
 ): Pair<String, Boolean> = when (conn.mode) {
     Mode.ON -> {
-        val claimed = if (way == Way.PROVIDER) conn.exitName.take(2).lowercase() else ""
+        val claimed = if (way == Way.PROVIDER) conn.exitCountry else ""
         val measured = seen?.country.orEmpty()
         when {
             measured.isNotEmpty() && claimed.isNotEmpty() && measured != claimed &&
@@ -537,6 +559,10 @@ fun refusalSaid(why: String): String {
             "place, or try again later."
         "hung up" -> "The connection was cut before the server answered. Your line may be blocking this " +
             "server: try another one, or another place."
+        "not reached through your proxy" -> "Your proxy is on, but no server answered through it. Check that " +
+            "the app running it is connected, or try another place."
+        "not reached past Cloudflare" -> "Cloudflare was reached, but no server answered through it. Try " +
+            "another place, or turn off Through Cloudflare in Settings."
         "not listening" -> "That server is not taking connections. Try another one."
         "bad certificate" -> "The server showed a certificate Relay cannot verify, so it did not connect. " +
             "Try another server, and check for a newer Relay."
@@ -544,8 +570,27 @@ fun refusalSaid(why: String): String {
     }
 }
 
+/** What is wrong with the way through Cloudflare, and what to do about it. The desktop's sentences. */
+fun hopSaid(why: String): String = when {
+    why.startsWith("first-hop-register") -> "This network would not let this phone register with Cloudflare. " +
+        "Connect once on another network, or without it, and turn Through Cloudflare on there."
+    why.startsWith("first-hop-missing") -> "This copy of Relay is missing the program Through Cloudflare needs. " +
+        "Turn it off in Settings, or download Relay again."
+    else -> "Nothing got through to Cloudflare on this network. Try again, or turn off Through Cloudflare in " +
+        "Settings."
+}
+
+/** What is wrong with the person's own proxy, and what to do about it. */
+fun ownProxySaid(why: String): String = if (why.startsWith("proxy-lockdown"))
+    "Android's Block connections without VPN is on, and it cuts off the app that runs your proxy. Turn it off " +
+        "in the phone's VPN settings, or turn off Your own proxy."
+else "Your own proxy: ${why.removePrefix(com.erelay.relay.OwnProxy.FAULT).trimStart(':', ' ')}. Start the app that " +
+    "runs it, or check it under Settings → Your own proxy."
+
 /** The core's word for why, turned into what to do about it. */
 fun failureSaid(why: String, picked: String, names: Map<String, String>): String = when {
+    why.startsWith(com.erelay.relay.OwnProxy.FAULT) || why.startsWith("proxy-lockdown") -> ownProxySaid(why)
+    why.startsWith(com.erelay.relay.Hop.FAULT) -> hopSaid(why)
     why.startsWith("all-refused") -> refusalSaid(why).ifEmpty {
         val counted = why.removePrefix("all-refused").trimStart(':', ' ')
             .let { if (it.isEmpty()) "" else " ($it)" }
@@ -573,6 +618,9 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
         "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. It can mean the plan's devices are " +
             "all in use; a free one allows a single device. Disconnect Proton VPN elsewhere, or press " +
             "Update servers for it under Settings → Accounts."
+    why.startsWith("credentials-refused") && "TunnelBear" in why && " and " !in why ->
+        "${why.removePrefix("credentials-refused").trimStart(':', ' ')}. Its free data may be used up, or it " +
+            "wants a new sign-in: add the account again under Settings → Accounts, or add another one."
     why.startsWith("credentials-refused") ->
         "${why.removePrefix("credentials-refused").trimStart(':', ' ').ifEmpty { "Every server turned this account away" }}. " +
             "So this is the account rather than the servers. " +
@@ -596,6 +644,9 @@ fun failureSaid(why: String, picked: String, names: Map<String, String>): String
     why.startsWith("windscribe-limit") ->
         why.removePrefix("windscribe-limit").trimStart(':', ' ')
             .ifEmpty { "This Windscribe account has used up what it is allowed." }
+    why.startsWith("tunnelbear-limit") ->
+        why.removePrefix("tunnelbear-limit").trimStart(':', ' ')
+            .ifEmpty { "This TunnelBear account has used up its free data." }
     why.startsWith("no-servers") -> "No servers for that country."
     why.startsWith("no-credentials") || why.startsWith("no credentials") ->
         "There is no account to sign in with. Add one under Settings → Accounts."

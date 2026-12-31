@@ -197,7 +197,7 @@ def _many(p):
     screen here. Every name has to fit whole, and every row be one height."""
     p.do("""(() => {
       window.__manyWas = state.countries;
-      const keys = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'sixth'];
+      const keys = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'tunnelbear'];
       const say = [
         ['us', 'United States', 24, 1316, 5, 405], ['de', 'Germany', 3, 58, 4, 142],
         ['nl', 'Netherlands', 2, 8, 3, 131], ['ba', 'Bosnia and Herzegovina', 1, 4, 2, 1288],
@@ -418,6 +418,65 @@ def _shut_prefs(p):
 
 
 
+RULES = json.dumps({
+    'rest': 'relay', 'ads': True, 'iran': 'line', 'torrents': 'line',
+    'apps': {'chrome.exe': 'relay', 'telegram.exe': 'line', 'steam.exe': 'line',
+             'a-program-with-a-long-name-updater.exe': 'block'},
+    'sites': {'digikala.com': 'line', 'video.a-long-name-for-a-site.example': 'relay',
+              'ads.example.com': 'block', '5.160.0.0/16': 'line', '9.9.9.9': 'off',
+              'bank.example': 'line', 'news.example': 'relay', 'shop.example': 'line',
+              'mail.example': 'block'},
+    'iranOff': ['digikala.com'], 'iranAdd': ['my-shop.example']})
+
+
+# What is said to be running, so that the page is the same on every PC. Which
+# of them have an icon is up to the PC.
+RUNNING = json.dumps([{'exe': n, 'open': i < 7} for i, n in enumerate((
+    'msedge.exe', 'explorer.exe', 'firefox.exe', 'code.exe', 'brave.exe',
+    'a-program-with-a-very-long-name.exe', 'notepad.exe', 'onedrive.exe',
+    'discord.exe', 'spotify.exe', 'slack.exe', 'vlc.exe', 'obs64.exe'))])
+
+
+def _rules(p, screen):
+    _prefs(p)
+    p.do("window.__split = JSON.parse(JSON.stringify(state.split));"
+         "window.__setSplit = window.pywebview.api.setSplit;"
+         "window.pywebview.api.setSplit = async (s) => ({ ok: true, split: s,"
+         " rejected: [], applied: 'next' });"
+         "window.__running = window.pywebview.api.runningApps;"
+         f"window.pywebview.api.runningApps = async () => ({{ apps: {RUNNING} }});"
+         f"splitPane.take({{ split: {RULES} }}); showScreen('{screen}');"
+         "document.getElementById('prefSplit').scrollIntoView()", 0.8)
+
+
+def _rules_away(p):
+    p.do("splitPane.drop(); splitPane.take({ split: window.__split });"
+         "window.pywebview.api.setSplit = window.__setSplit;"
+         "window.pywebview.api.runningApps = window.__running;"
+         "showScreen(null)", 0.4)
+    _shut_prefs(p)
+
+
+def _went(p, by):
+    """What went where, with something in it."""
+    rows = [{'host': h, 'app': a, 'up': up, 'down': down, 'hits': n, 'live': live,
+             'blocked': up + down == 0}
+            for h, a, up, down, n, live in (
+                ('www.youtube.com', 'chrome.exe', 48_000_000, 3_900_000_000, 41, 2),
+                ('a-very-long-host-name.cdn.example.com', 'chrome.exe', 1_200_000, 88_000_000, 12, 1),
+                ('api.telegram.org', 'telegram.exe', 700_000, 2_400_000, 9, 0),
+                ('cdn.yektanet.com', 'chrome.exe', 0, 0, 212, 0),
+                ('metrics.a-very-long-tracker-name.example.com', None, 0, 0, 1, 0))]
+    p.do("window.__hosts = window.pywebview.api.hosts;"
+         f"window.pywebview.api.hosts = async () => ({{ live: true, total: 5, rows: {json.dumps(rows)} }});"
+         "log.show()", 1.0)
+    p.do(f"log.pick('{by}')", 0.8)
+
+
+def _went_away(p):
+    p.do("log.pick('host'); log.hide(); window.pywebview.api.hosts = window.__hosts", 0.4)
+
+
 def _prefs_working(p):
     """The settings sheet with something in flight.
 
@@ -567,52 +626,71 @@ def _shut_source(p):
     _shut_picker(p)
 
 
-def _dropped(p):
-    """The set-aside sheet, with a folder ticked and rows under it.
-
-    Stubbed rather than reached, for the reason the skill gives: the
-    assertion is about the page. It is also the only way to have this state
-    at all on a copy where everything answers - the sheet is empty then, and
-    the part that can be laid out wrong is the list of rows, which only
-    exists when something has failed. So a plausible answer is handed to it:
-    two folders, a long place name, a long reason, and a count wide enough to
-    make a column out of.
-
-    Ticked on purpose. Unticked, the list is one sentence where the rows go.
-    """
+def _dropped_with(p, answer, more=''):
+    """The screen of servers that did not answer, over a made-up answer: on a
+    copy where everything answers there would be nothing on it."""
     p.do("""(() => {
-      window.pywebview.api.deadExits = async () => ({
-        ok: true,
-        folders: [
-          { path: 'C:/x/pinned', label: 'pinned', tag: 'pinned', count: 131 },
-          { path: 'C:/x/success', label: 'success', tag: 'success', count: 20 },
-        ],
-        exits: [
-          { file: 'a.ovpn', folder: 'C:/x/pinned', tag: 'pinned',
-            country: 'ru', city: 'Saint Petersburg', provider: 'windscribe',
-            ip: '146.70.253.162', at: Math.floor(Date.now() / 1000) - 5400,
-            why: 'filtered here - TCP answers, TLS gets nothing back' },
-          { file: 'b.ovpn', folder: 'C:/x/pinned', tag: 'pinned',
-            country: 'kr', city: 'Seoul', provider: 'surfshark',
-            ip: '61.97.243.105', at: Math.floor(Date.now() / 1000) - 5400,
-            why: 'timed out' },
-          { file: 'c.ovpn', folder: 'C:/x/pinned', tag: 'pinned',
-            country: 'br', city: 'Sao Paulo', provider: 'windscribe',
-            ip: '188.95.54.55', at: Math.floor(Date.now() / 1000) - 5400,
-            why: 'no proxy for this account' },
-        ],
-        dead: 151, shelved: [], aside: 0,
-      });
-    })()""")
+      const spread = (code, total, n) => ({ code, total, dead: Array.from(
+        { length: n }, (_, i) => [Math.floor(((i * 37) % total)), `${code}-${i}.ovpn`]) });
+      const hid = (code, total) => ({ code, total });
+      const api = window.pywebview.api;
+      api.__real_deadExits = api.__real_deadExits || api.deadExits;
+      const answer = ANSWER;
+      api.deadExits = async () => answer;
+    })()""".replace('ANSWER', answer))
     p.do("(() => { const b = document.getElementById('dropOpen');"
-         " b.hidden = false; b.dataset.n = '151'; })()")
+         " b.hidden = false; })()")
     p.click('#dropOpen', 1.2)
-    p.do("(() => { const c = document.querySelector('#dropFolders .chip');"
-         " if (c) c.click(); })()", 0.5)
+    if more:
+        p.do(more, 0.6)
+
+
+def _dropped(p):
+    """Eleven places, one of them with hundreds of servers, one with a name
+    too long for its column, and some hidden from before."""
+    _dropped_with(p, """{ ok: true, dead: 58, aside: 459, hidden: [],
+        at: Math.floor(Date.now() / 1000) - 172800,
+        places: [spread('us', 311, 11), spread('kr', 12, 8), spread('de', 48, 7),
+          spread('nl', 40, 7), spread('jp', 22, 6), spread('be', 36, 5),
+          spread('br', 17, 4), spread('pt', 16, 3), spread('lt', 10, 2),
+          spread('mx', 17, 2), spread('za', 8, 1), spread('ba', 6, 2)] }""")
+
+
+def _dropped_testing(p):
+    """The same, half way through testing them again."""
+    _dropped(p)
+    p.do("""(() => {
+      state.testing = 'dead'; paintDropActs();
+      for (const f of ['us-1', 'us-4', 'kr-0', 'kr-2', 'de-1'])
+        window.onReach({ phase: 'pinging', done: 23, total: 58,
+          file: `${f}.ovpn`, result: { ok: null, ms: 90 } });
+    })()""", 0.6)
+
+
+def _dropped_hidden(p):
+    """Everything answers, and some are hidden: what is left is the way back."""
+    _dropped_with(p, """{ ok: true, dead: 0, at: 0, places: [], aside: 459,
+        hidden: [hid('us', 214), hid('de', 96), hid('uk', 71), hid('nl', 48), hid('jp', 30)] }""")
+
+
+def _dropped_white(p):
+    p.do("document.documentElement.dataset.theme = 'white'")
+    _dropped(p)
+
+
+def _shut_dropped_white(p):
+    _shut_dropped(p)
+    p.do("delete document.documentElement.dataset.theme")
 
 
 def _shut_dropped(p):
-    p.do("document.getElementById('dropDlg').close()")
+    p.do("state.testing = null; paintTesting(); paintQuick();"
+         " said($('reachSaid'), ''); said($('dropSaid'), '');"
+         " $('reachBar').style.setProperty('--at', '0%');"
+         " document.getElementById('dropDlg').close();"
+         " (() => { const api = window.pywebview.api;"
+         " if (api.__real_deadExits) api.deadExits = api.__real_deadExits; })();"
+         " refreshDead()")
 
 
 def _whats_new(p):
@@ -794,8 +872,8 @@ def _accounts_proton(p):
 
 
 def _accounts_surfshark(p):
-    """Surfshark's own page with an account on it: Addresses per server, the
-    stepper Get servers reads (app/quickpin.py), above Get and Pin. A stubbed
+    """Surfshark's own page with an account on it: Servers per city, the
+    stepper Get servers reads (app/surfshark.py), above Get. A stubbed
     row, painted by the page's own acctPaint, as Nord's."""
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
@@ -838,12 +916,50 @@ def _accounts_proton(p):
          active: true, hasPassword: false, signedIn: true, health: null},
       ];
       acctPaint();
+      // With servers already there: the row that updates them has more to say.
+      paintUse({providers: state.providers, providerState: {...state.provState,
+        proton: {servers: 36, account: true, waiting: 0, usable: true}}});
       showScreen('proton');
     })()""", 0.8)
 
 
+def _accounts_tunnelbear(p):
+    """TunnelBear's own page with two accounts on it, one past its data."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("""(() => {
+      const row = (id, label, active, used, limit) => ({id, label, username: label,
+        provider: 'tunnelbear', providerName: 'TunnelBear', active,
+        hasPassword: false, signedIn: true, health: null, limit,
+        usage: `Free · ${used} of 2 GB used`, plan: {tier: 'free'}});
+      acct.rows = [row('t1', 'someone@example.com', true, '0.3', null),
+        row('t2', 'someone-else@example.com', false, '2', 'used up')];
+      acctPaint();
+      paintUse({providers: state.providers, providerState: {...state.provState,
+        tunnelbear: {servers: 188, account: true, waiting: 0, usable: true}}});
+      showScreen('tunnelbear');
+    })()""", 0.8)
+
+
+def _add_tunnelbear(p):
+    """The add sheet for TunnelBear: an email and a password."""
+    p.click('#settings', 1.0)
+    p.click('.menu__row[data-goto="accounts"]', 0.6)
+    p.do("acctSetProvider('tunnelbear'); acctShowForm(true)", 0.8)
+
+
+def _tunnelbear_code(p):
+    _add_tunnelbear(p)
+    p.do("tbAskCode(true)", 0.5)
+
+
+def _shut_tunnelbear_code(p):
+    p.do("tbAskCode(false)", 0.3)
+    _shut_add_nordvpn(p)
+
+
 def _add_picker(p):
-    """Add account: one row per provider, five of them now."""
+    """Add account: one row per provider, six of them now."""
     p.click('#settings', 1.0)
     p.click('.menu__row[data-goto="accounts"]', 0.6)
     p.do("showScreen('addprov')", 0.6)
@@ -925,53 +1041,313 @@ def _orb_lost(p):
         " gap: !!document.querySelector('#hero .orb-none')})")))
 
 
-# Export and Multi connection with a relay key saved: the route strip and
-# the per-port mark only exist then, and a test copy has no key. The
-# backend's answers are wrapped rather than replaced, so the servers are the
-# real list; the ports are made up from its first three rows.
+# Export with a relay key saved: its switch only exists then, and a test copy
+# has no key. The backend's answer is wrapped rather than replaced, so the
+# servers are the real list.
 _RELAY_STUB = """(() => {
   const api = window.pywebview.api;
-  window.__relayStub = { exportList: api.exportList, multiList: api.multiList,
-                         multiStatus: api.multiStatus };
+  window.__relayStub = { exportList: api.exportList };
   const relay = { hasKey: true, host: '46.29.34.53', ss: %s, on: true };
-  let slots = null;
-  const fake = (rows) => {
-    if (slots) return slots;
-    const f = rows.slice(0, 3).map((r) => r.file);
-    slots = [
-      { file: f[0], port: 9101, known: true, relay: true, state: 'on',
-        traffic: { downRate: 4200000, upRate: 380000 } },
-      { file: f[1] || f[0], port: 9102, known: true, relay: false, state: 'off' },
-      { file: f[2] || f[0], port: 9103, known: true, relay: true, state: 'failed',
-        error: 'Your relay did not come up: it did not answer on 443.' },
-    ];
-    return slots;
-  };
   api.exportList = async () => ({ ...(await window.__relayStub.exportList()), relay });
-  api.multiList = async () => {
-    const r = await window.__relayStub.multiList();
-    return { ...r, relay, slots: fake(r.rows || []) };
-  };
-  api.multiStatus = async () => ({ ok: true, slots: slots || [] });
 })()"""
 _RELAY_UNSTUB = ("(() => { const api = window.pywebview.api, o = window.__relayStub;"
                  " if (o) Object.assign(api, o); delete window.__relayStub; })()")
 
 
-def _relay_screen(slug, ss=True):
+def _export_relay(ss=True):
     def enter(p):
         _prefs(p)
         p.do(_RELAY_STUB % ('true' if ss else 'false'), 0.2)
-        p.click(f'.menu__row[data-goto="{slug}"]', 1.6)
-        if slug == 'export':
-            # The strip sits under the server list, below the fold.
-            p.do("document.getElementById('xpVia').scrollIntoView({block: 'center'})", 0.4)
+        p.click('.menu__row[data-goto="export"]', 1.6)
+        # The switch is on the tray, once it is up.
+        p.click('#xpNext', 0.4)
+        p.click('#xpNext', 0.6)
 
     def leave(p):
+        p.do(_RELAY_UNSTUB, 0.1)
+        p.click('#xpClear', 0.3)          # which puts the tray down too
+        p.click('#prefsBack', 0.4)
+        _shut_prefs(p)
+    return enter, leave
+
+
+# Export, on servers made up here: enough countries to scroll, one with cities,
+# a city with several servers, one that did not answer, and Windscribe's, whose
+# name the tray asks about.
+_MADE_ROWS = """
+  const rows = [];
+  let n = 0;
+  const put = (country, cityName, ms, provider = 'surfshark') => {
+    n += 1;
+    const ws = provider === 'windscribe';
+    rows.push({ file: `x${n}.ovpn`, country, cityName, ip: `192.0.2.${n}`, provider,
+      host: ws ? `${country}-0${n}.totallyacdn.com` : `${country}-${n}.prod.surfshark.com`,
+      ok: ms != null, ms });
+  };
+  put('de', 'Berlin', 109, 'windscribe'); put('de', 'Frankfurt', 131);
+  put('de', 'Frankfurt', 134); put('de', 'Frankfurt', 139); put('de', 'Hamburg', 152, 'windscribe');
+  put('be', 'Antwerp', 344); put('be', 'Brussels', 351); put('uz', 'Tashkent', 358);
+  put('lt', 'Vilnius', 360); put('us', 'New York', 405); put('us', 'Los Angeles', 431);
+  put('us', 'Miami', 440); put('nl', 'Amsterdam', 412); put('fr', 'Paris', 418);
+  put('tr', 'Istanbul', 431); put('uk', 'London', 447); put('se', 'Stockholm', 462);
+  put('ch', 'Zurich', 470, 'windscribe'); put('fi', 'Helsinki', 488);
+  put('ba', 'Sarajevo', 502); put('jp', 'Tokyo', null);
+"""
+_EXPORT_STUB = """(() => {
+  const api = window.pywebview.api;
+  window.__relayStub = { exportList: api.exportList, exportConfigs: api.exportConfigs,
+                         showExport: api.showExport };
+""" + _MADE_ROWS + """  api.exportList = async () => ({ ok: true, max: 12, rows, left: ['firefox', 'proton'],
+    relay: %s, named: true });
+  api.exportConfigs = async (files, name, through, named) => {
+    window.__exported = { files, name, through, named };
+    return { ok: true, count: files.length, relay: !!through, persisted: true,
+             path: `C:\\\\Users\\\\me\\\\Downloads\\\\${name}.json` };
+  };
+  api.showExport = async () => ({ ok: true });
+})()"""
+_EXPORT_RELAY = "{ hasKey: true, host: '203.0.113.10', ss: true, on: false }"
+
+
+def _export(*steps, relay='null'):
+    """The export screen, after those clicks."""
+    def enter(p):
+        _prefs(p)
+        p.do(_EXPORT_STUB % relay, 0.2)
+        p.click('.menu__row[data-goto="export"]', 1.2)
+        for sel in steps:
+            p.click(sel, 0.5)
+
+    def leave(p):
+        p.do("document.getElementById('xpClear').click();"
+             "document.getElementById('xpDown').click()", 0.3)
         p.do(_RELAY_UNSTUB, 0.1)
         p.click('#prefsBack', 0.4)
         _shut_prefs(p)
     return enter, leave
+
+
+def _export_add(n):
+    return f'#xpList > .xt__group:nth-child({n}) > .xt__row .xt__add'
+
+
+_EXPORT_OPEN = ('#xpNext', '#xpList .xt__group:first-child > .xt__row .xt__head',
+                '#xpList .xt__under > .xt__group:nth-child(2) > .xt__row .xt__add',
+                '#xpList .xt__under > .xt__group:nth-child(2) > .xt__row .xt__head')
+
+
+# Multi connection on the same made-up servers, with a list that keeps what is
+# done to it: one that is on, two on through the relay, one off, one that failed.
+_MULTI_STUB = """(() => {
+  const api = window.pywebview.api;
+  const names = ['multiList', 'multiStatus', 'multiAdd', 'multiPort', 'multiRelay',
+                 'multiRemove', 'multiStart', 'multiStop', 'multiStopAll'];
+  window.__relayStub = Object.fromEntries(names.map((n) => [n, api[n]]));
+  """ + _MADE_ROWS + """
+  const at = (city) => rows.find((r) => r.cityName === city).file;
+  const on = (down, up) => ({ state: 'on', traffic: { downRate: down, upRate: up } });
+  const made = {
+    first: [],
+    some: [
+      { file: at('Frankfurt'), port: 9101, relay: false, ...on(4200000, 380000) },
+      { file: at('Amsterdam'), port: 9102, relay: true, ...on(635000, 49000) },
+      { file: at('New York'), port: 9103, relay: true, ...on(0, 0) },
+      { file: at('Berlin'), port: 9104, relay: false, state: 'off' },
+      { file: at('Tokyo'), port: 9105, relay: false, state: 'failed',
+        error: 'It did not come up: this server turned your account away just now. Try another one.' },
+    ],
+    full: rows.slice(0, 12).map((r, i) => ({ file: r.file, port: i === 11 ? 54321 : 9101 + i,
+      relay: i %% 3 === 0, ...(i < 7 ? on(90000 * i * i, 9000) : { state: 'off' }) })),
+  };
+  let slots = made['%s'].map((s) => ({ known: true, ...s }));
+  const free = () => { let p = 9101; while (slots.some((s) => s.port === p)) p += 1; return p; };
+  const say = (more) => ({ ok: true, slots: slots.map((s) => ({ ...s })), mainPort: 8877,
+                           next: free(), ...more });
+  const no = (error) => ({ ok: false, error });
+  const set = (port, to) => { slots = slots.map((s) => (s.port === port ? { ...s, ...to } : s)); };
+  const wobble = () => { for (const s of slots) {
+    if (s.traffic && s.traffic.downRate) s.traffic.downRate *= 0.7 + Math.random() * 0.6; } };
+  api.multiList = async () => say({ max: 12, rows, relay: %s });
+  api.multiStatus = async () => { wobble(); return say(); };
+  api.multiAdd = async (file, port, relay) => {
+    const slot = { file, port: free(), relay, known: true, state: 'off' };
+    slots.push(slot);
+    return say({ slot });
+  };
+  api.multiPort = async (old, want) => {
+    if (slots.some((s) => s.port === Number(want))) return no(`${want} is already in the list.`);
+    if (!(Number(want) >= 1024 && Number(want) <= 65535)) return no('Use a port from 1024 to 65535.');
+    set(old, { port: Number(want), state: 'off', error: null });
+    return say({ port: Number(want) });
+  };
+  api.multiRelay = async (port, relay) => { set(port, { relay }); return say(); };
+  api.multiRemove = async (port) => { slots = slots.filter((s) => s.port !== port); return say(); };
+  api.multiStart = async (port) => {
+    await new Promise((r) => setTimeout(r, 400));
+    set(port, on(900000, 70000)); return say();
+  };
+  api.multiStop = async (port) => { set(port, { state: 'off', traffic: null }); return say(); };
+  api.multiStopAll = async () => {
+    slots = slots.map((s) => ({ ...s, state: 'off', traffic: null })); return say();
+  };
+})()"""
+
+
+def _multi(made, *steps, wait=0, relay=_EXPORT_RELAY):
+    """Multi connection with that list of ports, after those clicks."""
+    def enter(p):
+        _prefs(p)
+        p.do(_MULTI_STUB % (made, relay), 0.2)
+        p.click('.menu__row[data-goto="multi"]', 1.0 + wait)
+        for sel in steps:
+            p.click(sel, 0.5)
+
+    def leave(p):
+        p.do('showSettingsMenu()', 0.3)
+        p.do(_RELAY_UNSTUB, 0.1)
+        _shut_prefs(p)
+    return enter, leave
+
+
+# Settings, Servers, on the numbers of a real folder. The plan answers for
+# itself, so that dragging the ruler and picking companies change it.
+_SERVERS_STUB = """(() => {
+  const api = window.pywebview.api;
+  const names = ['sweepPlan', 'setSweepScope', 'saveSites', 'startSweep', 'cancelSweep',
+                 'lookUpOwners'];
+  window.__relayStub = Object.fromEntries(names.map((n) => [n, api[n]]));
+  const drops = %s;
+  const owners = [['Cyberzonehub', 325], ['CDNEXT', 154], ['M247', 72], ['CDN77', 39],
+    ['HostRoyale', 38], ['TIER-NET', 15], ['A company with a very long name of its own, Inc.', 12],
+    ['Clouvider', 11], ['Latitude', 10], ['Datacamp', 9]].concat(
+    Array.from({ length: 9 }, (_, i) => [`Small ${i + 1}`, 7]));
+  const plan = { ok: true, folder: 'C:\\\\me\\\\pinned', into: 'C:\\\\me\\\\pinned', total: 1572,
+    scope: 'location', chosen: [], sites: [], siteFolders: [], untraced: 820, drops,
+    blockers: %s, companies: owners.map(([owner, count], i) => ({ name: `${owner} AS${i}`,
+      owner, asn: `AS${9009 + i}`, count, countries: ['de', 'nl'] })) };
+  const say = () => {
+    const some = plan.chosen.length;
+    plan.scopeCounts = some ? { all: 226, location: 56, 'company-location': 67, company: some }
+      : { all: 1572, location: 387, 'company-location': 222, company: 19 };
+    const each = (n) => Math.max(1, Math.ceil(n * (drops ? 0.25 : 0.0333)));
+    plan.scopeMinutes = Object.fromEntries(Object.entries(plan.scopeCounts)
+      .map(([k, n]) => [k, each(n)]));
+    plan.pool = some ? 226 : 1572;
+    plan.count = plan.scopeCounts[plan.scope];
+    plan.minutes = plan.scopeMinutes[plan.scope];
+    return structuredClone(plan);
+  };
+  api.sweepPlan = async () => say();
+  api.setSweepScope = async (scope, chosen) => {
+    if (scope) plan.scope = scope;
+    if (chosen) plan.chosen = chosen;
+    return say();
+  };
+  api.saveSites = async (text) => {
+    plan.sites = text.split(/[ ,]+/).filter(Boolean);
+    plan.siteFolders = plan.sites.map((s, i) => ({ tag: s.replace(/\\./g, '-'), count: 41 + i,
+      folder: `C:\\\\me\\\\sitetest\\\\${s}` }));
+    return { ok: true, sites: plan.sites, dropped: [] };
+  };
+  api.startSweep = async () => ({ ok: true });
+  api.cancelSweep = async () => ({ ok: true });
+  refreshSweep();
+})()"""
+
+_SERVERS_RUN = """(() => {
+  const places = [['de', 'Frankfurt'], ['lt', 'Vilnius'], ['be', 'Antwerp'], ['tw', 'Taipei'],
+    ['id', 'Jakarta'], ['mx', 'Querétaro'], ['kr', 'Seoul']];
+  let seed = 7; const rnd = () => (seed = seed * 16807 %% 2147483647) / 2147483647;
+  onSweep({ phase: 'elevating', total: 387 });
+  state.sweep.started -= %d * 15;
+  for (let i = 0; i < %d; i += 1) {
+    onSweep({ phase: 'testing', done: i + 1, total: 387, name: `${i}.ovpn` });
+    const [country, place] = places[i %% 7];
+    const up = rnd() > 0.17;
+    onSweep({ phase: 'result', name: `${i}.ovpn`, outcome: up ? 'up' : 'unreachable', country, place,
+      seconds: up ? 1.8 + 9 * rnd() ** 2.2 : null, sites: up && i %% 3 === 0
+        ? [{ host: 'chatgpt.com', served: true }, { host: 'youtube.com', served: i %% 2 === 0 }] : [] });
+  }
+})()"""
+_SERVERS_OVER = ("onSweep({phase:'finished',tested:135,worked:112,cancelled:true,"
+                 "siteFolders:[],into:'C:\\\\Users\\\\me\\\\Relay\\\\pinned'})")
+
+
+def _servers(*steps, drops=True, blockers='[]'):
+    """Settings, Servers, after those clicks (or, in brackets, that script)."""
+    def enter(p):
+        _prefs(p)
+        p.do(_SERVERS_STUB % (str(drops).lower(), blockers), 0.2)
+        p.click('.menu__row[data-goto="servers"]', 1.0)
+        for step in steps:
+            if step.startswith(('(', 'on')):
+                p.do(step, 0.7)
+            else:
+                p.click(step, 0.5)
+
+    def leave(p):
+        p.do("if (state.sweep) onSweep({phase:'finished',siteFolders:[]});"
+             "timing.done = null; timing.allLords = false; paintTiming();"
+             "for (const id of ['tmLords', 'tmSites']) { $(id).hidden = true;"
+             " $(id + 'Row').setAttribute('aria-expanded', 'false'); }"
+             "document.getElementById('sweepSites').blur();"
+             "showSettingsMenu()", 0.3)
+        p.do(_RELAY_UNSTUB + ';refreshSweep()', 0.3)
+        _shut_prefs(p)
+    return enter, leave
+
+
+_TWO_LORDS = ('#tmLordsRow', '#sweepLords li:nth-child(2) button',
+              '#sweepLords li:nth-child(3) button')
+
+
+def _own_proxy(p):
+    """Settings -> Proxy with a SOCKS5 proxy of the person's own named. Only
+    drawn: the choice itself is kept between runs, and is theirs."""
+    _prefs(p)
+    p.click('.menu__row[data-goto="proxy"]', 0.6)
+    p.do("paintPinPlan({...state.pinPlan, route: 'proxy', kind: 'socks5', "
+         "port: 10808, use: 'all', checked: true, blockers: []});"
+         "document.getElementById('prefUpstream').scrollIntoView()", 0.5)
+
+
+def _no_own_proxy(p):
+    p.do('refreshPin(false)', 0.5)
+    p.click('#prefsBack')
+    _shut_prefs(p)
+
+
+_HOP = ("{has: true, on: true, mode: 'auto', registered: false, relay: false, "
+        "carrying: false, carrier: ''}")
+
+
+def _hop(p):
+    """Settings -> Proxy with Through Cloudflare on, before the first time."""
+    _prefs(p)
+    p.click('.menu__row[data-goto="proxy"]', 0.6)
+    p.do(f"paintHop({_HOP}, true);"
+         "document.getElementById('prefHop').scrollIntoView()", 0.5)
+
+
+def _no_hop(p):
+    p.do('window.pywebview.api.hopInfo().then((h) => paintHop(h))', 0.4)
+    p.click('#prefsBack')
+    _shut_prefs(p)
+
+
+def _hop_offer(p):
+    p.do("onFailed({kind: 'all-refused', port: 8877, hopOffer: true, "
+         "detail: 'all-refused: 6 timed out, 2 filtered'})", 0.5)
+
+
+def _hop_failed(p):
+    p.do("onFailed({kind: 'first-hop-register', port: 8877, "
+         "detail: 'first-hop-register: nobody answered'})", 0.5)
+
+
+def _hop_done(p):
+    p.do('proxyAskGone()', 0.1)
+    _idle(p)
 
 
 SCENES = [
@@ -1001,6 +1377,13 @@ SCENES = [
     ('picker-landed', lambda p: (_picker(p), _landed(p)), _unlanded),
     ('prefs', _prefs, _shut_prefs),
     ('prefs-working', _prefs_working, _shut_prefs_working),
+    ('prefs-own-proxy', _own_proxy, _no_own_proxy),
+    ('prefs-hop', _hop, _no_hop),
+    ('main-hop-offer', _hop_offer, _hop_done),
+    ('main-hop-failed', _hop_failed, _hop_done),
+    ('main-hop-upload', lambda p: (_connected(p), p.do(
+        "state.mode = 'on'; render(); onHopOffer({})", 0.4)),
+     _hop_done),
     ('log', _log, _shut_log),
     ('ask-close', lambda p: p.do("askClose()", 0.6),
      lambda p: p.do("document.getElementById('askClose').close()")),
@@ -1040,6 +1423,9 @@ SCENES = [
      lambda p: p.do('proxyAskGone()')),
     ('source', _source, _shut_source),
     ('dropped', _dropped, _shut_dropped),
+    ('dropped-testing', _dropped_testing, _shut_dropped),
+    ('dropped-hidden', _dropped_hidden, _shut_dropped),
+    ('dropped-white', _dropped_white, _shut_dropped_white),
     ('whats-new', _whats_new, _shut_whats_new),
     ('captcha-2fa', _captcha_2fa, _shut_captcha_2fa),
     ('accounts-plan', _accounts_plan, _shut_accounts_plan),
@@ -1061,6 +1447,9 @@ SCENES = [
     ('add-proton', _add_proton, _shut_add_nordvpn),
     ('captcha-proton', _proton_captcha, _shut_proton_captcha),
     ('code-proton', _proton_code, _shut_proton_captcha),
+    ('accounts-tunnelbear', _accounts_tunnelbear, _shut_accounts_plan),
+    ('add-tunnelbear', _add_tunnelbear, _shut_add_nordvpn),
+    ('code-tunnelbear', _tunnelbear_code, _shut_tunnelbear_code),
     # The last thing in Settings, so below the fold: scrolled to, then
     # shown asking, as it does when a connection is up.
     ('prefs-reset', lambda p: (_prefs(p), p.do(
@@ -1112,7 +1501,7 @@ SCENES = [
     # Iranian sites and what it says of Leak protection, on and off.
     ('prefs-leak-on', lambda p: (_prefs(p), p.do(
         "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
-        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "splitPane.take({ split: { ...state.split, rest: 'relay', iran: 'line' } });"
         "paintPrivacy({ ...state.privacy, webrtc: true });"
         "showScreen('routing');"
         "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
@@ -1120,19 +1509,73 @@ SCENES = [
                      "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-leak-off', lambda p: (_prefs(p), p.do(
         "window.__priv = state.privacy; window.__split = JSON.parse(JSON.stringify(state.split));"
-        "splitPane.take({ split: { ...state.split, mode: 'off', iran: true } });"
+        "splitPane.take({ split: { ...state.split, rest: 'relay', iran: 'line' } });"
         "paintPrivacy({ ...state.privacy, webrtc: false });"
         "showScreen('routing');"
         "document.getElementById('splitLeak').scrollIntoView({ block: 'end' })", 0.8)),
      lambda p: (p.do("paintPrivacy(window.__priv); splitPane.take({ split: window.__split });"
                      "showScreen(null)", 0.4), _shut_prefs(p))),
+    # The rules: a few of each kind, and what each page of them opens into.
+    # Nothing of it is saved.
+    ('prefs-rules', lambda p: _rules(p, 'routing'), _rules_away),
+    ('prefs-rules-menu', lambda p: (_rules(p, 'routing'), p.do(
+        "document.querySelector('#ruleTorrents .actbtn').click()", 0.6)), _rules_away),
+    ('prefs-rules-line', lambda p: (_rules(p, 'routing'), p.do(
+        "splitPane.take({ split: { rest: 'line', iran: 'off' } });"
+        "document.getElementById('prefSplit').scrollIntoView()", 0.6)), _rules_away),
+    ('prefs-rules-apps', lambda p: _rules(p, 'apps'), _rules_away),
+    ('prefs-rules-apps-open', lambda p: (_rules(p, 'apps'), p.do(
+        "document.querySelector('#splitApps .rule:last-child .rule__head').click();"
+        "document.getElementById('splitRunAll').click()", 0.8)), _rules_away),
+    ('prefs-rules-sites', lambda p: _rules(p, 'sites'), _rules_away),
+    ('prefs-rules-sites-open', lambda p: (_rules(p, 'sites'), p.do(
+        "document.querySelector('#splitSites li:nth-child(2) .rule__head').click()",
+        0.6)), _rules_away),
+    ('prefs-rules-sites-blocked', lambda p: (_rules(p, 'sites'), p.do(
+        "document.querySelector('.lanes__one[data-act=block]').click()", 0.7)),
+     _rules_away),
+    ('prefs-rules-sites-none', lambda p: (_rules(p, 'sites'), p.do(
+        "splitPane.take({ split: { rest: 'relay', iran: 'line' } }); showScreen('sites')",
+        0.6)), _rules_away),
+    ('prefs-rules-sites-typed', lambda p: (_rules(p, 'sites'), p.do(
+        "const f = document.getElementById('splitSite'); f.value = 'example.co';"
+        "f.dispatchEvent(new Event('input'))", 0.6)), _rules_away),
+    ('prefs-rules-sites-undo', lambda p: (_rules(p, 'sites'), p.do(
+        # Long enough for the change to have gone to the stand-in for setSplit:
+        # after it the real one is back, and would keep it.
+        "document.querySelector('#splitSites li:first-child .rule__drop').click()",
+        1.6)), _rules_away),
+    ('log-full', lambda p: _went(p, 'host'), _went_away),
+    ('log-blocked', lambda p: _went(p, 'blocked'), _went_away),
     ('prefs-report', lambda p: (_prefs(p), p.do("showScreen('report')", 1.5)),
      lambda p: (p.do("document.getElementById('reportText').value = '';"
                      "showScreen(null)", 0.4), _shut_prefs(p))),
     ('prefs-reset-called', lambda p: p.do('openReset()', 1.2), _shut_prefs),
-    ('export-relay', *_relay_screen('export')),
-    ('export-relay-ws', *_relay_screen('export', ss=False)),
-    ('multi-relay', *_relay_screen('multi')),
+    ('export-empty', *_export()),
+    ('export-open', *_export(*_EXPORT_OPEN)),
+    ('export-review', *_export(*_EXPORT_OPEN, '#xpNext', relay=_EXPORT_RELAY)),
+    ('export-full', *_export('#xpNext', *(_export_add(n) for n in range(6, 13)),
+                             '#xpNext', relay=_EXPORT_RELAY)),
+    ('export-done', *_export('#xpNext', '#xpNext', '#xpGo')),
+    ('export-relay', *_export_relay()),
+    ('export-relay-ws', *_export_relay(ss=False)),
+    ('multi-first', *_multi('first')),
+    ('multi-ports', *_multi('some', wait=5)),
+    ('multi-open', *_multi('some', '.mc__row[data-port="9104"] .mc__head')),
+    ('multi-open-on', *_multi('some', '.mc__row[data-port="9102"] .mc__head')),
+    ('multi-add', *_multi('some', '#mcOpen')),
+    ('multi-full', *_multi('full')),
+    ('servers', *_servers()),
+    ('servers-signs-in', *_servers(drops=False)),
+    ('servers-companies', *_servers(*_TWO_LORDS)),
+    ('servers-companies-all', *_servers('#tmLordsRow', '#tmMoreLords')),
+    ('servers-sites', *_servers(
+        '#tmSitesRow', "(() => { const f = document.getElementById('sweepSites');"
+        "f.value = 'chatgpt.com, youtube.com'; f.dispatchEvent(new Event('change')); })()")),
+    ('servers-blocked', *_servers(blockers="[{ kind: 'no-openvpn', say: 'OpenVPN is not "
+                                  "installed. This test connects with it, so it is needed.' }]")),
+    ('servers-running', *_servers(_SERVERS_RUN % (135, 135))),
+    ('servers-done', *_servers(_SERVERS_RUN % (135, 135), _SERVERS_OVER)),
     ('orb-lost', _orb_lost, None),
 ]
 

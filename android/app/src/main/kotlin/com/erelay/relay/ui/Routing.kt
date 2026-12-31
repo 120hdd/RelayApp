@@ -26,7 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -39,7 +38,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.erelay.relay.data.InstalledApp
 import com.erelay.relay.data.RelayCore
 import com.erelay.relay.data.Said
-import com.erelay.relay.data.SplitMode
+import com.erelay.relay.data.Act
+import com.erelay.relay.data.Mode
 import com.erelay.relay.data.isRange
 import com.erelay.relay.ui.theme.Mono
 import com.erelay.relay.ui.theme.Tone
@@ -51,21 +51,28 @@ import kotlinx.coroutines.withContext
 /*
  * Settings → Routing, the desktop's screen on a phone. Its first card, how
  * Windows is sent through Relay, has no place here - Android always goes by
- * the tunnel. The rest is the same: what happens if it drops, and the split
- * tunnel. The split itself is the service's and the core's (RelayVpnService
- * .splitInto, mobile/core/split.go); this only reads and writes its prefs,
- * and like the desktop's Apply, a change is used from the next connect.
+ * the tunnel. The rest is the same: what happens if it drops, and the rules.
+ * Those are kept to by the service and the core (Carry in data/Rules.kt,
+ * mobile/core/rules.go); this only reads and writes them.
  */
 
-private val SPLIT_SAID = mapOf(
-    SplitMode.OFF to "Everything goes through Relay.",
-    SplitMode.BYPASS to "Everything goes through Relay except what is listed here, which goes straight out.",
-    SplitMode.ONLY to "Only what is listed here goes through Relay. Everything else goes straight out.",
-)
+private val REST = listOf(Act.RELAY, Act.LINE)
 
-/** Why Iranian sites turns Leak protection on, and what is open while it is off. */
-internal fun leakSaid(guard: Boolean, mode: SplitMode): String {
-    val how = if (mode == SplitMode.BYPASS)
+/** Whose app a connection is, Android says from 10 on: below it none can be blocked. */
+private val appBlock = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+
+private fun rulesSaid(n: Int, none: String) = when (n) { 0 -> none; 1 -> "1 rule"; else -> "$n rules" }
+
+/** Under the switch for ads: what it stopped, while there is something to say of that. */
+internal fun adsSaid(on: Boolean, connected: Boolean, blocks: Int, names: Int): String = when {
+    on && connected && blocks > 0 -> "%,d blocked since you connected".format(java.util.Locale.US, blocks)
+    names > 0 -> "%,d addresses".format(java.util.Locale.US, names)
+    else -> ""
+}
+
+/** Why Iranian sites set to Direct turns Leak protection on, and what is open while it is off. */
+internal fun leakSaid(guard: Boolean, rest: Act): String {
+    val how = if (rest == Act.RELAY)
         "an app can reach an Iranian address straight from this ${com.erelay.relay.Device.word} over WebRTC and learn your real address"
     else "your browser can give away your real address over WebRTC"
     return if (guard) "Leak protection is on with Iranian sites. Without it, $how."
@@ -75,8 +82,11 @@ internal fun leakSaid(guard: Boolean, mode: SplitMode): String {
 @Composable
 fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> Unit, onSites: () -> Unit,
                               onIran: () -> Unit) {
-    val plan by core.split.collectAsStateWithLifecycle()
-    val pending by core.splitPending.collectAsStateWithLifecycle()
+    val plan by core.rules.collectAsStateWithLifecycle()
+    val pending by core.rulesPending.collectAsStateWithLifecycle()
+    val conn by core.conn.collectAsStateWithLifecycle()
+    val traffic by core.traffic.collectAsStateWithLifecycle()
+    val names by produceState(0) { value = core.adsCount() }
     val guard by core.webrtcGuard.collectAsStateWithLifecycle()
     var lanSaid by remember { mutableStateOf("") }
 
@@ -89,57 +99,63 @@ fun ColumnScope.RoutingScreen(core: RelayCore, allowLan: Boolean, onApps: () -> 
     SetCap("This phone")
     SetGroup {
         SRow("Reach the local network", "printer, router, NAS and adb stay reachable", Glyph.wifi,
-            end = {
-                Toggle(allowLan, { on ->
-                    val up = core.setAllowLan(on)
-                    lanSaid = if (up) "Takes effect on the next connect." else ""
-                })
+            on = allowLan, onSwitch = { on ->
+                val up = core.setAllowLan(on)
+                lanSaid = if (up) "Takes effect on the next connect." else ""
             })
     }
     SaidLine(lanSaid, modifier = Modifier.padding(horizontal = 4.dp))
 
-    SetCap("Split tunnel")
+    SetCap("Everything else")
     SetGroup {
         Column(Modifier.padding(12.dp)) {
-            Segment(SplitMode.entries, plan.mode, { it.label }, { core.setSplitMode(it) })
-            Text(SPLIT_SAID.getValue(plan.mode), style = Type.rowNote,
-                modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp))
-        }
-        Column(Modifier.alpha(if (plan.mode == SplitMode.OFF) 0.45f else 1f)) {
-            RowLine()
-            SRow("Iranian sites and apps", listOfNotNull(
-                "banks, shops and apps that refuse a foreign address",
-                plan.iranOwn.size.takeIf { it > 0 }?.let { "$it added" },
-                plan.iranOff.size.takeIf { it > 0 }?.let { "$it taken out" }).joinToString(" · "),
-                Glyph.mapPin, end = {
-                    Toggle(plan.iran, { core.setSplitIran(it) })
-                    Spacer(Modifier.width(8.dp))
-                    Icon(Glyph.chevRight, null, Modifier.size(15.dp), tint = Tone.textOff)
-                }, onClick = onIran)
-            RowLine()
-            SRow("Apps", when (plan.apps.size) {
-                0 -> "none chosen"
-                1 -> "1 chosen"
-                else -> "${plan.apps.size} chosen"
-            }, Glyph.phone, tag = plan.apps.size.takeIf { it > 0 }?.toString(), onClick = onApps)
-            RowLine()
-            SRow("Sites", when (plan.domains.size) {
-                0 -> "no domains or addresses"
-                1 -> "1 domain or address"
-                else -> "${plan.domains.size} domains or addresses"
-            }, Glyph.globe, tag = plan.domains.size.takeIf { it > 0 }?.toString(), onClick = onSites)
+            Segment(REST, plan.rest, { it.label }, { core.setRest(it) })
+            Text(if (plan.rest == Act.RELAY) "What none of the rules below is about goes through Relay."
+                else "What none of the rules below is about goes out on your own line, with your own address.",
+                style = Type.rowNote, modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp))
         }
     }
-    when {
-        plan.mode != SplitMode.OFF && plan.empty ->
-            SaidLine("Nothing is listed, so everything still goes through Relay.", bad = true,
-                modifier = Modifier.padding(horizontal = 4.dp))
-        pending -> SaidLine("Changed while connected: used from the next connect.",
-            modifier = Modifier.padding(horizontal = 4.dp))
+    SaidLine(if (!plan.empty) "" else "No rule sends anything through Relay, so for now everything still goes through it.",
+        bad = true, modifier = Modifier.padding(horizontal = 4.dp))
+
+    SetCap("Block")
+    SetGroup {
+        SRow("Ads and trackers", adsSaid(plan.ads, conn.mode == Mode.ON, traffic.blocks, names), Glyph.eyeOff,
+            on = plan.ads, onSwitch = { core.setAds(it) })
     }
-    // Off, the preset does nothing on a phone, and there is nothing to explain.
-    if (plan.iran && plan.mode != SplitMode.OFF) {
-        Text(leakSaid(guard, plan.mode), style = Type.rowNote,
+    Text("Ads inside YouTube and Instagram stay: they come from the same place as the videos. Only what goes " +
+        "through Relay is covered. If a page breaks, open What went where, then Blocked, and allow the address it needs.",
+        style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+
+    SetCap("Rules")
+    SetGroup {
+        SRow("Iranian sites and apps", listOfNotNull(
+            "banks, shops and apps that refuse a foreign address",
+            plan.iranOwn.size.takeIf { it > 0 }?.let { "$it added" },
+            plan.iranOff.size.takeIf { it > 0 }?.let { "$it taken out" }).joinToString(" · "),
+            Glyph.mapPin, end = {
+                ActButton("Iranian sites and apps", plan.iran, listOf(Act.RELAY, Act.LINE, Act.OFF)) {
+                    core.setIran(it ?: Act.OFF) }
+            }, onClick = onIran)
+        RowLine()
+        val torrents = remember { mutableStateOf(false) }
+        SRow("Torrent apps", "LibreTorrent, Flud and others", Glyph.swap, end = {
+            ActButton("Torrent apps", plan.torrents, listOfNotNull(Act.LINE, Act.BLOCK.takeIf { appBlock }, Act.OFF),
+                mapOf(Act.LINE to "others in it see your address"), torrents) { core.setTorrents(it ?: Act.OFF) }
+        }, onClick = { torrents.value = true })
+        RowLine()
+        SRow("Apps", rulesSaid(plan.apps.size, "none yet"), Glyph.phone, onClick = onApps)
+        RowLine()
+        SRow("Sites", rulesSaid(plan.sites.size, "none yet · digikala.com or 5.160.0.0/16"), Glyph.globe, onClick = onSites)
+    }
+    SaidLine(if (!pending) "" else "Changed while connected: used from the next connect.",
+        modifier = Modifier.padding(horizontal = 4.dp))
+    Text("A block wins over any other rule, but an app set to Direct does not pass Relay, so nothing is " +
+        "blocked in it. An app's rule comes before a site's, and between two sites the closer one counts: " +
+        "shop.example.com before example.com.",
+        style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+    Unfold(plan.iran == Act.LINE) {
+        Text(leakSaid(guard, plan.rest), style = Type.rowNote,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
     }
 }
@@ -162,14 +178,14 @@ private fun AppIcon(pkg: String) {
     }
 }
 
-/** Routing → Apps: every launchable app, with a switch each; the chosen ones first. */
+/** Routing → Apps: every launchable app and what its rule does; those with one first. */
 @Composable
-fun ColumnScope.SplitAppsScreen(core: RelayCore) {
-    val plan by core.split.collectAsStateWithLifecycle()
+fun ColumnScope.RuleAppsScreen(core: RelayCore) {
+    val plan by core.rules.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     val apps by produceState<List<InstalledApp>?>(null) { value = core.installedApps() }
     // Laid out once per search, so a row does not jump to the top under the
-    // finger that just switched it on.
+    // finger that has just given it a rule.
     val order = remember(apps, query) {
         val q = query.trim().lowercase()
         apps.orEmpty()
@@ -177,18 +193,19 @@ fun ColumnScope.SplitAppsScreen(core: RelayCore) {
             .sortedWith(compareBy({ it.pkg !in plan.apps }, { it.label.lowercase() }))
     }
     Column(Modifier.padding(horizontal = 16.dp)) {
-        Text(if (plan.mode == SplitMode.ONLY) "The apps switched on go through Relay; the rest go straight out."
-            else "The apps switched on go straight out, not through Relay.",
-            style = Type.rowNote, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp))
+        Text("An app without a rule goes where everything else goes" + if (appBlock) "." else
+            ". Blocking one takes Android 10.", style = Type.rowNote, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp))
         Field(query, { query = it }, "Search the apps")
-        SetCap("Apps", end = if (apps == null) "" else "${plan.apps.size} of ${apps.orEmpty().size}")
+        SetCap("Apps", end = if (apps == null) "" else "${plan.apps.size} with a rule")
     }
     LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp)) {
         if (apps == null) item { Text("Reading the apps…", style = Type.rowNote, modifier = Modifier.padding(8.dp)) }
         items(order, key = { it.pkg }) { a ->
-            val on = a.pkg in plan.apps
+            val act = plan.apps[a.pkg]
+            val open = remember { mutableStateOf(false) }
+            val by = a.preset(plan)
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).press { core.setSplitApp(a.pkg, !on) }
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).press { open.value = true }
                     .padding(horizontal = 6.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -196,58 +213,16 @@ fun ColumnScope.SplitAppsScreen(core: RelayCore) {
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(a.label, style = Type.rowName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (a.iranian && plan.iran) "on the Iranian list already" else a.pkg,
-                        style = Type.rowNote.copy(color = if (a.iranian && plan.iran) Tone.teal else Tone.textOff),
+                    Text(by.ifEmpty { a.pkg },
+                        style = Type.rowNote.copy(color = if (by.isEmpty()) Tone.textOff else Tone.teal),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.width(10.dp))
-                Toggle(on, { core.setSplitApp(a.pkg, it) })
+                ActButton(a.label, act, listOfNotNull(Act.RELAY, Act.LINE, Act.BLOCK.takeIf { appBlock },
+                    Act.OFF.takeIf { act == Act.OFF }) + null, open = open) { core.setApp(a.pkg, it) }
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
-    }
-}
-
-/** Routing → Sites: domains, addresses and ranges, added by typing them. */
-@Composable
-fun ColumnScope.SplitSitesScreen(core: RelayCore) {
-    val plan by core.split.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
-    var said by remember { mutableStateOf<Said?>(null) }
-
-    Text("A domain takes every name under it: example.com covers www.example.com too. Addresses " +
-        "and ranges like 5.6.0.0/16 work as well, and several can be pasted at once.",
-        style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Field(text, { text = it }, "example.com", Modifier.weight(1f), mono = true)
-        Spacer(Modifier.width(8.dp))
-        Btn("Add", {
-            scope.launch {
-                val got = core.addSplitDomain(text)
-                said = got
-                if (got.ok) text = ""
-            }
-        }, enabled = text.isNotBlank(), strong = true)
-    }
-    said?.let { SaidLine(it.text, bad = !it.ok, modifier = Modifier.padding(horizontal = 4.dp)) }
-
-    SetCap("Sites", end = "${plan.domains.size}")
-    if (plan.domains.isEmpty()) {
-        Text("Nothing added yet.", style = Type.rowNote, modifier = Modifier.padding(horizontal = 4.dp))
-    } else {
-        SetGroup {
-            plan.domains.forEachIndexed { i, d ->
-                if (i > 0) RowLine()
-                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(d, style = Type.rowName.copy(fontFamily = Mono, fontSize = 14.sp),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    IconButton(Glyph.x, "Remove $d", { core.removeSplitDomain(d) }, size = 40.dp)
-                }
-            }
-        }
     }
 }
 
@@ -258,7 +233,7 @@ fun ColumnScope.SplitSitesScreen(core: RelayCore) {
  */
 @Composable
 fun ColumnScope.IranSitesScreen(core: RelayCore) {
-    val plan by core.split.collectAsStateWithLifecycle()
+    val plan by core.rules.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val lists by produceState<Pair<List<String>, List<String>>?>(null) { value = core.iranLists() }
     var ranges by remember { mutableStateOf(false) }
@@ -290,10 +265,9 @@ fun ColumnScope.IranSitesScreen(core: RelayCore) {
                 }
             }, enabled = text.isNotBlank(), strong = true)
         }
-        said?.let { SaidLine(it.text, bad = !it.ok, modifier = Modifier.padding(horizontal = 4.dp)) }
-        if (!plan.iran || plan.mode == SplitMode.OFF) {
-            SaidLine(if (!plan.iran) "Iranian sites is switched off in Routing, so this list is not in use."
-                else "The split tunnel is off in Routing, so this list is not in use.",
+        SaidLine(said, Modifier.padding(horizontal = 4.dp))
+        if (plan.iran == Act.OFF) {
+            SaidLine("Iranian sites are set to Off in Routing, so this list does nothing.",
                 modifier = Modifier.padding(horizontal = 4.dp))
         }
         Spacer(Modifier.height(12.dp))

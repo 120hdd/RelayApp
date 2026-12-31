@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -189,7 +190,11 @@ func ProtonPassMarginSeconds() int { return int(core.ProtonPassMargin / time.Sec
 // sign-in opens more of the list, one that ended closes it. `session` in the
 // answer carries it, to be kept. perCity is how many of each city's servers to
 // keep, 0 for the usual number.
-func ProtonServersJSON(session string, timeoutMs, perCity int) (out string) {
+//
+// The ones that answered lately stay and the others are changed for new ones.
+// stay is files that may not be, a line each: the one connected to, the one
+// chosen and the starred.
+func ProtonServersJSON(session string, timeoutMs, perCity int, stay string) (out string) {
 	defer said(&out)
 	s, err := protonSession(session)
 	if err != nil {
@@ -201,7 +206,8 @@ func ProtonServersJSON(session string, timeoutMs, perCity int) (out string) {
 	if err != nil {
 		return protonRefusal(err)
 	}
-	fleet, err := core.ProtonServers(ctx, s, core.CleanProtonPerCity(perCity), ms(timeoutMs))
+	mem := core.ProtonRemembers(core.PinnedDir(), strings.Split(stay, "\n"))
+	fleet, err := core.ProtonServers(ctx, s, core.CleanProtonPerCity(perCity), ms(timeoutMs), mem)
 	if err != nil {
 		return protonRefusal(err)
 	}
@@ -210,6 +216,7 @@ func ProtonServersJSON(session string, timeoutMs, perCity int) (out string) {
 		return protonRefusal(err)
 	}
 	core.NoteProtonFleet(s.Tier)
+	core.NoteProtonOffered(mem, core.PinnedDir())
 	b, _ := json.Marshal(s)
 	return encode(struct {
 		OK bool `json:"ok"`

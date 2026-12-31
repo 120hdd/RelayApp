@@ -4,16 +4,24 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ERelay/ovpn-pin/mobile/core"
 )
 
-// Split tunnelling, flattened for the bridge: strings joined by newlines and
-// commas where core takes slices. See core/split.go for what the rules mean.
+// The rules, flattened for the bridge: text where core takes slices and maps.
+// See core/rules.go for what they mean.
 
 // SplitIranApps is the Iran preset's package names, one per line, for the
 // phone to look for among what is installed.
 func SplitIranApps() string { return strings.Join(core.IranApps(), "\n") }
+
+// TorrentApps is the torrent clients' package names, likewise.
+func TorrentApps() string { return strings.Join(core.TorrentApps(), "\n") }
+
+// AdsCount is how many names the list of ads and trackers holds. The first
+// call reads the list, which takes a moment.
+func AdsCount() int { return core.Ads().Len() }
 
 // SplitIranCounts is "domains,ranges" in the Iran preset, for a help line.
 func SplitIranCounts() string {
@@ -52,21 +60,6 @@ type Owner interface {
 	Uid(protocol int, source, destination string) int
 }
 
-func uidList(text string) ([]int, error) {
-	var ids []int
-	for _, f := range strings.Split(text, ",") {
-		if f = strings.TrimSpace(f); f == "" {
-			continue
-		}
-		n, err := strconv.Atoi(f)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, n)
-	}
-	return ids, nil
-}
-
 // SetOwner hands that lookup over. Package-level, like SetNamer.
 func SetOwner(o Owner) {
 	if o == nil {
@@ -76,48 +69,50 @@ func SetOwner(o Owner) {
 	core.SetOwner(o)
 }
 
-// SetSplit decides which connections go around the exit, for the next
-// StartTunnel or StartServerTunnel - and for the one that is running, if
-// there is one.
+// SetRules decides what goes through the exit, what around it and what
+// nowhere, for the next StartTunnel or StartServerTunnel - and for the one
+// that is running, if there is one.
 //
-//	mode       "off", "bypass" or "only"
-//	iran       the Iran preset's domains and address ranges
-//	iranOff    lines of that preset taken out of it, one a line
-//	iranOwn    the person's own lines put into it, one a line
-//	entries    the person's own domains, addresses and prefixes, one a line
-//	uids       the listed apps' uids, comma-separated - only where apps have
-//	           to be told apart inside the tun ("only", with sites listed too)
-//	guarded    uids whose UDP never goes around the exit, comma-separated:
-//	           the browsers, while leak protection is on - or "*" for
-//	           every app
-//	directDns  the line's own resolver, "" when the phone could not find it
-func (c *Client) SetSplit(mode string, iran bool, iranOff string, iranOwn string, entries string, uids string, guarded string, directDns string) error {
-	ids, err := uidList(uids)
+// rules is core.RulesSpec as JSON: rest, ads, iran, iranOff, iranAdd, sites,
+// and uids for the apps that have to be told apart inside the tun. guarded is
+// the uids whose UDP never goes around the exit: the browsers, while leak
+// protection is on, or guardAll for every app. directDns is the line's own
+// resolver, "" when the phone could not find it.
+func (c *Client) SetRules(rules string, directDns string) error {
+	spec, err := core.ReadRules(rules)
 	if err != nil {
 		return err
 	}
-	all := strings.TrimSpace(guarded) == "*"
-	if all {
-		guarded = ""
-	}
-	held, err := uidList(guarded)
+	r, err := core.NewRules(spec, directDns)
 	if err != nil {
 		return err
-	}
-	s, err := core.NewSplitIran(mode, iran, strings.Split(iranOff, "\n"), strings.Split(iranOwn, "\n"),
-		strings.Split(entries, "\n"), ids, directDns)
-	if err != nil {
-		return err
-	}
-	s.Guard(held)
-	if all {
-		s.GuardAll()
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.split = s
+	c.rules = r
 	if c.tunnel != nil {
-		c.tunnel.SetSplit(s)
+		c.tunnel.SetRules(r)
+	}
+	c.mu.Unlock()
+	if spec.Ads {
+		// Read now rather than by the first connection, and a newer one looked
+		// for once there is a way out to look through.
+		go func() {
+			core.Ads()
+			time.Sleep(20 * time.Second)
+			core.RefreshAds()
+		}()
 	}
 	return nil
+}
+
+// Blocks is how many times a rule has stopped something since the tunnel came
+// up, 0 without one.
+func (c *Client) Blocks() int {
+	c.mu.Lock()
+	t := c.tunnel
+	c.mu.Unlock()
+	if t == nil {
+		return 0
+	}
+	return t.Blocks()
 }

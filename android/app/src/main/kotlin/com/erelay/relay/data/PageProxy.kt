@@ -44,7 +44,8 @@ object PageProxy {
      * With [hosts] (spaces between) instead, and none up, the line is tried
      * against them first. If it does not reach every one, the page leaves by a
      * server of an account that already works (core/helper.go), and the answer
-     * is true: it is off the line.
+     * is true: it is off the line. Someone with a proxy of their own set
+     * (OwnProxy) has the page go by that, whatever the line reaches.
      */
     suspend fun lend(ownLine: Boolean = false, hosts: String = ""): Boolean = withContext(Dispatchers.Main) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
@@ -53,7 +54,8 @@ object PageProxy {
         }
         val live = withContext(Dispatchers.IO) {
             RelayVpnService.startPageProxy().takeIf { it > 0 }
-                ?: if (hosts.isEmpty() || ownProxy()) 0 else openHelper(hosts)
+                ?: if (Relay.upstreamOn()) openHelper("")
+                else if (hosts.isEmpty() || ownProxy()) 0 else openHelper(hosts)
         }
         val port = when {
             live > 0 -> live
@@ -88,7 +90,8 @@ object PageProxy {
     private fun ownProxy() = !System.getProperty("https.proxyHost").isNullOrEmpty()
 
     private fun openHelper(hosts: String): Int = try {
-        if (Relay.lineReaches(hosts, 5000)) 0 else Relay.openHelperPage().toInt()
+        // With the person's own proxy on there is no line to ask first.
+        if (hosts.isNotEmpty() && Relay.lineReaches(hosts, 5000)) 0 else Relay.openHelperPage().toInt()
     } catch (e: Exception) {
         Log.i(TAG, "no account to go by: ${e.message}")
         0

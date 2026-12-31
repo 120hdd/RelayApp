@@ -70,6 +70,19 @@ class PhoneExportTest {
     }
 
     @Test
+    fun onlyWindscribesNameIsEverSent() {
+        fun hidden(named: Boolean) = PhoneExport.build(listOf(ss, ws), named).getJSONArray("outbounds").let { outs ->
+            (0..1).map { outs.getJSONObject(it).getJSONObject("tls") }
+        }
+        assertEquals(listOf(true, true), hidden(false).map { it.getBoolean("disable_sni") })
+        // Surfshark's is cut on the line, whatever was chosen for the others.
+        assertEquals(listOf(true, false), hidden(true).map { it.getBoolean("disable_sni") })
+        // Sent or not, it is what the certificate is checked against.
+        assertEquals(listOf("de-fra.prod.surfshark.com", "ae-003.totallyacdn.com"),
+            hidden(true).map { it.getString("server_name") })
+    }
+
+    @Test
     fun straightHasNoDetour() {
         val outs = PhoneExport.build(listOf(ss)).getJSONArray("outbounds")
         assertFalse(outs.getJSONObject(0).has("detour"))

@@ -31,7 +31,15 @@ func (f *fakeLAN) Open(target string, _ time.Duration) (net.Conn, []byte, error)
 	go f.serve(target, b)
 	return a, nil, nil
 }
-func (f *fakeLAN) Straight(string) bool { return f.straight }
+func (f *fakeLAN) Decide(host string) (Act, string) {
+	if host == "blocked.example" {
+		return Blocked, WhySite
+	}
+	if f.straight {
+		return ToLine, ""
+	}
+	return ToExit, ""
+}
 func (f *fakeLAN) DialStraight(_ context.Context, target string, _ time.Duration) (net.Conn, error) {
 	f.targets <- "straight:" + target
 	a, b := net.Pipe()
@@ -311,6 +319,27 @@ func TestLANStartNeedsGuests(t *testing.T) {
 	}
 }
 
+func TestLANBlocked(t *testing.T) {
+	f := newFakeLAN(echo)
+	p := NewLANProxy(f, nil)
+	p.allow = anyone
+	ln, _ := net.Listen("tcp4", "127.0.0.1:0")
+	p.Serve(ln)
+	defer p.Close()
+
+	c := dialLAN(t, ln.Addr().String())
+	io.WriteString(c, "CONNECT blocked.example:443 HTTP/1.1\r\nHost: blocked.example:443\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil || resp.StatusCode < 400 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	select {
+	case got := <-f.targets:
+		t.Fatalf("a blocked destination was dialled: %q", got)
+	default:
+	}
+}
+
 func TestLANStraightAndClose(t *testing.T) {
 	f := newFakeLAN(echo)
 	f.straight = true
@@ -325,7 +354,7 @@ func TestLANStraightAndClose(t *testing.T) {
 		t.Fatalf("%v %v", resp, err)
 	}
 	if got := <-f.targets; got != "straight:a.test:443" {
-		t.Fatalf("a destination split tunnelling sends around went %q", got)
+		t.Fatalf("a destination the rules send around went %q", got)
 	}
 	if p.Clients() != 1 {
 		t.Fatalf("clients = %d", p.Clients())

@@ -246,7 +246,7 @@ function paintNotes() {
 }
 
 function notesPanel(open) {
-  $('notes').hidden = !open;
+  if (open) { settle($('notes')); $('notes').hidden = false; } else putAway($('notes'));
   $('notesOpen').setAttribute('aria-expanded', String(open));
   if (open) {
     paintNotes();                 // drawn with the new ones still marked
@@ -874,6 +874,184 @@ function slideClose(el, then) {
   setTimeout(then, SLIDE_MS - 40);
 }
 
+/* ------------------------------------------------- what comes and what goes */
+
+/* `hidden` is the truth, at once, for everything else in this file. The eye is
+   caught up after: a thing on its way out is held on the screen by an inline
+   display, the one thing that outranks [hidden] in the stylesheet, and takes
+   no press meanwhile. */
+const EASE_IN = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
+const EASE_OUT = 'cubic-bezier(0.4, 0, 0.6, 1)';
+const onTheMove = new WeakMap();       // element -> what ends its motion now
+let turnedAt = -1e9;                   // when a page of the settings last came in
+
+/* Ends what is moving here, as if it had run to its end. */
+function settle(el) {
+  const end = onTheMove.get(el);
+  if (end) end();
+}
+
+/* The timer is for a motion that never starts or never ends, as in shut(). */
+function moved(el, frames, ms, easing, then, delay = 0) {
+  settle(el);
+  const a = el.animate(frames, { duration: ms, delay, easing, fill: 'both' });
+  const end = () => {
+    if (onTheMove.get(el) !== end) return;
+    onTheMove.delete(el);
+    clearTimeout(timer);
+    if (then) then();
+    a.cancel();
+  };
+  const timer = setTimeout(end, delay + ms + 120);
+  onTheMove.set(el, end);
+  a.onfinish = end;
+}
+
+/* Keeps something hidden in sight until the function it returns is called.
+   Asked for before it is hidden. */
+function held(el) {
+  const display = getComputedStyle(el).display;
+  const inert = el.inert;
+  return {
+    hold() { el.style.setProperty('display', display, 'important'); el.inert = true; },
+    drop() { el.style.removeProperty('display'); el.inert = inert; },
+  };
+}
+
+const drawn = (el) => el.getClientRects().length > 0;
+
+/* A menu, going back into the button it came out of. Its own style says from
+   which corner (transform-origin). */
+function putAway(el) {
+  if (el.hidden) return;
+  settle(el);
+  if (reducedMotion() || !drawn(el)) { el.hidden = true; return; }
+  const it = held(el);
+  el.hidden = true;
+  it.hold();
+  moved(el, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.95)' }],
+    130, EASE_OUT, it.drop);
+}
+
+/* The room a row or a message takes, and the room of one that is not there. */
+const ROOM = ['height', 'marginTop', 'marginBottom', 'paddingTop', 'paddingBottom',
+  'borderTopWidth', 'borderBottomWidth'];
+const NO_ROOM = Object.fromEntries(ROOM.map((k) => [k, '0px']));
+function roomOf(el) {
+  if (!drawn(el)) return NO_ROOM;
+  const now = getComputedStyle(el);
+  if (now.display.startsWith('inline')) return null;
+  return { ...Object.fromEntries(ROOM.map((k) => [k, now[k]])), height: `${el.offsetHeight}px` };
+}
+function resize(el, from, to, then) {
+  const opening = parseFloat(to.height) >= parseFloat(from.height);
+  el.style.overflow = 'hidden';
+  el.style.minHeight = '0';
+  moved(el, [{ ...from, opacity: opening ? 0 : 1 }, { ...to, opacity: opening ? 1 : 0 }],
+    opening ? 240 : 170, opening ? EASE_IN : EASE_OUT, () => {
+      el.style.overflow = '';
+      el.style.minHeight = '';
+      if (then) then();
+    });
+}
+
+/* Not in the first moment of a page: what it finds out then is part of what it
+   came with. */
+const still = () => reducedMotion() || performance.now() - turnedAt < 300;
+
+/* A row that is there or is not. It makes its own room and gives it back, so
+   that what is under it moves and does not jump. */
+function reveal(el, on) {
+  if (el.hidden === !on) return;
+  settle(el);
+  if (still() || (!on && !drawn(el))) { el.hidden = !on; return; }
+  if (on) {
+    el.hidden = false;
+    const to = roomOf(el);
+    if (to && drawn(el)) resize(el, NO_ROOM, to);
+    return;
+  }
+  const from = roomOf(el);
+  if (!from) { el.hidden = true; return; }
+  const it = held(el);
+  el.hidden = true;
+  it.hold();
+  resize(el, from, NO_ROOM, it.drop);
+}
+
+/* The words of a button that change while it is looked at: the old ones go,
+   the new ones come, and the button takes their width without a jump. The new
+   words are in it at once; the old are drawn over it by ::before, from
+   data-was. A count in them only counts. */
+const uncounted = (t) => t.replace(/[\d.,]+/g, '');
+function reword(el, text) {
+  const was = el.textContent;
+  if (was === text) return;
+  const plain = !was || !text || uncounted(was) === uncounted(text) || still() || !drawn(el);
+  if (plain) { el.textContent = text; return; }
+  const look = getComputedStyle(el);
+  const color = look.color;
+  const from = look.width;             // as it is now, also halfway
+  settle(el);
+  el.textContent = text;
+  const to = getComputedStyle(el).width;
+  const ms = 220;
+  const parts = [];
+  if (from !== to && parseFloat(from) && parseFloat(to)) {
+    parts.push(el.animate([{ width: from }, { width: to }], { duration: ms, easing: EASE_IN }));
+    el.style.whiteSpace = 'nowrap';
+  }
+  if (getComputedStyle(el, '::before').content === 'none') {
+    if (look.position === 'static') el.style.position = 'relative';
+    el.style.setProperty('--was', color);
+    el.style.setProperty('--was-at', el.matches('button') ? 'center' : 'flex-start');
+    el.dataset.was = was;
+    parts.push(el.animate([{ opacity: 1 }, { opacity: 0 }],
+      { duration: 80, easing: 'linear', fill: 'both', pseudoElement: '::before' }));
+  }
+  moved(el, [{ color: 'transparent' }, { color: 'transparent', offset: 0.36 }, {}], ms, 'linear', () => {
+    for (const a of parts) a.cancel();
+    delete el.dataset.was;
+    for (const k of ['white-space', 'position', '--was', '--was-at']) el.style.removeProperty(k);
+  });
+}
+
+/* The tray under a list: up over it with the list of servers or the look over
+   in it, and down again. `swap` draws the face it ends on; going down that is
+   the last thing that happens, and the finger may be elsewhere by then. */
+const trayRest = new WeakMap();        // tray -> how tall it lies at rest
+function trayUp(tray, scrim, swap) {
+  settle(tray);
+  if (drawn(tray)) trayRest.set(tray, tray.offsetHeight);
+  swap();
+  if (still() || !drawn(tray)) return;
+  const by = tray.offsetHeight - (trayRest.get(tray) || 0);
+  if (by < 8) return;
+  moved(tray, [{ transform: `translateY(${by}px)` }, { transform: 'none' }], 300, EASE_IN);
+  scrim.animate([{ opacity: 0 }, {}], { duration: 200, easing: 'linear' });
+}
+function trayDown(tray, scrim, swap) {
+  settle(tray);
+  const by = tray.offsetHeight - (trayRest.get(tray) || 0);
+  if (reducedMotion() || !drawn(tray) || !trayRest.get(tray) || by < 8) { swap(); return; }
+  scrim.animate([{}, { opacity: 0 }], { duration: 200, easing: 'linear', fill: 'forwards' });
+  // One face goes out on the way and the other comes in at the end of it.
+  const fading = [...tray.children].filter(drawn).map((face) => face.animate(
+    [{}, { opacity: 0.2 }], { duration: 110, delay: 90, easing: 'linear', fill: 'forwards' }));
+  moved(tray, [{ transform: 'none' }, { transform: `translateY(${by}px)` }], 200, EASE_OUT, () => {
+    for (const a of [...scrim.getAnimations(), ...fading]) a.cancel();
+    swap();
+    for (const face of tray.children) {
+      if (drawn(face)) face.animate([{ opacity: 0.3 }, {}], { duration: 120, easing: 'linear' });
+    }
+  });
+}
+
+/* Whether the keyboard is still where a thing that closed left it, and may be
+   put on what comes next. */
+const adrift = (box) => !document.activeElement || document.activeElement === document.body
+  || box.contains(document.activeElement);
+
 /* A country's cities, opened or closed in place. */
 function toggleCities(code) {
   const row = document.querySelector(`#list .group > .row[data-code="${CSS.escape(code)}"]`);
@@ -981,6 +1159,8 @@ const STAGES = {
   relay: 'Reaching your relay',
   relayCheck: 'Asking which servers your relay reaches',
   stalled: 'The server stopped answering. Looking for another',
+  hop: 'Reaching Cloudflare',
+  hopRegister: 'Registering with Cloudflare',
 };
 
 window.onProgress = (p) => {
@@ -1116,7 +1296,7 @@ setInterval(paintWait, 1000);
 
 window.onFailed = (err) => {
   // A limit found is written onto the account too, and the roster shows it.
-  if (state.acctMoved || ['windscribe-limit', 'proton-plan'].includes(err.kind)) {
+  if (state.acctMoved || ['windscribe-limit', 'tunnelbear-limit', 'proton-plan'].includes(err.kind)) {
     state.acctMoved = false;
     acctRefresh();
   }
@@ -1161,6 +1341,9 @@ window.onFailed = (err) => {
     'windscribe-limit':
       (err.detail || '').replace(/^windscribe-limit:\s*/, '')
       || 'This Windscribe account has used up what it is allowed.',
+    'tunnelbear-limit':
+      (err.detail || '').replace(/^tunnelbear-limit:\s*/, '')
+      || 'This TunnelBear account has used up its free data.',
     'no-servers': 'No servers in that folder for that country.',
     // Every server here said 407, but servers elsewhere took the same
     // account a moment later: so it is this place, and the password is fine.
@@ -1202,6 +1385,11 @@ window.onFailed = (err) => {
       + 'connect again when they are ready.',
     'proton-pass': `Proton VPN gave no way in: ${(err.detail || '')
       .replace(/^proton-pass:\s*/, '')}`,
+    'no-tunnelbear-credentials':
+      'These are TunnelBear servers, and nobody is signed in to TunnelBear. '
+      + 'Sign in in Settings.',
+    'tunnelbear-pass': `TunnelBear gave no way in: ${(err.detail || '')
+      .replace(/^tunnelbear-pass:\s*/, '')}`,
     'cancelled': 'Cancelled.',
     'did-not-start': 'The connection opened but did not come up. Try once more.',
     // Not "try once more", because trying again is the one thing that cannot
@@ -1218,8 +1406,19 @@ window.onFailed = (err) => {
     // Settings says to reach the servers through a proxy of your own, and
     // that proxy is not taking connections - the servers were never asked.
     'upstream-proxy': `Could not connect: ${(err.detail || '')
-      .replace(/^upstream-proxy:\s*/, '')}. Start it, or set the proxy to `
-      + 'lookups only in Settings → Proxy.',
+      .replace(/^upstream-proxy:\s*/, '')}. Start it, or set Use it for to `
+      + 'App only in Settings → Proxy.',
+    // The first hop: nothing got as far as a server.
+    'first-hop': 'Nothing got through to Cloudflare on this network. Try '
+      + 'again, or turn off Through Cloudflare in Settings → Proxy.',
+    'first-hop-register': 'This network would not let this PC register with '
+      + 'Cloudflare. Connect once on another network, or without it, and '
+      + 'turn Through Cloudflare on there.',
+    'first-hop-missing': 'This copy of Relay is missing the program Through '
+      + 'Cloudflare needs. Turn it off in Settings → Proxy, or download Relay '
+      + 'again.',
+    'first-hop-blocked': 'An antivirus blocked the program Through Cloudflare '
+      + 'needs. Allow first-hop in it, or turn it off in Settings → Proxy.',
     // The upstream relay: the server itself, or its API choosing the exit.
     'relay-down': `Your relay did not answer: ${(err.detail || '')
       .replace(/^relay-down:\s*/, '')}. Turn the relay off to connect `
@@ -1268,6 +1467,15 @@ window.onFailed = (err) => {
   if (err.kind === 'upstream-proxy' && !err.blocked) {
     const where = ((err.detail || '').match(/\(([^()]+:\d+)\)\s*$/) || [])[1] || '';
     proxyAsk($('act'), where, 'Connect', connectDirectOnce, onAct);
+  } else if (/^first-hop/.test(err.kind) && !err.blocked) {
+    askBox($('act'), 'Cloudflare not reached',
+      'Connect without it this time? Your setting stays as it is.', [
+        ['Connect without it', connectDirectOnce],
+        ['Retry', onAct],
+        ['Settings', () => openPrefsAt('proxy')]]);
+  } else if (err.hopOffer && !err.blocked) {
+    hopAsk('This network may be blocking the servers',
+      'Relay can reach them through Cloudflare instead.');
   } else if (reset) {
     resetAsk($('act'), onAct);
   }
@@ -1922,6 +2130,7 @@ window.onTraffic = (t) => {
     return;
   }
   flux.take(t);
+  splitPane.blocked(t.blocks || 0);
   window.relayMark.feed(t.downRate || 0);
   // The dot on the header icon, so the log announces itself as somewhere
   // worth looking without anything being opened to find that out.
@@ -1947,7 +2156,7 @@ window.onTraffic = (t) => {
    for, so they are put into the page as text nodes and never as markup. */
 
 const log = {
-  by: 'host',            /* or 'app' */
+  by: 'host',            /* or 'app', or 'blocked' */
   poll: null,
   rows: [],
   open: false,
@@ -1983,6 +2192,11 @@ const log = {
   },
 
   group() {
+    if (this.by === 'blocked') {
+      // Newest first, as the worker sends them: none of these moved a byte.
+      return this.rows.filter((r) => r.blocked).map((r) => ({
+        ...r, key: r.host, others: new Set(r.app ? [r.app] : []) }));
+    }
     if (this.by === 'host') {
       // Already one row per destination and program. Rows for the same host
       // from two different programs are folded together here, and the
@@ -1997,6 +2211,7 @@ const log = {
   fold(name, other) {
     const out = new Map();
     for (const r of this.rows) {
+      if (r.blocked) continue;
       const key = name(r);
       let g = out.get(key);
       if (!g) {
@@ -2021,7 +2236,9 @@ const log = {
     if (!groups.length) {
       const p = document.createElement('p');
       p.className = 'lnone';
-      p.textContent = said && said.live
+      p.textContent = said && said.live && this.by === 'blocked'
+        ? 'Nothing has been blocked. Ads and trackers, and a rule for one site or program, are in Settings, Routing.'
+        : said && said.live
         ? 'Nothing has gone through yet. Open something and it will show up here.'
         : 'Nothing is routed right now. Connect, and this fills in as your programs start talking.';
       list.append(p);
@@ -2042,9 +2259,10 @@ const log = {
     // upload total off the right-hand end where nobody could see it had.
     const [dn, du] = splitBytes(down);
     const [un, uu] = splitBytes(up);
-    $('logSum').textContent =
-      `${groups.length} ${this.by === 'host' ? 'hosts' : 'programs'}`
-      + `  ·  ↓${dn}${du}  ↑${un}${uu}`;
+    $('logSum').textContent = this.by === 'blocked'
+      ? `${groups.reduce((n, g) => n + g.hits, 0).toLocaleString('en-US')} times`
+      : `${groups.length} ${this.by === 'host' ? 'hosts' : 'programs'}`
+        + `  ·  ↓${dn}${du}  ↑${un}${uu}`;
     $('logOpen').dataset.live = live > 0 ? 'true' : 'false';
 
     for (const g of groups) list.append(this.row(g, top));
@@ -2058,7 +2276,7 @@ const log = {
     // programs, so a number taken from them would not be the number the
     // worker left out.
     const missing = ((said && said.total) || 0) - this.rows.length;
-    $('logFoot').textContent = missing > 0
+    $('logFoot').textContent = missing > 0 && this.by !== 'blocked'
       ? `${missing} quieter ${missing === 1 ? 'one is' : 'ones are'} counted in the meter but not listed here.`
       : '';
   },
@@ -2080,6 +2298,30 @@ const log = {
     who.className = 'lrow__who';
     who.textContent = g.key;
     name.append(who);
+
+    if (g.blocked) {
+      el.dataset.blocked = '1';
+      who.title = g.key;
+      const sub = document.createElement('p');
+      sub.className = 'lrow__sub';
+      const why = splitPane.stillBlocked(g.host, g.app);
+      sub.textContent = [g.app, `${g.hits} time${g.hits === 1 ? '' : 's'}`,
+        why === 'app' ? 'the program is blocked' : ''].filter(Boolean).join(' · ');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lrow__allow';
+      b.disabled = !why;
+      b.textContent = why ? 'Allow' : 'Allowed';
+      b.setAttribute('aria-label', `${b.textContent} ${g.host}`);
+      b.hidden = why === 'app';
+      b.addEventListener('click', () => {
+        splitPane.allow(g.host);
+        b.disabled = true;
+        reword(b, 'Allowed');
+      });
+      el.append(name, sub, b);
+      return el;
+    }
 
     const [sn, su] = splitBytes(g.up + g.down);
     const sum = document.createElement('p');
@@ -2208,7 +2450,7 @@ const WAY_SAID = {
 
 
 /* Every provider the app knows, in the order they are shown. */
-const PROVIDER_KEYS = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton'];
+const PROVIDER_KEYS = ['surfshark', 'windscribe', 'nordvpn', 'firefox', 'proton', 'tunnelbear'];
 
 /* Which ways out can work right now: a provider needs an account and its
    servers. */
@@ -2342,131 +2584,224 @@ for (const b of $('routeWith').querySelectorAll('.seg__opt')) {
   });
 }
 
-/* A chip with a way to take it off. Built, not written as a string: these
-   are whatever somebody typed, or names the backend sent. */
-function removableChip(value, label) {
-  const li = document.createElement('li');
-  li.dataset.value = value;
-  const c = document.createElement('span');
-  c.className = 'chip chip--x';
-  const name = document.createElement('span');
-  name.className = 'chip__name';
-  name.textContent = label || value;
-  const x = document.createElement('button');
-  x.type = 'button';
-  x.className = 'chip__x';
-  x.title = 'Remove';
-  x.setAttribute('aria-label', `Remove ${label || value}`);
-  x.append(icon('#i-x', 'ico'));
-  c.append(name, x);
-  li.append(c);
-  return li;
+/* --------------------------------------------------------------- the rules */
+
+/* What a rule can do, and the menu that says so under each name. One menu for
+   every rule there is, opened by the button at the end of its row. */
+const ACTS = {
+  relay: ['Relay', 'even when the rest does not'],
+  line: ['Direct', 'your own line, your own address'],
+  block: ['Blocked', 'no connection at all'],
+  off: ['Off', 'kept here, does nothing'],
+};
+
+/* A number that turns over to the next one, up when it grew. */
+function rollTo(el, n) {
+  const was = el.dataset.n;
+  if (was === String(n)) return;
+  el.dataset.n = n;
+  if (was === undefined || slowMotion.matches || !el.offsetParent) {
+    el.textContent = n;
+    return;
+  }
+  const up = Number(n) > Number(was);
+  const two = (up ? [was, n] : [n, was]).map((v) => {
+    const i = document.createElement('i');
+    i.textContent = v;
+    return i;
+  });
+  el.replaceChildren(...two);
+  const steps = [{ transform: 'none' }, { transform: 'translateY(-100%)' }];
+  for (const i of two) {
+    i.animate(up ? steps : steps.slice().reverse(),
+      { duration: 320, easing: SETTLE, fill: 'both' })
+      .finished.then(() => { if (el.dataset.n === String(n)) el.textContent = n; }, () => {});
+  }
+}
+const SETTLE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
+
+/* Whatever `change` does to the list, what is still there afterwards travels
+   from where it was. Only what is on screen: a list nobody sees just is. */
+function travel(root, change) {
+  const still = slowMotion.matches || !root.offsetParent;
+  const was = new Map();
+  if (!still) {
+    for (const el of root.querySelectorAll('[data-key]')) {
+      if (el.offsetParent) was.set(el.dataset.key, el.getBoundingClientRect().top);
+    }
+  }
+  change();
+  if (still) return;
+  for (const el of root.querySelectorAll('[data-key]')) {
+    const from = was.get(el.dataset.key);
+    if (from === undefined || !el.offsetParent) continue;
+    const by = from - el.getBoundingClientRect().top;
+    if (Math.abs(by) < 1) continue;
+    // Over the rows it passes, and out of the card it is leaving.
+    const card = el.parentElement.closest('.scard');
+    if (card) card.classList.add('is-moving');
+    el.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }],
+      { duration: 380, easing: SETTLE })
+      .finished.catch(() => {}).then(() => card && card.classList.remove('is-moving'));
+  }
 }
 
-/* A list that drops down under the row of buttons it belongs to, with a
-   filter at the top. Shared by the running programs and the places. */
-function dropList(pop, opener, find) {
-  let open = false;
-  function outside(e) {
-    if (!pop.contains(e.target) && !opener.contains(e.target)) hide(false);
-  }
-  function show() {
-    open = true;
-    pop.hidden = false;
-    opener.setAttribute('aria-expanded', 'true');
-    find.focus({ preventScroll: true });
-    pop.scrollIntoView({ block: 'nearest' });
-    document.addEventListener('pointerdown', outside, true);
+const actMenu = (() => {
+  const el = $('actMenu');
+  const at = document.createElement('i');
+  at.className = 'actmenu__at';
+  at.setAttribute('aria-hidden', 'true');
+  const options = () => [...el.querySelectorAll('.actmenu__opt')];
+  let from = null;
+
+  function point(b) {
+    at.style.height = `${b.offsetHeight}px`;
+    at.style.transform = `translateY(${b.offsetTop}px)`;
+    for (const o of options()) o.classList.toggle('is-at', o === b);
   }
   function hide(refocus) {
-    if (!open) return;
-    open = false;
-    pop.hidden = true;
-    opener.setAttribute('aria-expanded', 'false');
+    if (!from) return;
+    const was = from;
+    from = null;
+    putAway(el);
+    was.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside, true);
-    if (refocus) opener.focus({ preventScroll: true });
+    if (refocus) was.focus({ preventScroll: true });
   }
-  pop.addEventListener('keydown', (e) => {
-    const rows = [...pop.querySelectorAll('.runpop__opt')];
-    const at = rows.indexOf(document.activeElement);
+  function outside(e) {
+    if (!el.contains(e.target) && !(from && from.contains(e.target))) hide(false);
+  }
+  function show(btn, acts, hints, pick) {
+    if (from === btn) { hide(true); return; }
+    hide(false);
+    settle(el);               // the last one may still be on its way out
+    from = btn;
+    el.replaceChildren(at, ...acts.map((act) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'actmenu__opt';
+      b.dataset.act = act;
+      b.setAttribute('role', 'menuitemradio');
+      b.setAttribute('aria-checked', String(btn.dataset.act === act));
+      const copy = document.createElement('span');
+      const name = document.createElement('b');
+      name.textContent = ACTS[act][0];
+      const hint = document.createElement('small');
+      hint.textContent = (hints && hints[act]) || ACTS[act][1];
+      copy.append(name, hint);
+      b.append(copy, icon('#i-check', 'ico'));
+      b.addEventListener('click', () => { hide(true); pick(act); });
+      b.addEventListener('pointerenter', () => point(b));
+      b.addEventListener('focus', () => point(b));
+      return b;
+    }));
+    el.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    // Under its button, or over it where there is no room under.
+    const sheet = $('prefs').getBoundingClientRect();
+    const by = btn.getBoundingClientRect();
+    const tall = el.offsetHeight;
+    const under = by.bottom + 6 + tall <= sheet.bottom - 8;
+    el.style.top = `${(under ? by.bottom + 6 : by.top - 6 - tall) - sheet.top}px`;
+    el.style.right = `${sheet.right - by.right}px`;
+    el.dataset.over = under ? '0' : '1';
+    const now = el.querySelector('[aria-checked="true"]') || options()[0];
+    // There as the menu opens, and only moving after that.
+    at.style.transition = 'none';
+    point(now);
+    void at.offsetWidth;
+    at.style.transition = '';
+    now.focus({ preventScroll: true });
+    document.addEventListener('pointerdown', outside, true);
+  }
+  el.addEventListener('keydown', (e) => {
+    const all = options();
+    const i = all.indexOf(document.activeElement);
     if (e.key === 'Escape') {
-      // Here and not in the sheet's handler: Escape puts the list away, not
-      // the screen behind it.
+      // Puts the menu away, not the screen behind it.
       e.preventDefault();
       e.stopPropagation();
       hide(true);
-    } else if (e.key === 'ArrowDown') {
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      (rows[Math.min(at + 1, rows.length - 1)] || find).focus();
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      (at > 0 ? rows[at - 1] : find).focus();
+      all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length].focus();
     }
   });
-  pop.addEventListener('focusout', (e) => {
-    const to = e.relatedTarget;
-    if (open && to && !pop.contains(to) && to !== opener) hide(false);
+  el.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !el.contains(e.relatedTarget)) hide(false);
   });
-  return { show, hide, isOpen: () => open };
-}
+  $('prefsBody').addEventListener('scroll', () => hide(false), { passive: true });
 
-/* ------------------------------------------------------------ split tunnel */
+  /* The button itself. `label` is what the rule is about, for a reader. */
+  function button(label, acts, hints, pick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'actbtn';
+    b.setAttribute('aria-haspopup', 'menu');
+    b.setAttribute('aria-expanded', 'false');
+    const word = document.createElement('span');
+    b.append(word, icon('#i-chev-down', 'ico'));
+    b.set = (act) => {
+      b.dataset.act = act;
+      reword(word, ACTS[act][0]);
+      b.setAttribute('aria-label', `${label}: ${ACTS[act][0]}`);
+    };
+    b.addEventListener('click', () => show(b, acts, hints, pick));
+    return b;
+  }
+  return { button, hide: () => hide(false) };
+})();
 
 /* The pane holds a draft. What the backend says is in force is state.split;
-   the two only become one again on Apply - with a tunnel up, applying
-   restarts the adapter, and that should happen once, not once per chip. A
-   repaint from the backend replaces the draft only while it is untouched. */
+   the two become one again in commit() - with a tunnel up that restarts the
+   adapter, and it should happen once, not once per rule. A repaint from the
+   backend replaces the draft only while it is untouched. */
 const splitPane = (() => {
   const pane = $('prefSplit');
-  const seg = $('splitMode');
-  const apps = $('splitApps');
-  const sites = $('splitSites');
+  const seg = $('splitRest');
   const input = $('splitSite');
+  const siteAdd = $('splitSiteAdd');
   const siteSaid = $('splitSiteSaid');
-  const apply = $('splitApply');
   const told = $('splitApplied');
-  const runBtn = $('splitRunning');
   const find = $('splitRunFind');
   const runList = $('splitRunList');
   const runNone = $('splitRunNone');
-  const pop = dropList($('splitRun'), runBtn, find);
-
-  const MODES = ['off', 'bypass', 'only'];
-  const SAID = {
-    off: 'Everything goes through Relay. The list waits here until one of the other two is chosen.',
-    offIran: 'Everything goes through Relay except Iranian sites, which go straight out. '
-      + 'Programs and Sites wait here until one of the other two is chosen.',
-    bypass: 'Everything goes through Relay except what is listed, which goes straight out.',
-    only: 'Only what is listed goes through Relay; everything else goes straight out.',
-  };
-  // The pill is what is in force, not what is on screen.
-  const PILL = { off: 'off', bypass: 'except list', only: 'only list' };
+  const runAll = $('splitRunAll');
+  const undo = $('ruleUndo');
 
   let draft = null;
-  let answer = null;    // the last Apply's {text, kind}, until the next edit
+  let answer = null;    // the last commit's {text, kind}, until the next edit
   let applying = false;
-  let running = [];
+  let running = null;   // [{exe, open}] once asked, or {error}
+  let everything = false;               // all of it, or what has a window
   let siteErr = '';     // 'local' | 'rejected'
+  let lane = '';        // which kind of site is shown
+  let home = '';        // and which was chosen: what is typed is added there
+  let opened = null;    // the rule whose choices are out: 'apps:chrome.exe'
+  let fresh = null;     // the one just added, for its way in
+  const shut = new Set();               // groups of programs folded away
+  const facts = new Map();              // exe -> {title, icon}
 
+  const words = (l) => (Array.isArray(l) ? l.map(String) : []);
+  const acts = (o) => Object.fromEntries(Object.entries(o || {})
+    .filter(([, act]) => ACTS[act]).map(([k, act]) => [String(k), act]));
   const tidy = (s) => ({
-    mode: MODES.includes(s && s.mode) ? s.mode : 'off',
-    iran: !!(s && s.iran),
-    apps: Array.isArray(s && s.apps) ? s.apps.map(String) : [],
-    domains: Array.isArray(s && s.domains) ? s.domains.map(String) : [],
-    iranOff: Array.isArray(s && s.iranOff) ? s.iranOff.map(String) : [],
-    iranAdd: Array.isArray(s && s.iranAdd) ? s.iranAdd.map(String) : [],
+    rest: s && s.rest === 'line' ? 'line' : 'relay',
+    ads: !!(s && s.ads),
+    iran: s && ACTS[s.iran] ? s.iran : 'off',
+    torrents: s && ACTS[s.torrents] ? s.torrents : 'off',
+    apps: acts(s && s.apps),
+    sites: acts(s && s.sites),
+    iranOff: words(s && s.iranOff),
+    iranAdd: words(s && s.iranAdd),
   });
-  const copy = (s) => ({ ...s, apps: s.apps.slice(), domains: s.domains.slice(),
-                         iranOff: s.iranOff.slice(), iranAdd: s.iranAdd.slice() });
-  // Order-blind: taking a chip off and putting it back is not a change.
-  const key = (list) => list.map((v) => v.toLowerCase()).sort().join('\n');
-  const same = (a, b) => !!a && !!b && a.mode === b.mode && a.iran === b.iran
-    && key(a.apps) === key(b.apps) && key(a.domains) === key(b.domains)
-    && key(a.iranOff || []) === key(b.iranOff || [])
-    && key(a.iranAdd || []) === key(b.iranAdd || []);
-  const listOf = (kind) => (kind === 'program' ? apps : sites);
-  const valuesOf = (kind) => (kind === 'program' ? draft.apps : draft.domains);
-  const rowFor = (list, value) => [...list.children].find((li) => li.dataset.value === value);
+  const copy = (s) => tidy(s);
+  // Order-blind: taking a rule out and putting it back is not a change.
+  const key = (s) => JSON.stringify([s.rest, s.ads, s.iran, s.torrents,
+    Object.entries(s.apps).sort(), Object.entries(s.sites).sort(),
+    s.iranOff.slice().sort(), s.iranAdd.slice().sort()]);
+  const same = (a, b) => !!a && !!b && key(a) === key(b);
+  const count = (x) => Number(x || 0).toLocaleString('en-US');
 
   function take(info) {
     if (!info || !info.split) {
@@ -2480,63 +2815,79 @@ const splitPane = (() => {
     paint();
   }
 
+  const edit = (what) => (act) => { draft[what] = act; edited(); };
+  const iranBtn = actMenu.button('Iranian sites', ['relay', 'line', 'off'], null,
+    edit('iran'));
+  const torrentBtn = actMenu.button('Torrent programs', ['line', 'block', 'off'],
+    { line: 'others in it see your address' }, edit('torrents'));
+  $('ruleIran').append(iranBtn);
+  $('ruleTorrents').append(torrentBtn);
+
   function paint() {
     if (!draft) { pane.hidden = true; return; }
     pane.hidden = false;
     const d = draft;
-    seg.dataset.split = d.mode;
-    pane.dataset.off = d.mode === 'off' ? '1' : '0';
+    seg.dataset.rest = d.rest;
     for (const b of seg.querySelectorAll('.seg__opt')) {
-      b.setAttribute('aria-pressed', String(b.dataset.split === d.mode));
+      b.setAttribute('aria-pressed', String(b.dataset.rest === d.rest));
     }
-    $('splitSaid').textContent = d.mode === 'off' && d.iran ? SAID.offIran : SAID[d.mode];
+    reveal($('splitEmpty'), !(d.rest !== 'line' || d.iran === 'relay'
+      || Object.values(d.apps).concat(Object.values(d.sites)).includes('relay')));
+    $('splitAds').setAttribute('aria-checked', String(d.ads));
+    iranBtn.set(d.iran);
+    torrentBtn.set(d.torrents);
     leakNote();
-    $('splitIran').setAttribute('aria-checked', String(d.iran));
     paintLists();
-    chips(apps, d.apps);
-    chips(sites, d.domains);
+    paintApps();
+    paintSites();
     note();
-    $('splitEmpty').hidden = !(d.mode === 'only' && !d.iran
-                               && !d.apps.length && !d.domains.length);
-    const mode = (state.split || {}).mode || 'off';
-    $('splitPill').dataset.state = mode === 'off' ? '' : 'on';
-    $('splitPill').textContent = PILL[mode];
     if (applying) return;
-    const dirty = !same(d, state.split);
-    apply.disabled = !dirty;
     if (answer) said(told, answer.text, answer.kind);
-    else said(told, dirty ? 'Applying…' : '');
+    else said(told, same(d, state.split) ? '' : 'Applying…');
   }
 
-  /* The counts are the backend's, read off the lists it ships. Zero of both
-     is a copy without them, and saying so beats a switch that matches
-     nothing while looking as though it matches all of Iran. */
+  /* The counts are the backend's, read off the lists it ships. None is a copy
+     without them, and saying so beats a rule that matches nothing while
+     looking as though it matches all of Iran. */
   function paintLists() {
-    const l = state.splitLists;
-    const n = (x) => Number(x || 0).toLocaleString('en-US');
-    $('splitIranSaid').textContent = !l
-      ? 'Iranian domains and Iranian address ranges'
-      : (l.domains || l.ranges)
-        ? `${n(l.domains)} domains and ${n(l.ranges)} address ranges`
-        : 'The lists are missing from this copy, so this has nothing to match';
-    const own = draft && draft.iranAdd.length;
-    if (own) $('splitIranSaid').textContent += ` · ${own} added`;
-    const out = draft && draft.iranOff.length;
-    if (out) $('splitIranSaid').textContent += ` · ${out} taken out`;
+    const l = state.splitLists || {};
+    const missing = 'the list is missing from this copy';
+    const own = [[draft.iranAdd, 'added'], [draft.iranOff, 'taken out']]
+      .filter(([list]) => list.length).map(([list, what]) => `${list.length} ${what}`);
+    $('splitIranSaid').textContent = !(l.domains || l.ranges) ? missing
+      : [`${count(l.domains)} domains`].concat(own.length ? own
+        : `${count(l.ranges)} ranges`).join(' · ');
+    $('splitTorrentsSaid').textContent = l.torrents
+      ? 'qBittorrent, Transmission…' : missing;
+    for (const [what, sub, none] of [
+      ['apps', 'splitAppsSub', 'none yet'],
+      ['sites', 'splitSitesSub', 'none yet · digikala.com or 5.160.0.0/16']]) {
+      const n = Object.keys(draft[what]).length;
+      $(sub).textContent = n ? `${n} rule${n === 1 ? '' : 's'}` : none;
+    }
+    paintAds();
   }
 
-  /* Through the proxy setting the only traffic Relay ever sees is what a
-     program chose to send it, so a program that ignores the setting is not
-     "except" anything - it was never coming through in the first place. */
-  /* Why Iranian sites turns Leak protection on, under the switches - and what
-     is given away where it has been turned off again (split.private). */
+  /* While connected, how much of it there was; the list's length otherwise. */
+  let blocks = 0;
+  function paintAds() {
+    if (!draft) return;
+    const n = (state.splitLists || {}).ads;
+    $('splitAdsSaid').textContent = !n ? 'the list is missing from this copy'
+      : state.split.ads && state.mode === 'on' && blocks
+        ? `${count(blocks)} blocked since you connected`
+        : `${count(n)} addresses`;
+  }
+
+  /* Why Iranian sites going straight turns Leak protection on, and what is
+     given away where it has been turned off again (split.private). */
   function leakNote() {
     const el = $('splitLeak');
-    el.hidden = !draft || !draft.iran || !state.privacy;
-    if (el.hidden) return;
+    const says = !!draft && draft.iran === 'line' && !!state.privacy;
+    if (!says) { reveal(el, false); return; }
     const on = !!state.privacy.webrtc;
-    // "Only these" sends Iranian sites through, and asks the line nothing.
-    const asks = draft.mode !== 'only';
+    // With the rest going straight too, the line is asked nothing.
+    const asks = draft.rest === 'relay';
     el.textContent = on
       ? 'Leak protection is on with Iranian sites. ' + (asks
         ? 'Without it, Relay asks your internet provider’s DNS whether a site that is not on '
@@ -2546,98 +2897,419 @@ const splitPane = (() => {
         ? 'Relay asks your internet provider’s DNS whether a site that is not on the list is '
           + 'Iranian, so the provider sees which sites you open. '
         : 'Your browser can give away your real address. ') + 'Turn it on in Settings.';
+    reveal(el, true);
   }
 
+  /* Through the proxy setting the only traffic Relay ever sees is what a
+     program chose to send it, so a rule about one that ignores the setting
+     has nothing to act on. */
   function note() {
     $('splitAppsNote').textContent = state.routeWith === 'tun'
-      ? 'Every program is affected.'
-      : 'With the proxy setting only programs that use it are affected. '
-        + 'Choose Tunnel above to cover every program.';
+      ? 'Every program is covered.'
+      : 'With the proxy setting only programs that use it are covered. '
+        + 'Choose Tunnel in Routing to cover every program.';
   }
 
-  /* Matched up by value rather than rebuilt, so focus on a remove button
-     survives a repaint that changes nothing. */
-  function chips(list, values) {
-    const have = new Map([...list.children].map((li) => [li.dataset.value, li]));
-    const keep = new Set(values);
-    for (const [v, li] of have) if (!keep.has(v)) li.remove();
-    let at = list.firstElementChild;
-    for (const v of values) {
-      const li = have.get(v) || removableChip(v);
-      if (li === at) at = at.nextElementSibling;
-      else list.insertBefore(li, at);
+  /* ---------------------------------------------------- a rule, as a row */
+
+  /* What it is, and nothing else until it is pressed: then what it can do is
+     laid out under it. Kept by its key rather than rebuilt, so focus and a
+     switch halfway across survive a repaint. */
+  const made = new Map();
+  function row(what, value) {
+    const key = `${what}:${value}`;
+    if (made.has(key)) return made.get(key);
+    const li = document.createElement('li');
+    li.className = 'rule';
+    li.dataset.key = key;
+    li.dataset.value = value;
+
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'rule__head';
+    const tile = document.createElement('span');
+    tile.className = 'rule__tile';
+    tile.setAttribute('aria-hidden', 'true');
+    const copy = document.createElement('span');
+    copy.className = 'rule__copy';
+    const name = document.createElement('b');
+    const sub = document.createElement('small');
+    copy.append(name, sub);
+    head.append(tile, copy, icon('#i-chev-down', 'ico rule__chev'));
+    head.addEventListener('click', () => {
+      opened = opened === key ? null : key;
+      if (what === 'apps') paintApps(); else paintSites();
+    });
+
+    const more = document.createElement('div');
+    more.className = 'rule__more';
+    const fold = document.createElement('div');
+    const within = document.createElement('div');
+    within.className = 'rule__in';
+    const pick = actSwitch(value, (act) => {
+      li.set(act);
+      // The switch arrives before the row leaves for where it now belongs.
+      clearTimeout(li.going);
+      li.going = setTimeout(() => {
+        if (!draft || !(value in draft[what])) return;
+        if (opened === key) opened = null;
+        draft[what][value] = act;
+        edited();
+      }, slowMotion.matches ? 0 : 300);
+    });
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'rule__drop';
+    x.setAttribute('aria-label', `Remove ${value}`);
+    x.title = 'Remove';
+    x.append(icon('#i-trash', 'ico'));
+    x.addEventListener('click', () => remove(what, value, li));
+    within.append(pick, x);
+    fold.append(within);
+    more.append(fold);
+    li.append(head, more);
+
+    li.set = (act) => { li.dataset.act = act; pick.set(act); };
+    li.draw = () => {
+      const out = opened === key;
+      li.classList.toggle('is-open', out);
+      head.setAttribute('aria-expanded', String(out));
+      more.inert = !out;
+      const act = draft[what][value];
+      if (act && li.dataset.act !== act) li.set(act);
+      head.setAttribute('aria-label',
+        `${name.textContent}: ${(ACTS[act] || [''])[0]}`);
+    };
+    if (what === 'sites') {
+      const net = /^[\d./]+$/.test(value);
+      if (net) tile.append(icon('#i-globe', 'ico'));
+      else tile.textContent = value.replace(/^www\./, '')[0] || '';
+      sub.remove();
+      li.mark = (q) => {
+        const at = q ? value.indexOf(q) : -1;
+        if (at < 0) { name.textContent = value; return; }
+        const hit = document.createElement('mark');
+        hit.textContent = value.slice(at, at + q.length);
+        name.replaceChildren(value.slice(0, at), hit, value.slice(at + q.length));
+      };
+      li.mark('');
+    } else {
+      li.tell = () => dress(value, tile, name, sub);
+      li.tell();
     }
+    head.title = value;
+    made.set(key, li);
+    return li;
+  }
+
+  /* Every choice a rule has, side by side, and a thumb that takes the colour
+     of the one it is on. */
+  function actSwitch(label, pick) {
+    const acts = Object.keys(ACTS);
+    const el = document.createElement('div');
+    el.className = 'actseg';
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', `What ${label} does`);
+    const thumb = document.createElement('i');
+    thumb.setAttribute('aria-hidden', 'true');
+    el.append(thumb, ...acts.map((act) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.to = act;
+      b.textContent = ACTS[act][0];
+      b.title = ACTS[act][1];
+      b.addEventListener('click', () => { if (el.dataset.act !== act) pick(act); });
+      return b;
+    }));
+    el.set = (act) => {
+      el.dataset.act = act;
+      thumb.style.transform = `translateX(${acts.indexOf(act) * 100}%)`;
+      for (const b of el.querySelectorAll('button')) {
+        b.setAttribute('aria-pressed', String(b.dataset.to === act));
+      }
+    };
+    return el;
+  }
+
+  /* Puts these rows in this list, in this order, and lets the new one in. */
+  function fill(list, what, values) {
+    const want = values.map((v) => row(what, v));
+    for (const li of [...list.children]) if (!want.includes(li)) li.remove();
+    want.forEach((li, i) => {
+      if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
+      li.draw();
+      if (fresh === li.dataset.key && li.offsetParent) {
+        fresh = null;
+        li.scrollIntoView({ block: 'nearest' });
+        if (!slowMotion.matches) {
+          li.classList.remove('is-new');
+          void li.offsetWidth;
+          li.classList.add('is-new');
+        }
+      }
+    });
+  }
+
+  function forget(what) {
+    for (const [key, li] of made) {
+      if (key.startsWith(`${what}:`) && !(li.dataset.value in draft[what])) {
+        clearTimeout(li.going);
+        li.remove();
+        made.delete(key);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------ taken off */
+
+  let back = null;
+  function remove(what, value, li) {
+    const near = li.nextElementSibling || li.previousElementSibling;
+    const was = Object.entries(draft[what]);
+    clearTimeout(li.going);
+    const go = () => {
+      if (!draft) return;
+      delete draft[what][value];
+      if (opened === li.dataset.key) opened = null;
+      edited();
+      const to = (near && near.isConnected && near.querySelector('.rule__head'))
+        || (what === 'apps' ? $('splitPick') : input);
+      to.focus({ preventScroll: true });
+    };
+    if (slowMotion.matches) go();
+    else {
+      li.inert = true;
+      const tall = li.offsetHeight;
+      const away = { opacity: 0, transform: 'translateX(-22px)' };
+      li.animate([{ height: `${tall}px`, opacity: 1, transform: 'none' },
+        { height: `${tall}px`, ...away, offset: 0.45 }, { height: 0, ...away }],
+      { duration: 290, easing: SETTLE }).finished.catch(() => {}).then(go);
+    }
+    back = () => {
+      // Where it was, among whatever has changed since.
+      const now = draft[what];
+      const order = was.map(([v]) => v);
+      const all = { ...now, [value]: was.find(([v]) => v === value)[1] };
+      const at = (v) => (order.includes(v) ? order.indexOf(v) : order.length);
+      draft[what] = Object.fromEntries(Object.entries(all).sort((a, b) => at(a[0]) - at(b[0])));
+      fresh = `${what}:${value}`;
+      if (what === 'sites') home = all[value];
+      edited();
+    };
+    const known = what === 'apps' && facts.get(value);
+    $('ruleUndoSaid').textContent = `${(known && known.title) || value} removed`;
+    undo.classList.remove('is-on');
+    void undo.offsetWidth;
+    undo.classList.add('is-on');
+    undo.setAttribute('aria-hidden', 'false');
+    $('ruleUndoGo').tabIndex = 0;
+    clearTimeout(undo.timer);
+    undo.timer = setTimeout(noUndo, 5000);
+  }
+  function noUndo() {
+    back = null;
+    clearTimeout(undo.timer);
+    undo.classList.remove('is-on');
+    undo.setAttribute('aria-hidden', 'true');
+    $('ruleUndoGo').tabIndex = -1;
+  }
+  $('ruleUndoGo').addEventListener('click', () => {
+    const go = back;
+    noUndo();
+    if (go && draft) go();
+  });
+
+  /* ------------------------------------------------------------- programs */
+
+  /* A program by its own name and icon where its file could be found, and by
+     the name of the file where not. */
+  function dress(exe, tile, name, sub) {
+    const f = facts.get(exe) || {};
+    if (tile.dataset.icon !== (f.icon || '')) {
+      tile.dataset.icon = f.icon || '';
+      tile.replaceChildren();
+      if (f.icon) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.draggable = false;
+        img.src = f.icon;
+        tile.append(img);
+      }
+    }
+    if (!f.icon && !tile.textContent) tile.textContent = exe[0] || '';
+    name.textContent = f.title || exe;
+    if (sub) { sub.textContent = f.title ? exe : ''; sub.hidden = !f.title; }
+  }
+
+  /* Asked once for each, when there is a page to show it on. */
+  async function learn(names) {
+    const want = names.filter((n) => !facts.has(n));
+    if (!want.length) return;
+    for (const n of want) facts.set(n, {});
+    let got = null;
+    try { got = await window.pywebview.api.aboutApps(want); } catch (err) { got = null; }
+    for (const n of want) {
+      const f = got && got[n];
+      if (f) facts.set(n, { title: String(f.title || ''), icon: String(f.icon || '') });
+      else facts.delete(n);
+    }
+    for (const li of made.values()) if (li.tell) li.tell();
+    if (state.screen === 'apps') drawRunning();
+  }
+
+  const groups = Object.keys(ACTS).map((act) => {
+    const box = document.createElement('section');
+    box.className = 'rgroup';
+    box.dataset.act = act;
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'rgroup__head';
+    head.dataset.key = `group:${act}`;
+    const name = document.createElement('b');
+    name.textContent = ACTS[act][0];
+    const n = document.createElement('span');
+    n.className = 'roll';
+    const say = document.createElement('small');
+    say.textContent = act === 'relay' ? 'through the server' : ACTS[act][1];
+    head.append(document.createElement('i'), name, n, say, icon('#i-chev-down', 'ico'));
+    const list = document.createElement('ul');
+    list.className = 'ilist scard';
+    list.setAttribute('aria-label', `${ACTS[act][0]} programs`);
+    head.addEventListener('click', () => {
+      if (shut.has(act)) shut.delete(act); else shut.add(act);
+      paintApps();
+    });
+    box.append(head, list);
+    $('splitApps').append(box);
+    return { act, box, head, list, n };
+  });
+
+  function paintApps() {
+    if (!draft) return;
+    const screen = $('splitApps').closest('.screen');
+    travel(screen, () => {
+      forget('apps');
+      for (const g of groups) {
+        const mine = Object.keys(draft.apps).filter((v) => draft.apps[v] === g.act);
+        g.box.hidden = !mine.length;
+        g.head.setAttribute('aria-expanded', String(!shut.has(g.act)));
+        g.list.hidden = shut.has(g.act);
+        fill(g.list, 'apps', mine);
+        rollTo(g.n, mine.length);
+      }
+      $('splitAppsNone').hidden = Object.keys(draft.apps).length > 0;
+      if (state.screen === 'apps') drawRunning();
+    });
+    if (state.screen === 'apps') learn(Object.keys(draft.apps));
+  }
+
+  /* ---------------------------------------------------------------- sites */
+
+  const lanes = Object.keys(ACTS).map((act) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'lanes__one';
+    b.dataset.act = act;
+    const n = document.createElement('b');
+    n.className = 'roll';
+    const name = document.createElement('span');
+    name.textContent = ACTS[act][0];
+    b.append(n, name);
+    b.addEventListener('click', () => { home = act; opened = null; paintSites(); });
+    $('siteLanes').append(b);
+    return { act, b, n };
+  });
+  const LANES = {
+    relay: ['These always go through the server.', 'No site is set to Relay.'],
+    line: ['These use your own line and your own address.', 'No site is set to Direct.'],
+    block: ['Nothing opens a connection to these.', 'No site is blocked.'],
+    off: ['Kept here, and used for nothing.', 'No rule is turned off.'],
+  };
+  const other = () => (draft.rest === 'relay' ? 'line' : 'relay');
+  const query = () => input.value.trim().toLowerCase();
+
+  function paintSites() {
+    if (!draft) return;
+    const all = Object.keys(draft.sites);
+    // Several at once are being pasted, not looked for.
+    const q = /[\s,;]/.test(query()) ? '' : query();
+    const hit = all.filter((v) => !q || v.includes(q));
+    const of = (act) => hit.filter((v) => draft.sites[v] === act);
+    if (!home) {
+      home = Object.keys(ACTS).reduce((a, b) => (of(b).length > of(a).length ? b : a), other());
+    }
+    // What is being looked for may be under another heading.
+    lane = q && hit.length && !of(home).length ? draft.sites[hit[0]] : home;
+    travel($('sitesPage'), () => {
+      forget('sites');
+      fill($('splitSites'), 'sites', of(lane));
+    });
+    for (const li of $('splitSites').children) li.mark(q);
+    $('sitesPage').hidden = !of(lane).length;
+    for (const l of lanes) {
+      rollTo(l.n, of(l.act).length);
+      l.b.setAttribute('aria-pressed', String(l.act === lane));
+    }
+    const line = $('siteLanes').querySelector('.lanes__line');
+    line.dataset.act = lane;
+    line.style.transform = `translateX(${Object.keys(ACTS).indexOf(lane) * 100}%)`;
+    $('siteSay').textContent = of(lane).length ? LANES[lane][0]
+      : q ? `Nothing here matches “${input.value.trim()}”.` : LANES[lane][1];
+    const can = !!query() && !all.includes(query());
+    siteAdd.classList.toggle('is-on', can);
+    siteAdd.tabIndex = can ? 0 : -1;
   }
 
   let soon = null;
   function edited() {
     answer = null;
     paint();
-    if (pop.isOpen()) marks();
-    // No Apply button: the change goes in a moment after the last edit, so
-    // a run of edits restarts an adapter once rather than once per edit.
+    // A moment after the last edit, so a run of edits restarts an adapter
+    // once rather than once per edit.
     clearTimeout(soon);
     soon = setTimeout(commit, 700);
   }
 
-  function add(kind, values) {
+  /* A new rule does what the rest does not: that is why it is being added.
+     A site goes under the heading it was typed at. */
+  function add(what, values) {
     if (!draft) return;
-    const into = valuesOf(kind);
-    let fresh = 0;
+    let n = 0;
+    let hit = null;
+    const act = what === 'sites' && home && home !== 'off' ? home : other();
     for (const v of values) {
-      const hit = into.find((x) => x.toLowerCase() === v.toLowerCase());
-      // Already in: the chip that is there lights up instead.
-      if (hit) {
-        const li = rowFor(listOf(kind), hit);
-        if (li) lit(li.firstElementChild);
-        continue;
-      }
-      into.push(v);
-      fresh += 1;
+      const had = Object.keys(draft[what]).find((x) => x.toLowerCase() === v.toLowerCase());
+      if (had) { hit = had; continue; }
+      draft[what][v] = act;
+      if (what === 'sites') home = act; else shut.delete(act);
+      fresh = `${what}:${v}`;
+      n += 1;
     }
-    if (fresh) edited();
-  }
-
-  function leave(li, kind) {
-    if (!li) return;
-    const value = li.dataset.value;
-    const near = li.nextElementSibling || li.previousElementSibling;
-    const held = li.contains(document.activeElement);
-    const into = valuesOf(kind);
-    const i = into.indexOf(value);
-    if (i >= 0) into.splice(i, 1);
-    edited();
-    if (!held) return;
-    const to = (near && near.isConnected && near.querySelector('.chip__x'))
-      || (kind === 'program' ? $('splitPick') : input);
-    to.focus({ preventScroll: true });
-  }
-
-  for (const [list, kind] of [[apps, 'program'], [sites, 'site']]) {
-    list.addEventListener('click', (e) => {
-      const x = e.target.closest('.chip__x');
-      if (x) leave(x.closest('li'), kind);
-    });
-    list.addEventListener('keydown', (e) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
-      const x = e.target.closest('.chip__x');
-      if (!x) return;
-      e.preventDefault();
-      leave(x.closest('li'), kind);
-    });
+    if (n) {
+      // One on its own opens, for what it does to be changed from the start.
+      opened = what === 'apps' && n === 1 ? fresh : null;
+      edited();
+      return;
+    }
+    // Already in: the row that is there lights up instead.
+    if (hit && what === 'sites') home = draft.sites[hit];
+    if (hit) shut.delete(draft[what][hit]);
+    paint();
+    const li = hit && made.get(`${what}:${hit}`);
+    if (li) { li.scrollIntoView({ block: 'nearest' }); lit(li.querySelector('b')); }
   }
 
   for (const b of seg.querySelectorAll('.seg__opt')) {
     b.addEventListener('click', () => {
-      if (!draft || draft.mode === b.dataset.split) return;
-      draft.mode = b.dataset.split;
+      if (!draft || draft.rest === b.dataset.rest) return;
+      draft.rest = b.dataset.rest;
       edited();
     });
   }
 
-  $('splitIran').addEventListener('click', () => {
+  $('splitAds').addEventListener('click', () => {
     if (!draft) return;
-    draft.iran = !draft.iran;
+    draft.ads = !draft.ads;
     edited();
   });
 
@@ -2645,7 +3317,6 @@ const splitPane = (() => {
      cannot be asked for behind it. */
   $('splitPick').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    pop.hide(false);
     busy(btn, true);
     let r = null;
     try { r = await window.pywebview.api.pickApps(); } catch (err) { r = null; }
@@ -2656,112 +3327,166 @@ const splitPane = (() => {
       paint();
       return;
     }
-    add('program', (Array.isArray(r.apps) ? r.apps : []).map(String));
+    add('apps', (Array.isArray(r.apps) ? r.apps : []).map(String));
   });
 
-  /* Commas and new lines separate entries, so a list pasted from somewhere
-     else goes in as the several chips it is. The backend has the real say
-     on Apply. */
+  /* The field finds what is there and adds what is not. Spaces, commas and new
+     lines separate entries, so a list pasted from somewhere else goes in as
+     the several rules it is. The backend has the real say in commit(). */
+  function no(text) {
+    siteErr = 'local';
+    said(siteSaid, text, 'bad');
+    shake();
+    input.focus({ preventScroll: true });
+  }
+  function shake() {
+    const box = $('siteFind');
+    box.classList.remove('is-no');
+    void box.offsetWidth;
+    box.classList.add('is-no');
+  }
   function addSites() {
-    const parts = input.value.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-    if (!parts.length) {
-      siteErr = 'local';
-      said(siteSaid, 'Type a site, an address or a range first.', 'bad');
-      input.focus({ preventScroll: true });
-      return;
-    }
-    const spaced = parts.find((p) => /\s/.test(p));
-    if (spaced) {
-      siteErr = 'local';
-      said(siteSaid, `“${spaced}” has a space in it.`, 'bad');
-      return;
-    }
+    const parts = input.value.split(/[\s,;]+/).filter(Boolean);
+    if (!parts.length) { no('Type a site, an address or a range first.'); return; }
+    const odd = parts.find((v) => !/[.:]/.test(v));
+    if (odd) { no(`“${odd}” is not a whole address. Type it like digikala.com.`); return; }
     if (siteErr === 'local') { siteErr = ''; said(siteSaid, ''); }
-    add('site', parts);
     input.value = '';
+    add('sites', parts);
   }
 
-  $('splitSiteAdd').addEventListener('click', addSites);
+  siteAdd.addEventListener('click', () => { addSites(); input.focus({ preventScroll: true }); });
   // Enter adds; it does not apply. Applying can restart the adapter.
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); addSites(); }
+    if (e.key === 'Escape' && input.value) {
+      // Clears the field, and leaves the screen where it is.
+      e.preventDefault();
+      e.stopPropagation();
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+    }
   });
   input.addEventListener('input', () => {
-    if (siteErr === 'local') { siteErr = ''; said(siteSaid, ''); }
+    if (siteErr) { siteErr = ''; said(siteSaid, ''); }
+    opened = null;
+    paintSites();
+  });
+  // A field of one line drops the line breaks of what is pasted into it, and
+  // two sites would become one.
+  input.addEventListener('paste', (e) => {
+    const text = e.clipboardData && e.clipboardData.getData('text');
+    if (!text || !/\n/.test(text.trim())) return;
+    e.preventDefault();
+    input.setRangeText(text.trim().split(/[\s,;]+/).join(', '),
+      input.selectionStart, input.selectionEnd, 'end');
+    input.dispatchEvent(new Event('input'));
   });
 
   /* ----------------------------------------------------- running now */
 
-  function marks() {
-    const mine = new Set(draft.apps.map((a) => a.toLowerCase()));
-    for (const b of runList.querySelectorAll('.runpop__opt')) {
-      b.setAttribute('aria-pressed', String(mine.has(b.dataset.app.toLowerCase())));
-    }
+  /* What has a window, as its own icon: that is what somebody means nine
+     times in ten. The rest is behind a line of its own. */
+  const tiles = new Map();
+  function runTile(exe) {
+    if (tiles.has(exe)) return tiles.get(exe);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'runtile';
+    b.dataset.app = exe;
+    const pic = document.createElement('span');
+    pic.className = 'runtile__pic';
+    const plus = document.createElement('i');
+    plus.append(icon('#i-plus', 'ico'));
+    const name = document.createElement('span');
+    name.className = 'runtile__name';
+    b.append(pic, plus, name);
+    b.tell = () => {
+      dress(exe, pic, name, null);
+      b.title = exe;
+      b.setAttribute('aria-label', `Add a rule for ${name.textContent}`);
+    };
+    b.addEventListener('click', () => {
+      const from = pic.getBoundingClientRect();
+      add('apps', [exe]);
+      const li = made.get(`apps:${exe}`);
+      const to = li && li.querySelector('.rule__tile');
+      if (!to || slowMotion.matches) return;
+      // Its icon goes up to the row it has become.
+      const at = to.getBoundingClientRect();
+      li.classList.add('is-landing');
+      to.animate([{ transform: `translate(${from.left - at.left}px, ${from.top - at.top}px)` },
+        { transform: 'none' }], { duration: 420, easing: SETTLE })
+        .finished.catch(() => {}).then(() => li.classList.remove('is-landing'));
+      li.querySelector('.rule__head').focus({ preventScroll: true });
+    });
+    tiles.set(exe, b);
+    return b;
   }
 
   function drawRunning() {
-    const q = find.value.trim().toLowerCase();
-    const shown = running.filter((a) => a.toLowerCase().includes(q));
-    runList.replaceChildren(...shown.map((a) => {
-      const li = document.createElement('li');
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'runpop__opt';
-      b.dataset.app = a;
-      const name = document.createElement('span');
-      name.className = 'runpop__name';
-      name.textContent = a;
-      b.append(name, icon('#i-check', 'ico runpop__check'));
-      li.append(b);
-      return li;
-    }));
-    marks();
-    runNone.hidden = shown.length > 0;
-    runNone.textContent = running.length
-      ? `Nothing running matches “${find.value.trim()}”.`
-      : 'Windows named nothing running that could be listed.';
+    if (!draft) return;
+    const all = Array.isArray(running) ? running.filter((r) => !(r.exe in draft.apps)) : [];
+    const front = all.filter((r) => r.open);
+    const rest = all.length - front.length;
+    const q = everything ? find.value.trim().toLowerCase() : '';
+    const named = (r) => `${r.exe} ${(facts.get(r.exe) || {}).title || ''}`.toLowerCase();
+    const shown = (everything ? all : front).filter((r) => !q || named(r).includes(q));
+    const want = shown.map((r) => runTile(r.exe));
+    for (const el of [...runList.children]) if (!want.includes(el)) el.remove();
+    want.forEach((el, i) => {
+      if (runList.children[i] !== el) runList.insertBefore(el, runList.children[i] || null);
+      el.tell();
+    });
+    runList.hidden = !want.length;
+    $('splitRunFindRow').hidden = !everything;
+    runAll.hidden = !rest && !everything;
+    runAll.setAttribute('aria-expanded', String(everything));
+    $('splitRunAllName').textContent = everything ? 'Show fewer'
+      : `Everything running (${count(all.length)})`;
+    runNone.hidden = want.length > 0;
+    runNone.textContent = running === null ? 'Looking…'
+      : running.error ? running.error
+        : q ? `Nothing running matches “${find.value.trim()}”.`
+          : rest ? 'Nothing else with a window open.'
+            : 'Windows named nothing running that could be listed.';
+    if (running !== null) learn(shown.map((r) => r.exe));
   }
 
-  runBtn.addEventListener('click', async () => {
-    if (pop.isOpen()) { pop.hide(true); return; }
-    if (!draft || runBtn.dataset.busy === '1') return;
-    busy(runBtn, true);
+  async function lookRunning() {
     let r = null;
     try { r = await window.pywebview.api.runningApps(); } catch (err) { r = null; }
-    busy(runBtn, false);
-    running = r && Array.isArray(r.apps) ? r.apps.map(String) : [];
-    find.value = '';
-    drawRunning();
-    if (!r || r.error) {
-      runNone.hidden = false;
-      runNone.textContent = (r && r.error) || 'Windows would not say what is running.';
-    }
-    pop.show();
-  });
-
-  function toggleRunning(b) {
-    const a = b.dataset.app;
-    const hit = draft.apps.find((x) => x.toLowerCase() === a.toLowerCase());
-    if (hit) {
-      draft.apps.splice(draft.apps.indexOf(hit), 1);
-      edited();
-      return;
-    }
-    add('program', [a]);
+    running = r && !r.error && Array.isArray(r.apps)
+      ? r.apps.map((a) => ({ exe: String(a.exe), open: !!a.open }))
+      : { error: (r && r.error) || 'Windows would not say what is running.' };
+    if (state.screen === 'apps') drawRunning();
   }
 
   find.addEventListener('input', drawRunning);
-  runList.addEventListener('click', (e) => {
-    const b = e.target.closest('.runpop__opt');
-    if (b) toggleRunning(b);
+  runAll.addEventListener('click', () => {
+    everything = !everything;
+    find.value = '';
+    drawRunning();
+    if (everything) find.focus({ preventScroll: true });
   });
-  find.addEventListener('keydown', (e) => {
-    // Type, Enter: the first match goes in. Only ever in.
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    const first = runList.querySelector('.runpop__opt');
-    if (first && first.getAttribute('aria-pressed') !== 'true') toggleRunning(first);
-  });
+
+  /* A page of rules is opened as it is, and not halfway through something. */
+  function screen(slug) {
+    actMenu.hide();
+    noUndo();
+    opened = null;
+    if (slug === 'sites') {
+      input.value = '';
+      home = '';
+      if (siteErr === 'local') { siteErr = ''; said(siteSaid, ''); }
+      paintSites();
+    } else if (slug === 'apps') {
+      everything = false;
+      find.value = '';
+      paintApps();
+      lookRunning();
+    }
+  }
 
   /* ------------------------------------------------------------ apply */
 
@@ -2770,23 +3495,17 @@ const splitPane = (() => {
      possibly behind a UAC prompt, so possibly behind a person. */
   async function commit() {
     if (applying || !draft || same(draft, state.split)) return;
-    pop.hide(false);
     const want = copy(draft);
-    const before = state.split;
-    const tunUp = state.mode === 'on' && state.systemProxy && state.routeWith === 'tun'
-      && !(want.mode === 'off' && (!before || before.mode === 'off')
-           && !want.iran && !(before && before.iran));
+    const tunUp = state.mode === 'on' && state.systemProxy && state.routeWith === 'tun';
     applying = true;
     answer = null;
-    busy(apply, true);
     said(told, tunUp
-      ? `Restarting the network adapter with the new list…${
+      ? `Restarting the network adapter with the new rules…${
         state.elevated ? '' : ' Windows may ask for approval.'}`
       : 'Applying…', 'work');
     let r = null;
     try { r = await window.pywebview.api.setSplit(want); } catch (err) { r = null; }
     applying = false;
-    busy(apply, false);
     // Edited while it was out: that edit is newer than the answer.
     const moved = !same(draft, want);
     if (!r || r.ok === false) {
@@ -2798,30 +3517,13 @@ const splitPane = (() => {
       const rejected = Array.isArray(r.rejected) ? r.rejected.map(String) : [];
       siteErr = rejected.length ? 'rejected' : '';
       said(siteSaid, rejected.length
-        ? `Left out — not a site, address or range: ${rejected.join(', ')}`
+        ? `Left out, not a site, address or range: ${rejected.join(', ')}`
         : '', 'bad');
+      if (rejected.length) shake();
       const now = r.applied === 'now';
-      let text;
-      if (state.split.mode !== 'off') {
-        text = !now ? 'Saved. It takes effect the next time Relay connects.'
-          : tunUp ? 'In force — the adapter is back up with the new list.'
-            : 'In force on the connection that is up now.';
-      } else if (before && before.mode !== 'off') {
-        text = !now ? 'Saved. It is off from the next time Relay connects.'
-          : state.split.iran ? 'Off. Only Iranian sites go straight out now.'
-            : 'Off. Everything goes through Relay again.';
-      } else if (before && before.iran !== state.split.iran) {
-        text = !now ? 'Saved. It takes effect the next time Relay connects.'
-          : state.split.iran ? 'In force. Iranian sites go straight out.'
-            : 'In force. Iranian sites go through Relay too.';
-      } else if (state.split.iran && before
-                 && (key(before.iranOff) !== key(state.split.iranOff)
-                     || key(before.iranAdd) !== key(state.split.iranAdd))) {
-        text = now ? 'In force on the connection that is up now.'
-          : 'Saved. It takes effect the next time Relay connects.';
-      } else {
-        text = 'Saved. The list is kept for when it is turned on.';
-      }
+      let text = !now ? 'Saved. It takes effect the next time Relay connects.'
+        : tunUp ? 'In force. The adapter is back up with the new rules.'
+          : 'In force on the connection that is up now.';
       if (r.privacy) {
         paintPrivacy(r.privacy);
         const open = (r.restart || []).join(', ');
@@ -2834,7 +3536,24 @@ const splitPane = (() => {
     if (moved) { clearTimeout(soon); soon = setTimeout(commit, 0); }
   }
 
-  apply.addEventListener('click', commit);
+  /* A rule for one site from outside the pane: What went where, "Allow". It
+     goes the way the rest goes. */
+  function allow(host) {
+    if (!draft) return;
+    draft.sites[host] = draft.rest;
+    edited();
+  }
+
+  /* What the rules say now of something they blocked earlier. */
+  function stillBlocked(host, app) {
+    if (!draft) return 'site';
+    if (app && draft.apps[app.toLowerCase()] === 'block') return 'app';
+    for (let h = host; h; h = h.split('.').slice(1).join('.')) {
+      const act = draft.sites[h];
+      if (act && act !== 'off') return act === 'block' ? 'site' : '';
+    }
+    return 'site';
+  }
 
   function flipIran(v) {
     if (!draft) return;
@@ -2859,8 +3578,12 @@ const splitPane = (() => {
     edited();
   }
 
-  return { take, paint, note, leakNote, hide: () => pop.hide(false),
-           iranOn: () => !!(draft && draft.iran),
+  return { take, paint, note, leakNote, allow, stillBlocked,
+           screen,
+           // For the layout check: what was edited there is not to be kept.
+           drop: () => { clearTimeout(soon); draft = null; },
+           blocked: (n) => { if (n !== blocks) { blocks = n; paintAds(); } },
+           iranOn: () => !!(draft && draft.iran !== 'off'),
            iranOff: () => (draft ? draft.iranOff : []),
            iranAdd: () => (draft ? draft.iranAdd : []),
            flipIran, addIran, dropIran };
@@ -2871,58 +3594,240 @@ const splitPane = (() => {
 /* Off, the proxy listens on this machine only. On, it listens on the LAN
    too, which needs a Windows Firewall rule - the backend asks for it with a
    UAC prompt, so the page says so before the click. */
-/* Export for phones. The list is every server on offer, quickest first;
-   up to twelve can be ticked, and the rest stop taking ticks at twelve. */
-/* Multi connection: more exits, each on a port of its own, with Windows
-   pointed at none of them. The list of ports on top - each a server, a port
-   you can change while it is stopped, a switch, and what it is moving - and
-   the servers to add from underneath, the same rows as the export screen. */
-const multiPane = (() => {
-  const api = () => window.pywebview.api;
-  const NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-    firefox: 'Firefox VPN', proton: 'Proton VPN' };
-  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
-  proton: '#i-pv' };
-  let rows = [];                 // the servers, from multiList
-  let byFile = new Map();
-  let slots = [];                // from the backend, as they stand
-  let max = 12;
-  let provider = 'all';
-  let open = false;
-  let timer = null;
-  let relay = null;              // multiList's word on the relay: hasKey, host, on
-  const busy = new Set();        // ports with a start or stop in flight
-  const editing = new Set();     // ports whose field has focus: not repainted
-
+/* What Export and Multi connection both say about a server. */
+const SRV = (() => {
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
   const countryName = (cc) => {
     const c = state.countries.find((x) => x.code === cc);
     return c ? c.name : nameOf(cc);
   };
-  const shortHost = (h) => String(h || '').split('.')[0];
-  const whoOf = (r) => (r && MARKS[r.provider] ? r.provider : 'surfshark');
+  const cityOf = (r) => r.cityName || r.city || '';
+  // Answering first, quickest first; then untested; then the ones that did
+  // not answer - the same order the picker uses.
+  const rank = (x) => (x.ok ? 0 : x.ok === false ? 2 : 1);
+  return {
+    el,
+    countryName,
+    cityOf,
+    many: (n, one) => `${n} ${n === 1 ? one : `${one}s`}`,
+    placeOf: (r) => cityOf(r) || countryName(r.country),
+    timeOf: (r) => (r.ok && r.ms != null ? `${Math.round(r.ms)} ms`
+      : r.ok === false ? 'no answer' : ''),
+    flag(cc) {
+      const i = el('i', 'xp__flag');
+      i.style.backgroundImage = flagUrl(cc);
+      return i;
+    },
+    group(list, by) {
+      const m = new Map();
+      for (const r of list) {
+        const k = by(r);
+        if (!m.has(k)) m.set(k, []);
+        m.get(k).push(r);
+      }
+      return m;
+    },
+    inOrder: (rows) => rows.slice().sort((a, b) => rank(a) - rank(b)
+      || (a.ms ?? 1e9) - (b.ms ?? 1e9)
+      || countryName(a.country).localeCompare(countryName(b.country))),
+  };
+})();
 
-  function mark(who, cls = 'xp__logo') {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', `${cls} xp__logo--${who}`);
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', MARKS[who]);
-    svg.append(use);
-    return svg;
+/* The list of servers under Export and Multi connection: countries, which
+   open into their cities, and a city with several servers into those. What
+   a line's button does is the screen's own: `button(list, what)` makes one
+   and says how it is painted again. */
+function serverPicker({ list: into, who, search, rows, button, notes }) {
+  const { el, flag, many, countryName, cityOf, placeOf, timeOf, group } = SRV;
+  const off = new Set();          // providers switched off in the search field
+  const open = new Set();         // countries, and `country|city`
+  let live = [];                  // what repaints a button without redrawing it
+
+  /* A line of the list: what it is, its time, its button. With `more` the
+     line opens, and `more` fills what is under it when it first does. */
+  function line(cls, key, list, what, parts, more) {
+    const box = el('div', 'xt__group');
+    const row = el('div', `xt__row ${cls}`);
+    if (list.every((r) => r.ok === false)) row.dataset.dead = 'true';
+    const head = el(more ? 'button' : 'div', 'xt__head');
+    head.append(...parts, el('span', 'xt__ms', timeOf(list[0])));
+    const does = button(list, what);
+    does.paintIt();
+    live.push(does);
+    row.append(head, does.b);
+    box.append(row);
+    if (more) {
+      head.type = 'button';
+      const under = el('div', 'xt__under');
+      const show = () => {
+        const on = open.has(key);
+        head.setAttribute('aria-expanded', String(on));
+        under.hidden = !on;
+        if (on && !under.firstChild) under.append(...more());
+      };
+      head.addEventListener('click', () => {
+        if (open.has(key)) open.delete(key); else open.add(key);
+        show();
+      });
+      box.append(under);
+      show();
+    }
+    return box;
   }
 
-  function icon(id) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'ico');
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', `#${id}`);
-    svg.append(use);
-    return svg;
+  function serverLine(r) {
+    const copy = el('span', 'xt__copy');
+    copy.append(el('span', 'xt__ip', r.ip));
+    const mark = icon(PROVIDER_MARK[r.provider] || PROVIDER_MARK.surfshark,
+      `xp__logo xp__logo--${r.provider}`);
+    const line_ = line('xt__row--server', '', [r], `${placeOf(r)} ${r.ip}`, [copy, mark], null);
+    line_.title = `${PROVIDER_NAMES[r.provider] || ''} ${r.host}`.trim();
+    return line_;
   }
+
+  function cityLine(cc, city, list) {
+    const copy = el('span', 'xt__copy');
+    const b = el('b', '', city || 'Elsewhere');
+    copy.append(b);
+    if (list.length > 1) { copy.append(el('small', '', many(list.length, 'server'))); }
+    return line('xt__row--city', `${cc}|${city}`, list, city || countryName(cc), [copy],
+      list.length > 1 ? () => list.map(serverLine) : null);
+  }
+
+  /* `flat` is the country alone, with nothing to open. */
+  function country(list, flat) {
+    const cc = list[0].country;
+    const cities = group(list, cityOf);
+    const names = [...cities.keys()];
+    const copy = el('span', 'xt__copy');
+    const rest = names.length - 1;
+    const where = !names[0] ? many(list.length, 'server')
+      : rest === 0 ? names[0]
+        : rest === 1 && names[1] ? `${names[0]} and ${names[1]}`
+          : `${names[0]} and ${rest} more ${rest === 1 ? 'city' : 'cities'}`;
+    copy.append(el('b', '', countryName(cc)), el('small', '', where));
+    const more = flat || list.length < 2 ? null
+      : names.length > 1 ? () => names.map((c) => cityLine(cc, c, cities.get(c)))
+        : () => list.map(serverLine);
+    return line('xt__row--country', cc, list, countryName(cc), [flag(cc), copy], more);
+  }
+
+  /* What the search leaves. A country's own name brings all of it; a city's
+     or an address's brings the country opened down to what was meant. */
+  function found() {
+    const q = search.value.trim().toLowerCase();
+    const shown = rows().filter((r) => !off.has(r.provider));
+    if (!q) return shown;
+    return shown.filter((r) => {
+      if (countryName(r.country).toLowerCase().includes(q) || r.country === q) return true;
+      if (cityOf(r).toLowerCase().includes(q)) { open.add(r.country); return true; }
+      if (`${r.host} ${r.ip} ${r.nick || ''}`.toLowerCase().includes(q)) {
+        open.add(r.country); open.add(`${r.country}|${cityOf(r)}`);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  function paint() {
+    live = live.filter((x) => { if (x.b.isConnected) x.paintIt(); return x.b.isConnected; });
+  }
+
+  function draw() {
+    const got = found();
+    const frag = document.createDocumentFragment();
+    for (const of of group(got, (r) => r.country).values()) frag.append(country(of));
+    for (const t of notes(got)) frag.append(el('p', 'xt__note', t));
+    into.replaceChildren(frag);
+    paint();
+  }
+
+  /* The providers there are servers of; pressed is shown. Only when there is
+     more than one to choose between. */
+  function providers() {
+    who.textContent = '';
+    const there = Object.keys(PROVIDER_NAMES).filter((p) => rows().some((r) => r.provider === p));
+    for (const p of [...off]) if (!there.includes(p)) off.delete(p);
+    if (there.length < 2) { off.clear(); return; }
+    for (const p of there) {
+      const b = el('button');
+      b.type = 'button';
+      b.append(icon(PROVIDER_MARK[p], `xp__logo xp__logo--${p}`));
+      const tell = () => {
+        const on = !off.has(p);
+        b.setAttribute('aria-pressed', String(on));
+        b.setAttribute('aria-label', PROVIDER_NAMES[p]);
+        b.title = `${on ? 'Hide' : 'Show'} ${PROVIDER_NAMES[p]}`;
+      };
+      b.addEventListener('click', () => {
+        // The last one shown stays: a list of nothing is not a choice.
+        if (off.has(p)) off.delete(p); else if (off.size < there.length - 1) off.add(p);
+        tell(); draw();
+      });
+      tell();
+      who.append(b);
+    }
+  }
+
+  function searched() { open.clear(); draw(); into.scrollTop = 0; }
+  search.addEventListener('input', searched);
+
+  return {
+    draw,
+    paint,
+    providers,
+    country,
+    search: searched,
+    // The quickest countries, each with all its servers.
+    quickest: (n) => [...group(rows().filter((r) => r.ok !== false && !off.has(r.provider)),
+      (r) => r.country).values()].slice(0, n),
+  };
+}
+
+/* Multi connection: more exits, each on a port of its own, with Windows
+   pointed at none of them. The port is the headline of its row, because it
+   is what a program is given: a press copies the address. The rest of a row
+   opens what is seldom needed - another port, the relay, removing it.
+   Servers are added from a tray, off the list Export uses. */
+const multiPane = (() => {
+  const api = () => window.pywebview.api;
+  const { el, flag, cityOf, countryName, placeOf } = SRV;
+  const MIN = 1024;
+  const MAX = 65535;
+  const SEEN = 24;               // readings in a row's line, one a poll
+  let rows = [];                 // the servers, from multiList
+  let byFile = new Map();
+  let slots = [];                // from the backend, as they stand
+  let max = 12;
+  let next = 9101;               // the port the next server would get
+  let mainPort = 0;
+  let read = 'loading';          // or 'ready', 'failed'
+  let open = false;
+  let picking = false;           // the tray is up, with the servers in it
+  let adding = false;
+  let opened = null;             // the port whose row is open
+  let timer = null;
+  let turn = 0;                  // counts answers, so a late poll is dropped
+  let sweep = 0;                 // counts "All off", which ends an "All on"
+  let relay = null;              // multiList's word on the relay: hasKey, host, on
+  const busy = new Set();        // ports with something in flight
+  const lines = new Map();       // port -> its row on the page
+  const seen = new Map();        // port -> what it was bringing down, lately
+
+  const isUp = (s) => s.state === 'on' || s.state === 'starting';
+  const say = (text, kind) => said($('mcSaid'), text, kind);
 
   function take(r) {
-    if (r && Array.isArray(r.slots)) slots = r.slots;
+    if (!r) return;
+    turn += 1;
+    if (Array.isArray(r.slots)) slots = r.slots;
+    if (r.next) next = r.next;
+    if (r.mainPort) mainPort = r.mainPort;
     paintTag();
   }
 
@@ -2934,318 +3839,463 @@ const multiPane = (() => {
 
   /* ---------------------------------------------------------- the ports */
 
-  function slotRow(s) {
-    const r = byFile.get(s.file);
-    const who = whoOf(r);
-    const el = document.createElement('div');
-    el.className = 'mc__row';
-    el.setAttribute('role', 'listitem');
-    el.dataset.state = s.state;
-    el.dataset.port = s.port;
+  /* The number, a digit at a time, so that a new port turns only the digits
+     that are not what they were. */
+  function digits(box, port) {
+    const now = String(port);
+    const was = box.dataset.at || '';
+    if (was === now) return;
+    box.dataset.at = now;
+    const way = Number(now) > Number(was) ? 'up' : 'down';
+    box.replaceChildren(...[...now].map((d, i) => {
+      const one = el('i', '', d);
+      if (was && was[was.length - now.length + i] !== d) one.dataset.roll = way;
+      return one;
+    }));
+  }
 
-    const flag = document.createElement('i');
-    flag.className = 'xp__flag';
-    if (r) flag.style.backgroundImage = flagUrl(r.country);
+  function note(s) {
+    if (s.state !== 'on') { seen.delete(s.port); return; }
+    const had = seen.get(s.port) || [];
+    had.push((s.traffic && s.traffic.downRate) || 0);
+    if (had.length > SEEN) had.shift();
+    seen.set(s.port, had);
+  }
 
-    const copy = document.createElement('span');
-    copy.className = 'xp__copy';
-    const b = document.createElement('b');
-    b.textContent = r ? (r.cityName ? `${countryName(r.country)} · ${r.cityName}` : countryName(r.country))
-      : 'No longer in the list';
-    const small = document.createElement('small');
-    small.className = 'mono';
-    small.textContent = r ? `${shortHost(r.host)}  ${r.ip}` : s.file;
-    const name = document.createElement('span');
-    name.className = 'mc__name';
-    name.title = NAMES[who];
-    name.append(b, mark(who));
-    // The exit's line: where it is, and whether the way there is the relay.
-    const sub = document.createElement('span');
-    sub.className = 'mc__sub';
-    sub.append(small);
-    copy.append(name, sub);
+  /* Against its own busiest moment, but never less than 64 KB/s: a port with
+     nothing on it is a flat line, not a mountain range of keep-alives. */
+  function drawLine(path, s) {
+    const had = seen.get(s.port) || [];
+    const top = Math.max(65536, ...had);
+    // The newest at the right end; what was not read yet is not drawn.
+    const from = SEEN - had.length;
+    path.setAttribute('points', had.map((v, i) => (
+      `${(1 + ((from + i) * 54) / (SEEN - 1)).toFixed(1)},${(23 - (v / top) * 20).toFixed(1)}`)).join(' '));
+  }
 
-    const sw = document.createElement('button');
-    sw.type = 'button';
-    sw.className = 'toggle';
-    sw.setAttribute('role', 'switch');
-    sw.setAttribute('aria-label', `Port ${s.port}`);
-    sw.setAttribute('aria-checked', String(s.state === 'on' || s.state === 'starting'));
-    sw.disabled = busy.has(s.port) || s.state === 'starting' || !s.known;
-    sw.append(document.createElement('span'));
-    sw.addEventListener('click', () => flip(s.port, s.state === 'on' || s.state === 'starting'));
+  function makeRow() {
+    let s = null;
+    const box = el('div', 'mc__row');
+    box.setAttribute('role', 'listitem');
 
-    const line = document.createElement('div');
-    line.className = 'mc__line';
-    const dot = document.createElement('i');
-    dot.className = 'mc__dot';
-    const addr = document.createElement('span');
-    addr.className = 'mc__addr mono';
-    addr.textContent = '127.0.0.1:';
-    const port = document.createElement('input');
-    port.className = 'mc__port mono';
-    port.type = 'text';
-    port.inputMode = 'numeric';
-    port.maxLength = 5;
-    port.spellcheck = false;
-    port.value = String(s.port);
-    port.setAttribute('aria-label', 'Port');
-    const locked = s.state === 'on' || s.state === 'starting';
-    port.readOnly = locked;
-    port.title = locked ? 'Stop it to change the port' : 'Change the port';
-    port.addEventListener('focus', () => editing.add(s.port));
-    port.addEventListener('blur', () => editing.delete(s.port));
-    port.addEventListener('change', () => { editing.delete(s.port); setPort(s.port, port); });
-    port.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') port.blur();
-      if (e.key === 'Escape') { port.value = String(s.port); port.blur(); }
+    const num = el('button', 'mc__num');
+    num.type = 'button';
+    const figures = el('span');
+    num.append(figures);
+    num.addEventListener('click', () => {
+      copyText(num, `127.0.0.1:${s.port}`);
+      $('mcHeard').textContent = `Copied 127.0.0.1:${s.port}`;
+      setTimeout(() => { $('mcHeard').textContent = ''; }, 2000);
     });
-    const cp = document.createElement('button');
-    cp.type = 'button';
-    cp.className = 'mc__icon';
-    cp.title = 'Copy the address';
-    cp.setAttribute('aria-label', `Copy 127.0.0.1:${s.port}`);
-    cp.append(icon('i-copy'));
-    cp.addEventListener('click', () => copyText(cp, `127.0.0.1:${s.port}`));
 
-    const meta = document.createElement('span');
-    meta.className = 'mc__meta mono';
-    if (s.state === 'on' && s.traffic) {
-      meta.textContent = `↓${rateWords(s.traffic.downRate)} ↑${rateWords(s.traffic.upRate)}`;
-    } else if (s.state === 'starting') {
-      meta.textContent = 'starting…';
-    } else if (s.state === 'failed') {
-      meta.textContent = 'did not start';
-    } else {
-      meta.textContent = '';
-    }
+    const head = el('button', 'mc__head');
+    head.type = 'button';
+    const copy = el('span', 'mc__copy');
+    const name = el('b');
+    const small = el('small');
+    copy.append(name, small);
+    const NS = 'http://www.w3.org/2000/svg';
+    const line = document.createElementNS(NS, 'svg');
+    line.setAttribute('class', 'mc__line');
+    line.setAttribute('viewBox', '0 0 56 26');
+    line.setAttribute('aria-hidden', 'true');
+    const floor = document.createElementNS(NS, 'path');
+    floor.setAttribute('d', 'M1 23H55');
+    const path = document.createElementNS(NS, 'polyline');
+    line.append(floor, path);
+    head.append(copy, line);
+    head.addEventListener('click', () => {
+      opened = opened === s.port ? null : s.port;
+      paintSlots();
+      if (opened === s.port) box.scrollIntoView({ block: 'nearest' });
+    });
 
-    const rm = document.createElement('button');
-    rm.type = 'button';
-    rm.className = 'mc__icon mc__rm';
-    rm.title = 'Remove';
-    rm.setAttribute('aria-label', `Remove port ${s.port}`);
-    rm.append(icon('i-x'));
-    rm.disabled = busy.has(s.port);
-    rm.addEventListener('click', () => remove(s.port));
+    const sw = el('button', 'toggle');
+    sw.type = 'button';
+    sw.setAttribute('role', 'switch');
+    sw.append(el('span'));
+    sw.addEventListener('click', () => flip(s.port, isUp(s)));
 
-    if ((relay && relay.hasKey) || s.relay) {
-      const via = document.createElement('button');
+    const why = el('div', 'mc__why');
+    const reason = el('span');
+    const again = el('button', '', 'Try again');
+    again.type = 'button';
+    again.addEventListener('click', () => flip(s.port, false));
+    why.append(reason, again);
+
+    const more = el('div', 'mc__more');
+    const top = el('div', 'mc__top');
+    top.append(num, head, sw);
+    box.append(top, why, more);
+    let parts = null;
+    let shown = null;
+
+    /* What a row opens into. Made the first time it is, then kept. */
+    function openUp() {
+      const set = (label, ...right) => {
+        const p = el('div', 'mc__set');
+        p.append(label, ...right);
+        return p;
+      };
+      const step = (id, label, by) => {
+        const b = el('button', 'mc__step');
+        b.type = 'button';
+        b.setAttribute('aria-label', label);
+        b.append(icon(id, 'ico'));
+        b.addEventListener('click', () => {
+          const taken = new Set([mainPort, ...slots.map((x) => x.port)]);
+          let p = s.port + by;
+          while (taken.has(p)) p += by;
+          if (p >= MIN && p <= MAX) setPort(s.port, p);
+        });
+        return b;
+      };
+      const field = el('input', 'mc__field');
+      field.type = 'text';
+      field.inputMode = 'numeric';
+      field.maxLength = 5;
+      field.spellcheck = false;
+      field.setAttribute('aria-label', 'Port');
+      field.addEventListener('change', () => setPort(s.port, field.value.trim()));
+      field.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') field.blur();
+        if (e.key === 'Escape') {
+          e.preventDefault(); e.stopPropagation();
+          field.value = String(s.port); field.blur();
+        }
+      });
+      const less = step('#i-minus', 'One lower', -1);
+      const plus = step('#i-plus', 'One higher', 1);
+      const stepper = el('span', 'mc__stepper');
+      stepper.append(less, field, plus);
+
+      const viaCap = el('span', '', 'Go through my relay');
+      const viaWhy = el('small');
+      viaCap.append(viaWhy);
+      const via = el('button', 'toggle');
       via.type = 'button';
-      via.className = 'mc__via';
-      via.textContent = 'relay';
-      via.setAttribute('aria-pressed', String(!!s.relay));
-      via.setAttribute('aria-label', `Port ${s.port} through your relay`);
-      via.disabled = locked || busy.has(s.port) || !(relay && relay.hasKey);
-      const where = relay && relay.host ? ` (${relay.host})` : '';
-      via.title = locked ? 'Stop it to change the route'
-        : s.relay ? `Goes through your relay${where}. Click to go straight to the exit.`
-          : `Goes straight to the exit. Click to go through your relay${where}.`;
+      via.setAttribute('role', 'switch');
+      via.setAttribute('aria-label', 'Go through my relay');
+      via.append(el('span'));
       via.addEventListener('click', () => setVia(s.port, !s.relay));
-      sub.append(via);
+
+      const server = el('span', 'mc__val');
+      const flow = el('span', 'mc__val');
+      const cp = el('button', 'mc__copyall');
+      cp.type = 'button';
+      const cpText = el('span');
+      cp.append(icon('#i-copy', 'ico'), cpText);
+      cp.addEventListener('click', () => copyText(cp, `127.0.0.1:${s.port}`));
+      const rm = el('button', 'mc__rm', 'Remove');
+      rm.type = 'button';
+      rm.addEventListener('click', () => remove(s.port));
+
+      const lock = el('p', 'mc__lock', 'Turn it off to change its port or its route.');
+      const viaSet = set(viaCap, via);
+      const flowSet = set(el('span', '', 'Traffic'), flow);
+      more.append(set(el('span', '', 'Port'), stepper), viaSet,
+        set(el('span', '', 'Server'), server), flowSet, set(cp, rm), lock);
+      parts = { field, less, plus, viaSet, via, viaWhy, server, flowSet, flow, cpText, rm, lock };
     }
-    line.append(dot, addr, port, cp, meta, rm);
-    el.append(flag, copy, sw, line);
-    if (s.state === 'failed' && s.error) {
-      const why = document.createElement('p');
-      why.className = 'mc__why';
-      why.textContent = s.error;
-      el.append(why);
+
+    function paintMore(r) {
+      const is = opened === s.port;
+      box.dataset.open = String(is);
+      head.setAttribute('aria-expanded', String(is));
+      if (!is) { reveal(more, false); return; }
+      if (!parts) openUp();
+      const p = parts;
+      const still = isUp(s) || busy.has(s.port);
+      if (document.activeElement !== p.field) p.field.value = String(s.port);
+      p.field.disabled = still; p.less.disabled = still; p.plus.disabled = still;
+      const key = !!(relay && relay.hasKey);
+      p.viaSet.hidden = !key && !s.relay;
+      p.via.disabled = still || !key;
+      p.via.setAttribute('aria-checked', String(!!s.relay));
+      p.viaWhy.textContent = r ? `Still comes out in ${placeOf(r)}` : '';
+      const mark = r ? `${r.provider}|${r.ip}` : '';
+      if (p.server.dataset.at !== mark) {
+        p.server.dataset.at = mark;
+        p.server.replaceChildren(...(r ? [icon(PROVIDER_MARK[r.provider] || PROVIDER_MARK.surfshark,
+          `xp__logo xp__logo--${r.provider}`), r.ip] : [s.file]));
+        p.server.title = r ? `${PROVIDER_NAMES[r.provider] || ''} ${r.host}`.trim() : s.file;
+      }
+      p.flowSet.hidden = s.state !== 'on';
+      if (s.state === 'on' && s.traffic) {
+        const down = rateWords(s.traffic.downRate);
+        const up = rateWords(s.traffic.upRate);
+        p.flow.textContent = down === 'idle' && up === 'idle' ? 'Idle' : `${down} down, ${up} up`;
+      }
+      p.cpText.textContent = `Copy 127.0.0.1:${s.port}`;
+      p.rm.disabled = busy.has(s.port);
+      p.lock.hidden = !isUp(s);
+      reveal(more, true);
     }
-    return el;
+
+    function update(to) {
+      s = to;
+      const r = byFile.get(s.file);
+      box.dataset.state = s.state;
+      box.dataset.port = s.port;
+      digits(figures, s.port);
+      num.setAttribute('aria-label', `Copy 127.0.0.1:${s.port}`);
+      num.title = `Copy 127.0.0.1:${s.port}`;
+      // The place is drawn again only when it is another one.
+      const place = r ? r.file : '';
+      if (shown !== place) {
+        shown = place;
+        name.replaceChildren(...(r ? [flag(r.country), el('span', '', placeOf(r))]
+          : [el('span', '', 'No longer in the list')]));
+        head.title = r ? [cityOf(r) && countryName(r.country), PROVIDER_NAMES[r.provider], r.ip]
+          .filter(Boolean).join(', ') : s.file;
+      }
+      const rate = s.traffic ? rateWords(s.traffic.downRate) : 'idle';
+      small.textContent = s.state === 'on'
+        ? (rate === 'idle' ? (s.relay ? 'Idle, through relay' : 'Idle')
+          : s.relay ? `${rate} through relay` : rate)
+        : s.state === 'starting' ? 'Starting…'
+          : s.state === 'failed' ? 'Did not start'
+            : s.relay ? 'Off, through relay' : 'Off';
+      line.toggleAttribute('hidden', s.state !== 'on');
+      if (s.state === 'on') drawLine(path, s);
+      sw.setAttribute('aria-label', `Port ${s.port}`);
+      sw.setAttribute('aria-checked', String(isUp(s)));
+      sw.dataset.busy = busy.has(s.port) || s.state === 'starting' ? '1' : '0';
+      sw.disabled = busy.has(s.port) || s.state === 'starting' || (!s.known && !isUp(s));
+      const failed = !!(s.state === 'failed' && s.error);
+      // "Did not start" is said above it already.
+      const told = (s.error || '').replace(/^It did not come up[:.]\s*/, '');
+      reason.textContent = told.charAt(0).toUpperCase() + told.slice(1);
+      again.disabled = busy.has(s.port) || !s.known;
+      reveal(why, failed);
+      paintMore(r);
+    }
+    return { box, sw, update };
   }
 
   function paintSlots() {
-    // A field being typed into is left alone: repainting it every second
-    // and a half would take the number out from under the cursor.
-    if (editing.size) return paintMeters();
     const list = $('mcSlots');
-    list.textContent = '';
-    for (const s of slots) list.append(slotRow(s));
-    $('mcNone').hidden = slots.length > 0;
-    $('mcActs').hidden = !slots.length;
-    const on = slots.filter((s) => s.state === 'on').length;
-    $('mcSum').textContent = `${on} of ${slots.length} on`;
-    $('mcStartAll').disabled = slots.every((s) => s.state === 'on' || s.state === 'starting' || !s.known);
-    $('mcStopAll').disabled = !slots.some((s) => s.state === 'on');
-    $('mcCount').textContent = `${slots.length} / ${max}`;
-    $('mcCount').dataset.full = String(slots.length >= max);
-    $('mcViaWhy').hidden = !(relay && relay.hasKey);
-    paintTag();
+    const there = new Set(slots.map((s) => s.port));
+    for (const [port, row] of [...lines]) {
+      if (!there.has(port)) { row.box.remove(); lines.delete(port); seen.delete(port); }
+    }
+    if (!there.has(opened)) opened = null;
+    list.dataset.wide = String(slots.some((s) => s.port > 9999));
+    // Kept rather than drawn again: a row being typed in, pointed at or
+    // turning its digits is left alone by the reading that comes meanwhile.
+    slots.forEach((s, i) => {
+      let row = lines.get(s.port);
+      if (!row) { row = makeRow(); lines.set(s.port, row); }
+      row.update(s);
+      if (list.children[i] !== row.box) list.insertBefore(row.box, list.children[i] || null);
+    });
+    paintRest();
   }
 
-  function paintMeters() {
-    for (const s of slots) {
-      const el = document.querySelector(`#mcSlots .mc__row[data-port="${s.port}"] .mc__meta`);
-      if (el && s.state === 'on' && s.traffic) {
-        el.textContent = `↓${rateWords(s.traffic.downRate)} ↑${rateWords(s.traffic.upRate)}`;
-      }
+  /* Everything round the rows: the first visit, and the tray's own words. */
+  function paintRest() {
+    const none = !slots.length;
+    const full = slots.length >= max;
+    const on = slots.filter((s) => s.state === 'on').length;
+    const ready = read === 'ready';
+    $('mcFirst').hidden = !(none && ready);
+    $('mcFoot').hidden = none;
+    $('mcLeadFirst').hidden = !none;
+    $('mcLead').hidden = none;
+    $('mcGhost').textContent = String(next);
+    $('mcNext').textContent = String(next);
+    $('mcLine').hidden = none;
+    $('mcSum').textContent = `${on} of ${slots.length} on`;
+    $('mcStartAll').hidden = !slots.some((s) => !isUp(s) && s.known);
+    $('mcStopAll').hidden = !slots.some(isUp);
+    $('mcQuick').hidden = !none || !rows.length;
+    const b = $('mcOpen');
+    b.dataset.quiet = String(none);
+    b.disabled = !rows.length || full;
+    const words = full ? `All ${max} ports are taken`
+      : none ? (rows.length ? 'All servers' : ready ? 'No servers yet' : 'Reading your servers…') : 'Add a server';
+    if (b.textContent !== words) {
+      b.replaceChildren(...(none || full ? [words] : [icon('#i-plus', 'ico'), words]));
     }
+    paintTag();
   }
 
   /* ------------------------------------------------------ the servers */
 
-  function build() {
-    const list = $('mcList');
-    list.textContent = '';
-    const frag = document.createDocumentFragment();
-    for (const r of rows) {
-      const who = whoOf(r);
-      const row = document.createElement('div');
-      row.className = 'xp__row mc__pick';
-      row.setAttribute('role', 'listitem');
-      if (r.ok === false) row.dataset.dead = 'true';
-      const add = document.createElement('button');
-      add.type = 'button';
-      add.className = 'mc__add';
-      add.setAttribute('aria-label', `Add ${r.host}`);
-      add.append(icon('i-plus'));
-      add.addEventListener('click', () => addServer(r.file));
-      const flag = document.createElement('i');
-      flag.className = 'xp__flag';
-      flag.style.backgroundImage = flagUrl(r.country);
-      const copy = document.createElement('span');
-      copy.className = 'xp__copy';
-      const b = document.createElement('b');
-      b.textContent = r.cityName ? `${countryName(r.country)} · ${r.cityName}` : countryName(r.country);
-      const small = document.createElement('small');
-      small.className = 'mono';
-      small.textContent = `${shortHost(r.host)}  ${r.ip}`;
-      copy.append(b, small);
-      const meta = document.createElement('span');
-      meta.className = 'xp__meta';
-      const t = document.createElement('span');
-      t.className = 'mono';
-      t.textContent = r.ok && r.ms != null ? `${Math.round(r.ms)} ms` : r.ok === false ? 'no answer' : '';
-      const by = document.createElement('span');
-      by.className = 'xp__by';
-      by.title = NAMES[who];
-      by.append(mark(who));
-      meta.append(t, by);
-      row.append(add, flag, copy, meta);
-      r.el = row; r.add = add; r.who = who;
-      r.hay = `${countryName(r.country)} ${r.country} ${r.cityName || ''} ${r.host} ${r.ip} ${NAMES[who]}`.toLowerCase();
-      frag.append(row);
-    }
-    list.append(frag);
+  /* A press gives the next port to the quickest of them that has none yet;
+     when all of them have one, to the quickest again. */
+  function pickButton(list, what) {
+    const b = el('button', 'xt__add');
+    b.type = 'button';
+    b.append(icon('#i-plus', 'ico'));
+    const does = list.length > 1 ? `Use the quickest in ${what}` : `Use ${what}`;
+    b.setAttribute('aria-label', does);
+    b.title = does;
+    b.addEventListener('click', () => {
+      const used = new Set(slots.map((s) => s.file));
+      const r = list.find((x) => !used.has(x.file) && x.ok !== false)
+        || list.find((x) => x.ok !== false) || list[0];
+      addServer(r.file);
+    });
+    return { b, paintIt() { b.disabled = adding || slots.length >= max; } };
   }
 
-  function paintPick() {
-    const q = $('mcSearch').value.trim().toLowerCase();
-    const inList = new Set(slots.map((s) => s.file));
-    const full = slots.length >= max;
-    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0, proton: 0 };
-    let shown = 0;
-    for (const r of rows) {
-      if (!r.el) continue;
-      per[r.who] += 1;
-      const visible = (provider === 'all' || r.who === provider) && (!q || r.hay.includes(q));
-      r.el.hidden = !visible;
-      if (visible) shown += 1;
-      const added = inList.has(r.file);
-      r.el.dataset.on = String(added);
-      r.add.disabled = full && !added;
-      r.add.title = added ? 'Already in the list - add it again on another port'
-        : full ? `At most ${max}` : 'Add on the next free port';
-    }
-    for (const b of document.querySelectorAll('#mcWho [data-who]')) {
-      b.setAttribute('aria-pressed', String(b.dataset.who === provider));
-      const n = b.querySelector('.xp__n');
-      if (n) n.textContent = b.dataset.who === 'all' ? Object.values(per).reduce((a, n) => a + n, 0) : per[b.dataset.who];
-    }
-    $('mcEmpty').hidden = shown > 0;
+  const picker = serverPicker({
+    list: $('mcList'),
+    who: $('mcWho'),
+    search: $('mcSearch'),
+    rows: () => rows,
+    button: pickButton,
+    notes: (got) => (got.length || !rows.length ? []
+      : ['No server matches. Try a country, a city or an address.']),
+  });
+
+  function drawQuick() {
+    const three = picker.quickest(3);
+    $('mcQuickCap').textContent = three.length && three.every(([r]) => r.ok)
+      ? 'Quickest right now' : 'Start with one of these';
+    $('mcThree').replaceChildren(...three.map((l) => picker.country(l, true)));
   }
 
-  function paint() { paintSlots(); paintPick(); }
+  /* `then` is for the tray down again: it covers the rows until it is. */
+  function pick(up, then) {
+    if (picking === up) return;
+    picking = up;
+    const tray = $('mcTray');
+    const face = () => {
+      tray.dataset.view = up ? 'add' : 'peek';
+      $('mcPeek').hidden = up;
+      $('mcPick').hidden = !up;
+      $('mcDown').hidden = !up;
+      $('mcScrim').hidden = !up;
+      if (!up && state.screen === 'multi') {
+        if (then) then();
+        else if (adrift(tray)) $('mcOpen').focus({ preventScroll: true });
+      }
+    };
+    $('mcBody').inert = up;
+    say('');
+    if (!up) { trayDown(tray, $('mcScrim'), face); return; }
+    $('mcSearch').value = '';
+    picker.search();
+    trayUp(tray, $('mcScrim'), face);
+    $('mcSearch').focus({ preventScroll: true });
+  }
 
   /* ------------------------------------------------------- the actions */
 
   async function addServer(file) {
+    if (adding) return;
+    adding = true;
+    picker.paint();
     // Through the relay when the relay is what the card is using: whoever
     // turned it on did so because the exits are slow to reach without it.
     const viaRelay = !!(relay && relay.hasKey && relay.on);
-    const r = await api().multiAdd(file, null, viaRelay);
-    if (!r || !r.ok) { said($('mcSaid'), (r && r.error) || 'Could not add it.', 'bad'); return; }
-    said($('mcSaid'), `Added on port ${r.slot.port}${r.slot.relay ? ', through your relay' : ''}. Turn it on when you need it.`, 'good');
-    take(r); paint();
+    let r;
+    try { r = await api().multiAdd(file, null, viaRelay); } catch (e) { r = { ok: false, error: String(e) }; }
+    adding = false;
+    if (!r || !r.ok) {
+      picker.paint();
+      say((r && r.error) || 'Could not add it.', 'bad');
+      return;
+    }
+    say('');
+    take(r);
+    paintSlots();
+    picker.paint();
+    const row = lines.get(r.slot.port);
+    if (row) row.box.dataset.new = 'true';
+    pick(false, () => {
+      if (!row) return;
+      row.box.scrollIntoView({ block: 'nearest' });
+      row.sw.focus({ preventScroll: true });     // the next thing to press
+    });
+  }
+
+  /* One change to one port: held while it is out, then the answer drawn. */
+  async function change(port, call, sorry) {
+    busy.add(port);
+    say('');
+    paintSlots();
+    let r;
+    try { r = await call(); } catch (e) { r = { ok: false, error: String(e) }; }
+    busy.delete(port);
+    take(r);
+    if (!r || !r.ok) say((r && r.error) || sorry, 'bad');
+    return r;
   }
 
   async function setVia(port, on) {
-    busy.add(port);
-    paint();
-    let r;
-    try { r = await api().multiRelay(port, on); } catch (e) { r = { ok: false, error: String(e) }; }
-    busy.delete(port);
-    take(r);
-    if (r && r.ok) said($('mcSaid'), on ? `${port} goes through your relay.` : `${port} goes straight to its exit.`, 'good');
-    else said($('mcSaid'), (r && r.error) || 'Could not change it.', 'bad');
-    paint();
+    await change(port, () => api().multiRelay(port, on), 'Could not change it.');
+    paintSlots();
   }
 
-  async function setPort(old, input) {
-    const want = input.value.trim();
-    if (want === String(old)) return;
-    const r = await api().multiPort(old, want);
-    if (!r || !r.ok) {
-      said($('mcSaid'), (r && r.error) || 'Could not change the port.', 'bad');
-      input.value = String(old);
-      return;
+  async function setPort(old, want) {
+    if (busy.has(old)) return;
+    if (String(want) !== String(old)) {
+      const r = await change(old, () => api().multiPort(old, want), 'Could not change the port.');
+      if (r && r.ok) {
+        // The same row, on another number.
+        const row = lines.get(old);
+        lines.delete(old);
+        if (row) lines.set(r.port, row);
+        if (opened === old) opened = r.port;
+      }
     }
-    said($('mcSaid'), `Now on ${r.port}.`, 'good');
-    take(r); paint();
+    paintSlots();
   }
 
   async function flip(port, isOn) {
-    busy.add(port);
-    if (!isOn) {
-      slots = slots.map((s) => (s.port === port ? { ...s, state: 'starting' } : s));
-      said($('mcSaid'), `Starting ${port}…`, 'work');
-    }
-    paint();
-    let r;
-    try { r = isOn ? await api().multiStop(port) : await api().multiStart(port); } catch (e) { r = { ok: false, error: String(e) }; }
-    busy.delete(port);
-    take(r);
-    if (r && r.ok) said($('mcSaid'), isOn ? `Stopped ${port}.` : `127.0.0.1:${port} is on.`, 'good');
-    else said($('mcSaid'), (r && r.error) || 'It did not start.', 'bad');
-    paint();
+    if (busy.has(port)) return;
+    if (!isOn) slots = slots.map((s) => (s.port === port ? { ...s, state: 'starting' } : s));
+    await change(port, () => (isOn ? api().multiStop(port) : api().multiStart(port)), 'It did not start.');
+    // A row that failed says why itself.
+    if (slots.some((s) => s.port === port && s.state === 'failed' && s.error)) say('');
+    paintSlots();
   }
 
   async function remove(port) {
-    busy.add(port);
-    const r = await api().multiRemove(port);
-    busy.delete(port);
-    take(r);
-    said($('mcSaid'), r && r.ok ? `Removed ${port}.` : (r && r.error) || '', r && r.ok ? '' : 'bad');
-    paint();
+    await change(port, () => api().multiRemove(port), 'Could not remove it.');
+    paintSlots();
+    picker.paint();
+    if (state.screen === 'multi') $('mcOpen').focus({ preventScroll: true });
   }
 
   async function startAll() {
-    $('mcStartAll').disabled = true;
+    const mine = sweep;
     // One at a time: each signs in to the account, and a burst of sign-ins
     // is exactly what a provider reads as abuse.
-    for (const s of slots.slice()) {
-      if (s.state === 'on' || s.state === 'starting' || !s.known) continue;
+    for (const port of slots.filter((s) => !isUp(s) && s.known).map((s) => s.port)) {
+      if (mine !== sweep) return;
+      if (!slots.some((s) => s.port === port && !isUp(s))) continue;
       // eslint-disable-next-line no-await-in-loop
-      await flip(s.port, false);
+      await flip(port, false);
     }
   }
 
   async function stopAll() {
-    const r = await api().multiStopAll();
+    sweep += 1;
+    say('');
+    let r;
+    try { r = await api().multiStopAll(); } catch (e) { r = { ok: false, error: String(e) }; }
     take(r);
-    said($('mcSaid'), 'All stopped.', '');
-    paint();
+    if (!r || !r.ok) say((r && r.error) || 'Could not turn them off.', 'bad');
+    paintSlots();
   }
 
   async function poll() {
     if (!open) return;
+    const asked = turn;
+    const me = timer;
     let r;
     try { r = await api().multiStatus(); } catch (e) { r = null; }
-    if (r && r.ok && open) {
+    if (!open || me !== timer) return;           // left, or opened again since
+    // An answer from before something was changed is about the old list.
+    if (r && r.ok && asked === turn) {
       // A row mid-start or mid-stop keeps what the click made it.
       const mine = new Map(slots.filter((s) => busy.has(s.port)).map((s) => [s.port, s]));
       slots = r.slots.map((s) => mine.get(s.port) || s);
+      slots.forEach(note);
       paintSlots();
     }
     timer = setTimeout(poll, 1500);
@@ -3254,23 +4304,26 @@ const multiPane = (() => {
   async function load() {
     let r;
     try { r = await api().multiList(); } catch (e) { r = null; }
-    if (!r || !r.ok) { said($('mcSaid'), 'Could not read the server list.', 'bad'); return; }
+    read = r && r.ok ? 'ready' : 'failed';
+    if (read === 'failed') {
+      say('Could not read the server list. Go back and open this screen again.', 'bad');
+      return;
+    }
     max = r.max || 12;
     relay = r.relay || null;
-    const rank = (x) => (x.ok ? 0 : x.ok === false ? 2 : 1);
-    rows = r.rows.slice().sort((a, b) => rank(a) - rank(b)
-      || (a.ms ?? 1e9) - (b.ms ?? 1e9)
-      || countryName(a.country).localeCompare(countryName(b.country)));
+    rows = SRV.inOrder(r.rows);
     byFile = new Map(rows.map((x) => [x.file, x]));
     take(r);
-    build();
-    paint();
+    slots.forEach(note);
+    picker.providers();
+    picker.draw();
+    drawQuick();
+    paintSlots();
   }
 
-  $('mcSearch').addEventListener('input', paintPick);
-  for (const b of document.querySelectorAll('#mcWho [data-who]')) {
-    b.addEventListener('click', () => { provider = b.dataset.who; paintPick(); });
-  }
+  $('mcOpen').addEventListener('click', () => pick(true));
+  $('mcDown').addEventListener('click', () => pick(false));
+  $('mcScrim').addEventListener('click', () => pick(false));
   $('mcStartAll').addEventListener('click', startAll);
   $('mcStopAll').addEventListener('click', stopAll);
 
@@ -3283,247 +4336,300 @@ const multiPane = (() => {
     screen(slug) {
       const was = open;
       open = slug === 'multi';
-      if (open && !was) { said($('mcSaid'), ''); load().then(() => { clearTimeout(timer); timer = setTimeout(poll, 1500); }); }
-      if (!open) { clearTimeout(timer); timer = null; }
+      if (open && !was) {
+        say('');
+        opened = null;
+        paintRest();
+        load().then(() => { clearTimeout(timer); if (open) timer = setTimeout(poll, 1500); });
+      }
+      if (!open) { clearTimeout(timer); timer = null; pick(false); }
+    },
+    // Back and Escape put the tray down before they leave the screen.
+    back() {
+      if (!picking) return false;
+      pick(false);
+      return true;
     },
   };
 })();
 
+/* Export for phones: countries to choose from, and a tray under them that
+   holds what was chosen. A country's button takes its quickest server; the
+   country opens into its cities, and a city with several servers into those.
+   The tray has three faces - 'peek' while choosing, 'review' before saving,
+   'done' once there is a file. */
 const exportPane = (() => {
   const api = () => window.pywebview.api;
-  let rows = [];                  // each with .el and .box once built
+  const { el, flag, many, countryName, cityOf, placeOf, timeOf } = SRV;
+  let rows = [];                  // what can go in a file, quickest first
+  let byFile = new Map();
   let max = 12;
+  let left = [];                  // providers whose servers cannot go in one
   const chosen = new Set();       // by file name, kept across searches
-  let onlyChosen = false;
-  let provider = 'all';
-  let loaded = false;
+  let read = 'loading';         // or 'ready', 'failed'
+  let view = 'peek';
   let relay = null;               // exportList's word on the relay
   let via = 'straight';           // or 'relay'
   let viaChosen = false;          // once picked, a reload does not undo it
-  const NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-    firefox: 'Firefox VPN', proton: 'Proton VPN' };
-  const MARKS = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
-  proton: '#i-pv' };
+  let named = false;              // whether Windscribe's servers are named
 
-  const countryName = (cc) => {
-    const c = state.countries.find((x) => x.code === cc);
-    return c ? c.name : nameOf(cc);
-  };
-  const shortHost = (h) => String(h || '').split('.')[0];
-  const timeOf = (r) => (r.ok && r.ms != null ? `${Math.round(r.ms)} ms`
-    : r.ok === false ? 'no answer' : '');
+  const picked = () => rows.filter((r) => chosen.has(r.file));
 
   function defaultName() {
-    const codes = [...new Set(rows.filter((r) => chosen.has(r.file)).map((r) => r.country))];
-    const d = new Date();
-    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    return `relay-${codes.slice(0, 4).join('-') || 'phone'}-${day}`;
+    const codes = [...new Set([...chosen].map((f) => byFile.get(f)).filter(Boolean)
+      .map((r) => r.country.toUpperCase()))];
+    return `relay-${codes.slice(0, 4).join('-') || 'phone'}`;
   }
 
-  function mark(who) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', `xp__logo xp__logo--${who}`);
-    svg.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', MARKS[who] || MARKS.surfshark);
-    svg.append(use);
-    return svg;
-  }
+  /* ------------------------------------------------------- choosing */
 
-  /* Built once per load. Ticking and searching only change what is shown
-     and what can be ticked - fifteen hundred rows rebuilt on every tick
-     made the box lag behind the click. */
-  function build() {
-    const list = $('xpList');
-    list.textContent = '';
-    const frag = document.createDocumentFragment();
-    for (const r of rows) {
-      const who = MARKS[r.provider] ? r.provider : 'surfshark';
-      const row = document.createElement('label');
-      row.className = 'xp__row';
-      if (r.ok === false) row.dataset.dead = 'true';
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.addEventListener('change', () => {
-        if (box.checked) { if (chosen.size < max) chosen.add(r.file); } else chosen.delete(r.file);
-        if ($('xpName').dataset.auto !== 'false') $('xpName').value = defaultName();
-        if (onlyChosen && !chosen.size) onlyChosen = false;
-        paint();
-      });
-      const flag = document.createElement('i');
-      flag.className = 'xp__flag';
-      flag.style.backgroundImage = flagUrl(r.country);
-      const copy = document.createElement('span');
-      copy.className = 'xp__copy';
-      const b = document.createElement('b');
-      b.textContent = r.cityName ? `${countryName(r.country)} · ${r.cityName}` : countryName(r.country);
-      const small = document.createElement('small');
-      small.className = 'mono';
-      small.textContent = `${shortHost(r.host)}  ${r.ip}`;
-      copy.append(b, small);
-      const meta = document.createElement('span');
-      meta.className = 'xp__meta';
-      const t = document.createElement('span');
-      t.className = 'mono';
-      t.textContent = timeOf(r);
-      const logo = mark(who);
-      const by = document.createElement('span');
-      by.className = 'xp__by';
-      by.title = NAMES[who];
-      by.append(logo);
-      meta.append(t, by);
-      row.append(box, flag, copy, meta);
-      r.el = row; r.box = box; r.who = who;
-      r.hay = `${countryName(r.country)} ${r.country} ${r.cityName || ''} ${r.host} ${r.ip} ${NAMES[who]}`.toLowerCase();
-      frag.append(row);
-    }
-    list.append(frag);
-  }
-
-  function paint() {
-    const q = $('xpSearch').value.trim().toLowerCase();
-    const full = chosen.size >= max;
-    let shown = 0;
-    const per = { surfshark: 0, windscribe: 0, nordvpn: 0, firefox: 0, proton: 0 };
-    for (const r of rows) {
-      if (!r.el) continue;
-      per[r.who] += 1;
-      const on = chosen.has(r.file);
-      const visible = (!onlyChosen || on) && (provider === 'all' || r.who === provider)
-        && (!q || r.hay.includes(q));
-      r.el.hidden = !visible;
-      if (visible) shown += 1;
-      r.el.dataset.on = String(on);
-      r.box.checked = on;
-      r.box.disabled = !on && full;
-    }
-    for (const b of document.querySelectorAll('#xpWho [data-who]')) {
-      b.setAttribute('aria-pressed', String(b.dataset.who === provider));
-      const n = b.querySelector('.xp__n');
-      if (n) n.textContent = b.dataset.who === 'all' ? Object.values(per).reduce((a, n) => a + n, 0) : per[b.dataset.who];
-    }
-    $('xpEmpty').hidden = shown > 0 || !loaded;
-    $('xpCount').textContent = `${chosen.size} / ${max}`;
-    $('xpCount').dataset.full = String(full);
-    $('xpOnly').hidden = !chosen.size;
-    $('xpOnly').setAttribute('aria-pressed', String(onlyChosen));
-    $('xpGo').disabled = !chosen.size;
-    $('xpGo').textContent = chosen.size ? `Export ${chosen.size}` : 'Export';
-  }
-
-  async function load() {
-    let r;
-    try { r = await api().exportList(); } catch (e) { r = null; }
-    if (!r || !r.ok) {
-      said($('xpSaid'), 'Could not read the server list.', 'bad');
-      return;
-    }
-    max = r.max || 12;
-    relay = r.relay || null;
-    if (!(relay && relay.ss)) via = 'straight';
-    else if (!viaChosen) via = relay.on ? 'relay' : 'straight';
-    paintVia();
-    // Answering first, quickest first; then untested; then the ones that
-    // did not answer - the same order the picker uses.
-    const rank = (x) => (x.ok ? 0 : x.ok === false ? 2 : 1);
-    rows = r.rows.slice().sort((a, b) => rank(a) - rank(b)
-      || (a.ms ?? 1e9) - (b.ms ?? 1e9)
-      || countryName(a.country).localeCompare(countryName(b.country)));
-    const there = new Set(rows.map((x) => x.file));
-    for (const f of [...chosen]) if (!there.has(f)) chosen.delete(f);
-    build();
-    loaded = true;
-    if (!$('xpName').value) $('xpName').value = defaultName();
+  function changed() {
+    if ($('xpName').dataset.auto !== 'false') $('xpName').value = defaultName();
+    if (view === 'review' && !chosen.size) face('peek');
     paint();
   }
 
-  function paintVia() {
-    const has = !!(relay && relay.hasKey);
-    $('xpVia').hidden = !has;
+  /* The quickest that is not in the tray already; one that did not answer
+     only when nothing else is left. */
+  function add(list) {
+    if (chosen.size >= max) return;
+    const r = list.find((x) => !chosen.has(x.file) && x.ok !== false)
+      || list.find((x) => !chosen.has(x.file));
+    if (r) chosen.add(r.file);
+  }
+
+  /* One button for a country, a city or a server: takes the quickest of
+     them, or puts back whatever of them is in the tray. */
+  function pickButton(list, what) {
+    const b = el('button', 'xt__add');
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      const mine = list.filter((r) => chosen.has(r.file));
+      if (mine.length) mine.forEach((r) => chosen.delete(r.file)); else add(list);
+      changed();
+    });
+    let was = null;
+    const paintIt = () => {
+      const n = list.filter((r) => chosen.has(r.file)).length;
+      const full = !n && chosen.size >= max;
+      const now = `${n}${full}`;
+      if (now === was) return;
+      was = now;
+      b.dataset.on = String(n > 0);
+      b.setAttribute('aria-pressed', String(n > 0));
+      b.disabled = full;
+      b.textContent = '';
+      if (n > 1) b.append(String(n)); else b.append(icon(n ? '#i-check' : '#i-plus', 'ico'));
+      const does = n ? `Remove ${what}` : list.length > 1 ? `Add the quickest in ${what}` : `Add ${what}`;
+      b.setAttribute('aria-label', does);
+      b.title = full ? `A file holds ${max} at most` : does;
+    };
+    return { b, paintIt };
+  }
+
+  function notes(got) {
+    if (read === 'failed') return ['Could not read the server list. Go back and open this screen again.'];
+    if (read !== 'ready') return [];
+    const say = [];
+    const who = left.map((p) => PROVIDER_NAMES[p] || p).join(' and ');
+    if (!got.length && rows.length) say.push('No server matches. Try a country, a city or an address.');
+    else if (!rows.length && !left.length) say.push('No servers yet. Add an account in Settings, Accounts, and its servers appear here.');
+    if (left.length && (got.length || !rows.length)) {
+      say.push(`${who} servers are not listed: their pass is replaced from time to time, so a file cannot hold it.`);
+    }
+    return say;
+  }
+
+  const picker = serverPicker({
+    list: $('xpList'), who: $('xpWho'), search: $('xpSearch'), rows: () => rows, button: pickButton, notes,
+  });
+
+  /* ------------------------------------------------------- the tray */
+
+  const quickest = () => picker.quickest(Math.min(5, max)).map((l) => l[0]);
+
+  function face(to) {
+    const from = view;
+    view = to;
+    const up = to !== 'peek';
+    const tray = $('xpTray');
+    const draw = () => {
+      tray.dataset.view = to;
+      $('xpPeekLine').hidden = up;
+      $('xpSlots').hidden = to === 'review';
+      $('xpNext').hidden = up;
+      $('xpReview').hidden = to !== 'review';
+      $('xpDone').hidden = to !== 'done';
+      $('xpDown').hidden = !up;
+      $('xpScrim').hidden = !up;
+    };
+    $('xpFind').inert = up;
+    $('xpList').inert = up;
+    if (from === to) { settle(tray); draw(); return; }
+    if (from === 'peek') trayUp(tray, $('xpScrim'), draw);
+    else if (up) { settle(tray); draw(); }
+    else {
+      trayDown(tray, $('xpScrim'), () => {
+        draw();
+        if (state.screen === 'export' && adrift(tray)) $('xpNext').focus({ preventScroll: true });
+      });
+    }
+    if (to === 'review') { said($('xpSaid'), ''); $('xpTitle').focus({ preventScroll: true }); }
+    if (to === 'done') { said($('xpShowSaid'), ''); $('xpWhere').focus({ preventScroll: true }); }
+  }
+
+  function paint() {
+    picker.paint();
+    const n = chosen.size;
+    const got = [...chosen].map((f) => byFile.get(f));
+
+    const slots = $('xpSlots');
+    while (slots.children.length < max) slots.append(el('i'));
+    [...slots.children].forEach((s, i) => {
+      const cc = got[i] ? got[i].country : '';
+      if (s.dataset.cc === cc) return;
+      s.dataset.cc = cc;
+      s.style.backgroundImage = cc ? flagUrl(cc) : '';
+    });
+
+    const five = n ? [] : quickest();
+    const timed = five.length > 0 && five.every((r) => r.ok);
+    $('xpCount').textContent = n ? many(n, 'server')
+      : rows.length ? "Press + to add a country's quickest server" : 'Nothing to choose from yet';
+    $('xpRoom').textContent = !n ? '' : n < max ? `room for ${max - n} more` : 'the most one file holds';
+    $('xpRoom').title = n < max ? '' : 'The phone signs in to every server in the file on a timer, '
+      + 'and a provider locks an account that signs in too often.';
+    const next = $('xpNext');
+    next.dataset.quiet = String(!n);
+    next.disabled = !n && !five.length;
+    reword(next, n ? 'Continue'
+      : timed ? `Add the ${five.length} quickest for me` : `Add ${five.length || 5} for me`);
+
+    $('xpTitle').textContent = `${many(n, 'server')} for your phone`;
+    $('xpPicks').replaceChildren(...got.map((r) => {
+      const p = el('div', 'xt__pick');
+      p.setAttribute('role', 'listitem');
+      p.title = `${PROVIDER_NAMES[r.provider] || ''} ${r.ip}`.trim();
+      const x = el('button');
+      x.type = 'button';
+      x.setAttribute('aria-label', `Remove ${placeOf(r)}`);
+      x.append(icon('#i-x', 'ico'));
+      x.addEventListener('click', () => { chosen.delete(r.file); changed(); });
+      p.append(flag(r.country), el('b', '', placeOf(r)),
+        el('span', '', cityOf(r) ? countryName(r.country) : ''),
+        el('span', 'xt__ms', timeOf(r)), x);
+      return p;
+    }));
+    paintChoices();
+  }
+
+  function paintChoices() {
+    const key = !!(relay && relay.hasKey);
+    $('xpVia').hidden = !key;
+    if (key) {
+      $('xpViaSwitch').disabled = !relay.ss;
+      $('xpViaSwitch').setAttribute('aria-checked', String(via === 'relay'));
+      $('xpViaWhy').textContent = !relay.ss
+        ? "Your relay's key has no Shadowsocks, and a phone can reach a relay only over it. "
+          + 'Set it up on the server and save the new key.'
+        : via === 'relay' ? `The phone connects to ${relay.host} first`
+          : 'The phone connects to each server itself';
+    }
+    reveal($('xpNamed'), via !== 'relay' && picked().some((r) => r.provider === 'windscribe'));
+    $('xpNamedSwitch').setAttribute('aria-checked', String(named));
     // Through the relay the file holds no provider login - the server does,
     // and the file holds the password of the server's export ports.
-    const warn = document.querySelector('#xpCard .xp__warn');
-    if (warn) {
-      warn.textContent = has && via === 'relay'
-        ? 'Each server becomes a port on your relay that leaves by that exit, '
-          + 'and the file holds their password. Anyone you give it to can use '
-          + 'your relay and the accounts behind it, so share it only with '
-          + 'people you trust.'
-        : "The file holds your account's login. Anyone you give it to can use "
-          + 'the account, so share it only with people you trust.';
+    for (const p of document.querySelectorAll('.xt [data-warn]')) {
+      p.textContent = via === 'relay'
+        ? 'Anyone with this file can use your relay and the accounts behind it. '
+          + 'Share it only with people you trust.'
+        : "The file holds your account's login. Share it only with people you trust.";
     }
-    if (!has) return;
-    const seg = $('xpViaSeg');
-    seg.dataset.via = via;
-    for (const b of seg.querySelectorAll('.seg__opt')) {
-      b.setAttribute('aria-pressed', String(b.dataset.via === via));
-      if (b.dataset.via === 'relay') b.disabled = !relay.ss;
+  }
+
+  /* ------------------------------------------------- reading and saving */
+
+  async function load() {
+    face('peek');
+    let r;
+    try { r = await api().exportList(); } catch (e) { r = null; }
+    read = r && r.ok ? 'ready' : 'failed';
+    if (read === 'ready') {
+      max = r.max || 12;
+      relay = r.relay || null;
+      left = r.left || [];
+      named = !!r.named;          // each time: a choice is for the file being made
+      if (!(relay && relay.ss)) via = 'straight';
+      else if (!viaChosen) via = relay.on ? 'relay' : 'straight';
+      rows = SRV.inOrder(r.rows);
+      byFile = new Map(rows.map((x) => [x.file, x]));
+      for (const f of [...chosen]) if (!byFile.has(f)) chosen.delete(f);
     }
-    $('xpViaNote').hidden = !!relay.ss;
-    const p = $('xpPath');
-    p.textContent = '';
-    const hop = (t) => { const x = document.createElement('span'); x.textContent = t; return x; };
-    const wire = () => document.createElement('i');
-    p.append(hop('phone'), wire());
-    if (via === 'relay') {
-      const b = document.createElement('b');
-      b.textContent = relay.host;
-      p.append(b, wire());
-    }
-    p.append(hop('exit'));
-    p.setAttribute('aria-label', via === 'relay' ? `Phone, then your relay ${relay.host}, then the exit` : 'Phone straight to the exit');
+    picker.providers();
+    picker.draw();
+    changed();
   }
 
   async function go() {
-    const name = $('xpName').value.trim();
-    $('xpGo').disabled = true;
-    $('xpShow').hidden = true;
-    said($('xpSaid'), 'Choose where to save it…', 'work');
+    const b = $('xpGo');
+    b.disabled = true;
+    said($('xpSaid'), via === 'relay' ? 'Choose where to save it. Your relay then checks each server…'
+      : 'Choose where to save it…', 'work');
     let r;
-    try { r = await api().exportConfigs([...chosen], name, via === 'relay' ? 'relay' : null); } catch (e) { r = { ok: false, error: String(e) }; }
-    $('xpGo').disabled = !chosen.size;
+    try {
+      r = await api().exportConfigs([...chosen], $('xpName').value.trim(),
+        via === 'relay' ? 'relay' : null, named);
+    } catch (e) { r = { ok: false, error: String(e) }; }
+    b.disabled = false;
+    said($('xpSaid'), '');
     if (r && r.ok) {
-      said($('xpSaid'), `Saved ${r.count} server${r.count === 1 ? '' : 's'}${r.relay ? ', through your relay,' : ''} to ${r.path}`
-        // Set on the server and working, but only until it restarts.
-        + (r.relay && r.persisted === false
-          ? '. Your relay could not save them, so they last until it restarts.' : ''), 'good');
-      $('xpShow').hidden = false;
-    } else if (r && r.cancelled) {
-      said($('xpSaid'), '');
-    } else {
+      const parts = r.path.split(/[\\/]/);
+      $('xpFile').textContent = parts.pop();
+      $('xpFile').title = r.path;
+      $('xpWhere').textContent = `Saved to ${parts.pop() || 'your disk'}`;
+      // Set on the server and working, but only until it restarts.
+      $('xpBrief').hidden = !(r.relay && r.persisted === false);
+      if (view === 'review') face('done');
+    } else if (!(r && r.cancelled)) {
       said($('xpSaid'), (r && r.error) || 'Nothing was written.', 'bad');
       if (r && r.field === 'name') $('xpName').focus();
     }
   }
 
-  $('xpSearch').addEventListener('input', paint);
-  $('xpOnly').addEventListener('click', () => { onlyChosen = !onlyChosen; paint(); });
-  for (const b of document.querySelectorAll('#xpWho [data-who]')) {
-    b.addEventListener('click', () => { provider = b.dataset.who; paint(); });
-  }
-  $('xpName').addEventListener('input', () => { $('xpName').dataset.auto = 'false'; });
-  $('xpClear').addEventListener('click', () => {
-    chosen.clear(); onlyChosen = false;
-    $('xpName').dataset.auto = 'true';
-    $('xpName').value = defaultName();
-    said($('xpSaid'), ''); $('xpShow').hidden = true;
-    paint();
+  $('xpNext').addEventListener('click', () => {
+    if (chosen.size) { face('review'); return; }
+    quickest().forEach((r) => chosen.add(r.file));
+    changed();
   });
+  $('xpName').addEventListener('input', () => {
+    // Emptied, it goes back to being named after what is in it.
+    $('xpName').dataset.auto = String(!$('xpName').value);
+  });
+  $('xpName').addEventListener('blur', () => { if (!$('xpName').value) $('xpName').value = defaultName(); });
+  $('xpName').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('xpGo').disabled) go(); });
+  $('xpClear').addEventListener('click', () => { chosen.clear(); changed(); });
   $('xpGo').addEventListener('click', go);
-  for (const b of $('xpViaSeg').querySelectorAll('.seg__opt')) {
-    b.addEventListener('click', () => {
-      if (b.disabled || b.dataset.via === via) return;
-      via = b.dataset.via; viaChosen = true;
-      paintVia();
-    });
-  }
+  $('xpDown').addEventListener('click', () => face('peek'));
+  $('xpScrim').addEventListener('click', () => face('peek'));
+  $('xpAgain').addEventListener('click', () => face('peek'));
+  $('xpViaSwitch').addEventListener('click', () => {
+    via = via === 'relay' ? 'straight' : 'relay'; viaChosen = true;
+    paintChoices();
+  });
+  $('xpNamedSwitch').addEventListener('click', () => { named = !named; paintChoices(); });
   $('xpShow').addEventListener('click', async () => {
     const r = await api().showExport();
-    if (r && !r.ok) said($('xpSaid'), r.error, 'bad');
+    if (r && !r.ok) said($('xpShowSaid'), r.error, 'bad');
   });
 
   return {
-    screen(slug) { if (slug === 'export') load(); },
+    screen(slug) { if (slug === 'export') load(); else if (view !== 'peek') face('peek'); },
+    // Back and Escape put the tray down before they leave the screen.
+    back() {
+      if (view === 'peek') return false;
+      face('peek');
+      return true;
+    },
   };
 })();
 
@@ -3774,7 +4880,7 @@ const lanPane = (() => {
           : fw === 'public-network' ? 'Windows treats this Wi-Fi as Public and blocks other devices. Set it to Private in Windows settings.'
             : 'Could not check the Windows firewall.';
     said($('lanFw'), fwSaid, fw === 'missing' || fw === 'public-network' ? 'bad' : '');
-    $('lanFix').hidden = !(snap && on && fw === 'missing');
+    reveal($('lanFix'), !!(snap && on && fw === 'missing'));
     paintHow();
     paintGuests();
   }
@@ -3909,6 +5015,7 @@ function paintPrefs(info) {
   $('connectOnOpen').setAttribute('aria-checked', String(!!info.connectOnOpen));
   if (info.port) state.port = info.port;
   paintPort();
+  paintHop(info.hop);
   $('folderPath').textContent = info.folder || '—';
   $('folderCount').textContent =
     `${info.serverCount || 0} servers · ${state.countries.length} countries`;
@@ -4033,7 +5140,20 @@ function shut(dlg) {
 }
 
 function said(el, text, kind) {
+  // One that comes or goes makes room for itself. One that only changes its
+  // words changes them.
+  const turns = !text !== !el.textContent && !still() && el.isConnected;
+  if (turns) settle(el);
+  const from = turns ? roomOf(el) : null;
+  const it = from && drawn(el) ? held(el) : null;
   el.textContent = text || '';
+  if (from) {
+    const to = roomOf(el);
+    if (to && Math.abs(parseFloat(to.height) - parseFloat(from.height)) > 2) {
+      if (!text && it && !drawn(el)) it.hold();
+      resize(el, from, to, () => { if (it) it.drop(); });
+    }
+  }
   el.classList.toggle('is-bad', kind === 'bad');
   el.classList.toggle('is-good', kind === 'good');
   // 'work' is not a colour, it is a tense. The sentence is the same one it
@@ -4141,9 +5261,8 @@ async function commitPort() {
 /* The line under the middle node of the flow. It is the only one of the three
    that can be wrong, so it is the only one that says anything. */
 const PIN_DIRECT_SAID =
-  'No proxy at all. Where DNS is answered honestly this is all you need; '
-  + 'where it is not, this stops and says so rather than writing an address '
-  + 'that was invented to send you nowhere.';
+  'No proxy at all: Relay’s own requests and the VPN servers are both reached '
+  + 'straight from your line.';
 const PIN_PROXY_SAID =
   'v2rayN, Nekoray, Clash and sing-box all listen on 10808 unless you moved '
   + 'them, and serve HTTP on 10809.';
@@ -4154,6 +5273,7 @@ function lockPin(locked) {
     $(id).disabled = locked;
   }
   for (const b of $('pinRoute').querySelectorAll('.seg__opt')) b.disabled = locked;
+  for (const b of $('pinKind').querySelectorAll('.seg__opt')) b.disabled = locked;
 }
 
 /* The reason a config produced nothing, in the width there is for it. The
@@ -4215,9 +5335,9 @@ function drawPin(p) {
     state.pinning = { total: p.total || 0, done: 0 };
     paintWork();
     $('pinTally').replaceChildren();
-    $('pinTally').hidden = false;
-    $('pinUse').hidden = true;
-    meter.hidden = false;
+    reveal($('pinTally'), true);
+    reveal($('pinUse'), false);
+    reveal(meter, true);
     $('pinBar').style.width = '0%';
     $('pinGo').dataset.mode = 'running';
     lockPin(true);
@@ -4277,7 +5397,7 @@ function drawPin(p) {
     paintWork();
     $('pinGo').dataset.mode = 'idle';
     lockPin(false);
-    meter.hidden = true;
+    reveal(meter, false);
     if (state.pinPlan) state.pinPlan.existing = p.inFolder;
     drawPinUse(p.out, p.inFolder);
 
@@ -4362,7 +5482,12 @@ function paintPinPlan(plan) {
   for (const b of $('pinRoute').querySelectorAll('.seg__opt')) {
     b.setAttribute('aria-pressed', String(b.dataset.route === plan.route));
   }
-  $('pinPortWrap').hidden = plan.route !== 'proxy';
+  reveal($('pinPortWrap'), plan.route === 'proxy');
+  reveal($('pinKindStep'), plan.route === 'proxy');
+  $('pinKind').dataset.kind = plan.kind;
+  for (const b of $('pinKind').querySelectorAll('.seg__opt')) {
+    b.setAttribute('aria-pressed', String(b.dataset.kind === plan.kind));
+  }
   $('pinRoute').dataset.route = plan.route;
   paintProxyUse(plan);
   // Never while it is being typed in: the answer to a keystroke arrives after
@@ -4381,7 +5506,7 @@ function paintPinPlan(plan) {
     if (proxyGone) said($('pinRouteSaid'), proxyGone.say, 'bad');
     else said($('pinRouteSaid'), plan.systemProxy
       ? `Through Windows' proxy, ${plan.systemProxy}.`
-      : 'Windows has no proxy set, so the lookups go straight out.',
+      : 'Windows has no proxy set, so nothing goes through one.',
     plan.systemProxy && plan.checked ? 'good' : '');
   } else if (plan.route !== 'proxy') {
     $('pinRouteStep').removeAttribute('data-live');
@@ -4397,8 +5522,7 @@ function paintPinPlan(plan) {
   } else {
     $('pinRouteStep').dataset.live = 'on';
     said($('pinRouteSaid'),
-         `Something is listening on 127.0.0.1:${plan.port}, so the lookups `
-         + 'have somewhere to go.', 'good');
+         `Something is listening on 127.0.0.1:${plan.port}.`, 'good');
   }
 
   $('pinGo').disabled = blockers.length > 0;
@@ -4431,7 +5555,7 @@ function paintProxyUse(plan) {
   const where = plan.route === 'proxy' ? `127.0.0.1:${plan.port}`
     : plan.systemProxy;
   $('proxyUseNote').textContent = none ? 'no proxy to use'
-    : use === 'all' ? 'the servers too' : 'the app’s fetches';
+    : use === 'all' ? 'your VPN connection too' : 'server lists and sign-ins';
   said($('proxyUseSaid'), none || use !== 'all' ? ''
     : `The VPN servers are reached through ${where} too, from the next `
       + 'connection on.');
@@ -4445,6 +5569,35 @@ function paintProxyUse(plan) {
           + 'Change it in Settings → Proxy.'
         : 'Windows has no proxy set, so names are looked up directly. '
           + 'Change it in Settings → Proxy.');
+}
+
+/* Through Cloudflare: the switch, what carries it, and one sentence - about
+   what stands in its way, or when it takes effect. */
+function paintHop(hop, reconnect) {
+  if (!hop) return;
+  $('prefHop').hidden = !hop.has;
+  $('firstHop').setAttribute('aria-checked', String(!!hop.on));
+  $('hopMode').dataset.mode = hop.mode;
+  for (const b of $('hopMode').querySelectorAll('.seg__opt')) {
+    b.setAttribute('aria-pressed', String(b.dataset.mode === hop.mode));
+  }
+  reveal($('hopModeStep'), !!hop.on);
+  state.hopKey = !!hop.registered;
+  reveal($('hopTerms'), !hop.registered);
+  $('hopNote').textContent = hop.carrying
+    ? `in use now, over ${hop.carrier === 'h2' ? 'TCP' : 'UDP'}`
+    : 'reach the servers another way';
+  said($('hopSaid'), hop.on && hop.relay
+    ? 'Not used while your relay is on: it reaches the servers itself.'
+    : reconnect ? 'Used from the next connection on.' : '');
+}
+
+function hopSet(r) {
+  if (!r) return;
+  paintHop(r, r.reconnect);
+  if (r.pin) paintPinPlan(r.pin);
+  // The times on the list are judged from wherever the servers are reached.
+  refreshPrefs().catch(() => {});
 }
 
 async function refreshPin(check) {
@@ -4474,341 +5627,504 @@ function commitPinPort() {
 
 /* -------------------------------------------------- timing the servers */
 
-const SWEEP_MINUTES_EACH = 0.25;   // the sweep script's own reckoning
+/* Settings, Servers. One question: how long you have. Each stop on the ruler
+   is a way of choosing which servers are timed, laid out by how long that
+   takes, and the number over it is that of the one under the handle. */
 
-function minutesLeft(done, total, elapsed) {
-  // Measured once there is anything to measure from, and the script's flat
-  // guess before that. Three servers in, this line is worth more than the
-  // guess, because how long a server takes is mostly a property of the line
-  // it is being reached over.
-  const each = done >= 3 ? (elapsed / done) / 60 : SWEEP_MINUTES_EACH;
-  return Math.max(1, Math.ceil((total - done) * each));
+const SCOPE_SAYS = {
+  all: 'Every address',
+  location: 'One server per location',
+  'company-location': 'One server per company in each location',
+  company: 'One server per company',
+};
+const RULE_BARS = 66;
+const LORDS_SHOWN = 6;
+
+const timing = {
+  stops: [],          // [{ scope, count, minutes }], soonest first
+  at: 0,              // the stop under the handle
+  drag: null,
+  allLords: false,    // every company's chip, not the first few
+  rows: [],           // the servers of this run, in the order they came
+  done: null,         // what the last run ended with, until Done
+};
+
+/* 97 minutes, 6½ hours. */
+function howLong(min) {
+  if (min < 120) return [String(min), min === 1 ? 'minute' : 'minutes', 'min'];
+  const half = Math.round(min / 30);
+  return [`${Math.floor(half / 2)}${half % 2 ? '½' : ''}`, 'hours', 'h'];
+}
+
+function big(num, unit) {
+  $('tmNum').textContent = num;
+  $('tmUnit').textContent = unit;
+}
+
+/* The stops that are a choice: nothing in it is none, two that come to the
+   same servers are one, and of those that take the same time only the most
+   servers. core/timing.go of the phone does the same. */
+function stopsOf(plan) {
+  const out = [];
+  for (const scope of ['company', 'company-location', 'location', 'all']) {
+    const count = (plan.scopeCounts || {})[scope] || 0;
+    if (!count) continue;
+    const twin = out.findIndex((s) => s.count === count);
+    if (twin >= 0) {
+      if (plan.scope !== out[twin].scope) out[twin].scope = scope;
+      continue;
+    }
+    out.push({ scope, count, minutes: (plan.scopeMinutes || {})[scope] || 1 });
+  }
+  // By the time each takes, which is what the ruler is about: with two
+  // accounts, more servers can be done sooner than fewer of one of them.
+  out.sort((a, b) => a.minutes - b.minutes || a.count - b.count);
+  const label = (s) => s && howLong(s.minutes).join(' ');
+  // One that goes leaves its place to the one that takes as long.
+  return out.filter((s, i) => {
+    const next = out[i + 1];
+    if (label(s) !== label(next)) return true;
+    next.also = [...(next.also || []), s.scope, ...(s.also || [])];
+    return false;
+  });
+}
+
+const stopX = (i) => (timing.stops.length > 1 ? i / (timing.stops.length - 1) : 1);
+
+/* What the stop under the handle is, in the number, the labels and the line
+   under them. The handle itself is where the finger has it. */
+function paintStop() {
+  const plan = state.plan || {};
+  const stop = timing.stops[timing.at];
+  const rule = $('tmRule');
+  $('tmStops').querySelectorAll('button').forEach((b, i) => {
+    b.dataset.on = String(i === timing.at);
+  });
+  if (!stop) return;
+  const [num, unit] = howLong(stop.minutes);
+  big(num, unit);
+  $('tmWhat').textContent = SCOPE_SAYS[stop.scope];
+  const chosen = (plan.chosen || []).length;
+  const of = chosen
+    ? `${stop.count} of the ${plan.pool} ${chosen === 1 ? 'that company has' : 'those companies have'}.`
+    : stop.count === plan.total ? `All ${plan.total} of them.`
+      : `${stop.count} of your ${plan.total}.`;
+  $('tmOf').textContent = `${of} ${plan.drops === false
+    ? 'Relay signs in to each one, a few at a time.'
+    : 'Your connection drops for each one.'}`;
+  rule.setAttribute('aria-valuenow', String(timing.at));
+  rule.setAttribute('aria-valuetext', `${num} ${unit}, ${SCOPE_SAYS[stop.scope]}`);
+}
+
+function paintRule(plan) {
+  timing.stops = stopsOf(plan);
+  const mine = timing.stops.findIndex((s) => s.scope === plan.scope);
+  timing.at = Math.max(0, mine);
+  const rule = $('tmRule');
+  const none = !timing.stops.length;
+  rule.hidden = none;
+  $('tmStops').hidden = none;
+  rule.setAttribute('aria-valuemax', String(Math.max(0, timing.stops.length - 1)));
+  rule.style.setProperty('--x', String(stopX(timing.at)));
+  $('tmStops').replaceChildren(...timing.stops.map((s, i) => {
+    const b = document.createElement('button');
+    const [num, , short] = howLong(s.minutes);
+    b.type = 'button';
+    b.tabIndex = -1;                     // the ruler is the way in by keyboard
+    b.dataset.scope = s.scope;
+    b.textContent = `${num} ${short}`;
+    b.title = SCOPE_SAYS[s.scope];
+    b.style.left = `${stopX(i) * 100}%`;
+    b.dataset.edge = timing.stops.length === 1 || i === timing.stops.length - 1
+      ? 'end' : i ? '' : 'start';
+    return b;
+  }));
+  if (none) {
+    big('0', 'servers');
+    $('tmWhat').textContent = '';
+    $('tmOf').textContent = plan.total ? 'Those companies have no servers here any more.' : '';
+  } else {
+    paintStop();
+  }
+  return mine >= 0 || none;
+}
+
+async function pickStop(i) {
+  const stop = timing.stops[Math.min(timing.stops.length - 1, Math.max(0, i))];
+  if (!stop || state.sweep) return;
+  timing.at = timing.stops.indexOf(stop);
+  $('tmRule').style.setProperty('--x', String(stopX(timing.at)));
+  paintStop();
+  if (stop.scope === (state.plan || {}).scope) return;
+  paintSweepPlan(await window.pywebview.api.setSweepScope(stop.scope));
+}
+
+/* Drawn once. Uneven on purpose, and the same every time. */
+for (const id of ['tmBars', 'tmLit']) {
+  for (let i = 0; i < RULE_BARS; i += 1) {
+    const f = i / (RULE_BARS - 1);
+    const bar = document.createElement('i');
+    bar.style.height = `${(7 + f * f * 38 + Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.63))
+      * (4 + f * 13)).toFixed(1)}px`;
+    $(id).append(bar);
+  }
+}
+
+/* The handle is under the finger all the way, and goes to the nearest stop
+   when it is let go of. The number says which that is while it moves. */
+$('tmRule').addEventListener('pointerdown', (e) => {
+  if (e.button || state.sweep || !timing.stops.length) return;
+  timing.drag = e.pointerId;
+  $('tmRule').setPointerCapture(e.pointerId);
+  dragRule(e);
+});
+function dragRule(e) {
+  const box = $('tmRule').getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+  $('tmRule').style.setProperty('--x', x.toFixed(4));
+  const near = Math.round(x * (timing.stops.length - 1));
+  if (near !== timing.at) { timing.at = near; paintStop(); }
+}
+$('tmRule').addEventListener('pointermove', (e) => {
+  if (timing.drag !== e.pointerId) return;
+  $('tmRule').dataset.drag = 'true';
+  dragRule(e);
+});
+for (const end of ['pointerup', 'pointercancel']) {
+  $('tmRule').addEventListener(end, (e) => {
+    if (timing.drag !== e.pointerId) return;
+    timing.drag = null;
+    delete $('tmRule').dataset.drag;
+    pickStop(timing.at);
+  });
+}
+$('tmRule').addEventListener('keydown', (e) => {
+  const to = { ArrowLeft: timing.at - 1, ArrowDown: timing.at - 1, ArrowRight: timing.at + 1,
+    ArrowUp: timing.at + 1, Home: 0, End: timing.stops.length - 1 }[e.key];
+  if (to == null) return;
+  e.preventDefault();
+  pickStop(to);
+});
+$('tmStops').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) pickStop([...$('tmStops').children].indexOf(b));
+});
+
+/* -- while it runs -- */
+
+/* Measured once there is anything to measure from, and the plan's own
+   reckoning before that: how long a server takes is mostly a property of the
+   line it is reached over. */
+function minutesLeft(run) {
+  const each = run.done >= 3 ? (Date.now() / 1000 - run.started) / run.done / 60
+    : run.minutes / Math.max(1, run.total);
+  return Math.max(1, Math.ceil((run.total - run.done) * each));
+}
+
+const cameUp = () => timing.rows.filter((r) => r.outcome === 'up').length;
+
+/* One thin bar a server, as high as it was slow. More servers than there is
+   room for share a bar, which then stands at their average. */
+function drawChart() {
+  const c = $('tmChart');
+  const w = c.clientWidth;
+  const h = c.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  const css = getComputedStyle(c);
+  const ink = (name) => css.getPropertyValue(name).trim();
+  const total = Math.max(1, (state.sweep || timing.done || {}).total || timing.rows.length);
+  const each = Math.max(1, Math.ceil(total / (w / 1.5)));
+  const slots = Math.ceil(total / each);
+  const step = w / slots;
+  const wide = Math.max(0.6, Math.min(8, step * (step > 3 ? 0.66 : 0.95)));
+  const most = (state.plan || {}).drops === false ? 4 : 12;
+  for (let i = 0; i < slots; i += 1) {
+    const some = timing.rows.slice(i * each, (i + 1) * each);
+    const took = some.filter((r) => r.outcome === 'up').map((r) => r.seconds || 0);
+    let high = 5;
+    let color = ink('--dim');
+    if (took.length) {
+      const mean = took.reduce((a, b) => a + b, 0) / took.length;
+      high = 9 + Math.min(1, mean / most) * (h - 9);
+      color = ink('--set-teal');
+    } else if (some.length) {
+      color = ink('--fail');
+    }
+    g.fillStyle = color;
+    g.fillRect(i * step, h - high, wide, high);
+  }
+}
+new ResizeObserver(drawChart).observe($('tmChart'));
+
+const NOT_UP = { noconnect: 'did not come up', unreachable: 'no answer', noroute: 'no route' };
+
+function gotRow(r) {
+  const li = document.createElement('li');
+  li.dataset.up = String(r.outcome === 'up');
+  li.title = r.detail ? `${r.name}\n${r.detail}` : r.name;
+  const flag = document.createElement('i');
+  flag.className = 'xp__flag';
+  if (r.country) flag.style.backgroundImage = flagUrl(r.country);
+  const place = document.createElement('span');
+  place.textContent = r.place || r.name;
+  const sites = document.createElement('span');
+  sites.className = 'tm__opened';
+  for (const s of r.sites || []) {
+    sites.append(icon(s.served ? '#i-check' : '#i-x', `ico ${s.served ? 'is-served' : 'is-refused'}`,
+                      `${s.host}: ${s.served ? 'opened' : 'did not open'}`));
+  }
+  const took = document.createElement('em');
+  took.textContent = r.outcome === 'up'
+    ? `${r.seconds != null ? r.seconds.toFixed(1) : '?'} s` : NOT_UP[r.outcome] || r.outcome;
+  li.append(flag, place, sites, took);
+  return li;
+}
+
+/* "135 of 387." and what came of them. */
+function lead(strong, rest) {
+  const b = document.createElement('b');
+  b.textContent = strong;
+  $('tmLead').replaceChildren(b, ` ${rest}`);
+}
+
+/* Which of the two the page is on: the ruler, or a run and what it found. */
+function paintTiming() {
+  const running = !!state.sweep;
+  const on = running || !!timing.done;
+  $('tmPlan').hidden = on;
+  $('tmRun').hidden = !on;
+  const go = $('sweepGo');
+  go.dataset.quiet = String(on);
+  go.textContent = running ? 'Stop' : timing.done ? 'Done' : 'Start timing';
+  if (on) go.disabled = false;
 }
 
 function drawSweep(p) {
-  const meter = $('sweepMeter');
-  const tally = $('sweepTally');
-
-  if (p.phase === 'elevating') {
-    state.sweep = { started: Date.now() / 1000, total: p.total || 0, done: 0 };
-    paintWork();
-    tally.replaceChildren();
-    tally.hidden = false;
-    meter.hidden = false;
-    $('sweepBar').style.width = '0%';
-    $('sweepGo').dataset.mode = 'running';
-    $('sweepPick').disabled = true;
-    $('sweepSites').disabled = true;
-    $('sweepFirst').disabled = true;
-    lockChoices(true);
-    $('sweepWhere').hidden = true;
-    said($('sweepSaid'), 'Waiting for Windows to allow it…');
+  if (p.phase === 'elevating' || p.phase === 'starting') {
+    if (!state.sweep) {
+      const plan = state.plan || {};
+      timing.rows = [];
+      timing.done = null;
+      state.sweep = { started: Date.now() / 1000, total: p.total || 0, done: 0,
+                      minutes: plan.minutes || 1 };
+      paintWork();
+      $('sweepTally').replaceChildren();
+      $('sweepWhere').hidden = true;
+      $('tmBody').scrollTop = 0;
+      paintTiming();
+      const [num, unit] = howLong(plan.minutes || 1);
+      big(num, `${unit} left`);
+    }
+    // Counted from here: the time Windows spent asking is not a server's.
+    state.sweep.started = Date.now() / 1000;
+    lead(`${state.sweep.total} servers.`, p.phase === 'elevating'
+      ? 'Waiting for Windows to allow it.' : 'Starting.');
+    said($('sweepSaid'), 'Stop any time. What is timed is kept.');
+    drawChart();
     return;
   }
 
-  const run = state.sweep || (state.sweep = { started: Date.now() / 1000, total: 0, done: 0 });
+  const run = state.sweep;
+  if (p.phase === 'finished') {
+    finishSweep(p, run);
+    return;
+  }
+  if (!run) return;
 
   if (p.phase === 'testing') {
-    run.done = p.done;
+    run.done = p.done - 1;
     run.total = p.total;
-    $('sweepBar').style.width = `${Math.round((p.done / Math.max(1, p.total)) * 100)}%`;
-    const left = minutesLeft(p.done - 1, p.total, Date.now() / 1000 - run.started);
-    said($('sweepSaid'),
-         `${p.done} of ${p.total} · about ${left} minute${left === 1 ? '' : 's'} left`);
-    return;
-  }
-
-  if (p.phase === 'result') {
-    // Rows are rewritten as more is learned about the same server - the
-    // verdict lands after the handshake time, and each named site after that
-    // - so a row is replaced rather than added twice.
-    const key = `${run.done}:${p.name}`;
-    const li = tally.firstElementChild && tally.firstElementChild.dataset.key === key
-      ? tally.firstElementChild : document.createElement('li');
-    li.replaceChildren();
-    li.dataset.key = key;
-    li.dataset.outcome = p.outcome;
-
-    const name = document.createElement('span');
-    name.className = 'tally__name';
-    name.textContent = p.name || '—';
-
-    const sites = document.createElement('span');
-    sites.className = 'tally__sites';
-    for (const s of p.sites || []) {
-      sites.append(icon(s.served ? '#i-check' : '#i-x',
-                        `ico ${s.served ? 'is-served' : 'is-refused'}`,
-                        `${s.host} — ${s.served ? 'served' : 'refused'}`));
-    }
-
-    const took = document.createElement('span');
-    took.className = 'tally__took';
-    took.textContent = p.outcome === 'up'
-      ? `${p.seconds != null ? p.seconds.toFixed(1) : '?'}s${p.verdict ? ` · ${p.verdict}` : ''}`
-      : ({ noconnect: 'would not come up',
-           unreachable: 'no answer',
-           noroute: 'no route' })[p.outcome] || p.outcome;
-
-    li.append(name, sites, took);
-    tallyPrepend(tally, li);
-    return;
-  }
-
-  if (p.phase === 'finished') {
-    state.sweep = null;
-    paintWork();
-    $('sweepGo').dataset.mode = 'idle';
-    $('sweepPick').disabled = false;
-    $('sweepSites').disabled = false;
-    $('sweepFirst').disabled = false;
-    lockChoices(false);
-    meter.hidden = true;
-    drawSiteFolders(p.siteFolders, $('folderPath').textContent);
-    drawWhere(p);
-    if (p.error) {
-      said($('sweepSaid'), p.error, 'bad');
-    } else if (p.cancelled) {
-      said($('sweepSaid'),
-           `Stopped. ${p.worked} of ${p.tested} tested so far came up.`);
+  } else if (p.phase === 'result') {
+    // The verdict on a server lands after its time, and each named site after
+    // that, so the last one is replaced rather than added twice.
+    const last = timing.rows.length - 1;
+    const again = last >= 0 && timing.rows[last].name === p.name;
+    if (again) timing.rows[last] = p; else timing.rows.push(p);
+    if (p.total) run.total = p.total;
+    run.done = timing.rows.length;
+    const list = $('sweepTally');
+    const li = gotRow(p);
+    if (again && list.firstElementChild) {
+      li.dataset.again = 'true';
+      list.firstElementChild.replaceWith(li);
     } else {
-      said($('sweepSaid'),
-           `Done. ${p.worked} of ${p.tested} came up`
-           + (p.quickest != null ? `, quickest in ${p.quickest.toFixed(1)}s.` : '.'),
-           'good');
+      list.prepend(li);
     }
-    // The folder it just wrote into is the one the list is read from, so the
-    // countries and their times have changed underneath us.
-    refreshPrefs();
+    while (list.children.length > TALLY_KEEP) list.lastElementChild.remove();
+    drawChart();
   }
+  const up = cameUp();
+  const down = timing.rows.length - up;
+  lead(`${timing.rows.length} of ${run.total}.`, timing.rows.length
+    ? `${up} came up, ${down} did not. A short bar is a quick server.` : 'Connecting to the first one.');
+  const [num, unit] = howLong(minutesLeft(run));
+  big(num, `${unit} left`);
+}
+
+function finishSweep(p, run) {
+  state.sweep = null;
+  paintWork();
+  drawSiteFolders(p.siteFolders, $('folderPath').textContent);
+  if (!timing.rows.length) {
+    // Nothing to show, so back to the ruler, with why.
+    timing.done = null;
+    paintTiming();
+    refreshSweep().then(() => {
+      if (p.error) said($('sweepSaid'), p.error, 'bad');
+    });
+    return;
+  }
+  const up = cameUp();
+  const tested = timing.rows.length;
+  const total = Math.max(tested, (run && run.total) || 0);
+  timing.done = { total };
+  paintTiming();
+  big(String(up), 'came up');
+  const fast = timing.rows.filter((r) => r.outcome === 'up' && r.seconds != null)
+    .sort((a, b) => a.seconds - b.seconds)[0];
+  lead(tested < total ? `Stopped at ${tested} of ${total}.` : `All ${total} timed.`,
+       !fast ? 'None of them came up.'
+         : fast.place ? `${fast.place} is the quickest, at ${fast.seconds.toFixed(1)} s.`
+           : `The quickest took ${fast.seconds.toFixed(1)} s.`);
+  drawWhere(p);
+  drawChart();
+  said($('sweepSaid'), p.error || (up ? 'The country list goes by these times now.' : ''),
+       p.error ? 'bad' : '');
+  // The folder it wrote into is the one the list is read from.
+  refreshPrefs();
 }
 
 window.onSweep = drawSweep;
 
-/* Where the ones that came up have gone. Said only when something did come
-   up: after a run where nothing connected, naming a folder would be naming an
-   empty one, and a cancelled run has usually written nothing either. The path
-   is the whole point, so it is given in full rather than as a folder name you
-   would then have to go looking for. */
+/* Where the ones that came up have gone: a file each, and a copy per site
+   that was named. Only where the run writes files (Windows). */
 function drawWhere(p) {
   const el = $('sweepWhere');
-  el.replaceChildren();
-  if (p.error || !p.worked || !p.into) { el.hidden = true; return; }
-
-  const kept = document.createElement('span');
-  kept.textContent = `Kept in ${p.into}`;
-  el.append(kept);
-
-  // Only when this run named sites. The per-site folders hold one copy each
-  // of whichever servers served them, which is a different list from the one
-  // above and worth pointing at separately.
-  //
-  // Named against the folder on the line above when it sits beside it, which
-  // is the usual case: a second absolute path differing from the first in its
-  // last word is a line you have to read twice, and at this width it wrapped
-  // through the middle of the word that mattered.
-  if (p.siteTestDir) {
-    const parent = p.into.replace(/[\\/][^\\/]+[\\/]?$/, '');
-    const beside = parent && p.siteTestDir.slice(0, parent.length) === parent
-      ? p.siteTestDir.slice(parent.length).replace(/^[\\/]/, '')
-      : '';
-    const per = document.createElement('span');
-    per.textContent = beside
-      ? `Per site, in ${beside}\\ beside it`
-      : `Per site, in ${p.siteTestDir}`;
-    el.append(per);
-  }
-  el.hidden = false;
+  const parts = [];
+  if (!p.error && p.worked && p.into && (state.plan || {}).drops !== false) parts.push(`Kept in ${p.into}`);
+  if (!p.error && p.siteTestDir) parts.push(`Per site, in ${p.siteTestDir}`);
+  el.replaceChildren(...parts.map((text) => {
+    const line = document.createElement('span');
+    line.textContent = text;
+    return line;
+  }));
+  el.hidden = !parts.length;
 }
+
+/* -- the rows under the ruler -- */
 
 function drawSiteFolders(folders, current) {
   const list = $('siteFolders');
-  list.replaceChildren();
   list.hidden = !(folders && folders.length);
-  for (const f of folders || []) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
+  $('siteFoldersCap').hidden = list.hidden;
+  list.replaceChildren(...(folders || []).map((f) => {
     const mine = f.folder === current;
-    b.type = 'button';
-    b.className = 'chip' + (mine ? ' is-current' : '');
+    const b = chipOf(f.tag, mine ? `${f.count}, in use` : f.count, mine);
     b.dataset.folder = f.folder;
     b.disabled = mine;
-    b.title = mine
-      ? `Already connecting through these — ${f.folder}`
-      : `Connect only through the servers that reached this — ${f.folder}`;
-    const name = document.createElement('span');
-    name.textContent = f.tag;
-    const count = document.createElement('span');
-    count.className = 'chip__count';
-    count.textContent = mine ? `${f.count} · in use` : `${f.count}`;
-    b.append(name, count);
+    b.title = f.folder;
+    const li = document.createElement('li');
     li.append(b);
-    list.append(li);
-  }
+    return li;
+  }));
 }
 
-// Once it is running the choices are settled, and a control that still looks
-// live but changes nothing is worse than one that is plainly out of reach.
-function lockChoices(locked) {
-  for (const el of document.querySelectorAll('#sweepScope .scope__row, '
-                                             + '#sweepRoute .scope__row, '
-                                             + '#sweepLords .chip, #lookUpOwners')) {
-    el.disabled = locked;
+function chipOf(name, count, on) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'tm__chip';
+  b.setAttribute('aria-pressed', String(!!on));
+  const label = document.createElement('span');
+  label.textContent = name;
+  b.append(label);
+  if (count !== '') {
+    const n = document.createElement('em');
+    n.textContent = count;
+    b.append(n);
   }
-}
-
-/* The routes, and what each would cost in minutes. Minutes rather than a
-   count, because the count is the same for two of them and the minutes are
-   not - dialling five hundred exits is an afternoon and asking the server
-   about them is a quarter of an hour. */
-const ROUTE_WHY = {
-  'provider': 'Connects to each one for real, writes how long its handshake '
-    + 'took on the front of its name, and drops it again. That is the number '
-    + 'the list is ordered by, and the only way to know it. Your connection '
-    + 'goes down and up once per server, so reckon in minutes.',
-};
-
-const ROUTE_SAYS = {
-  'provider': 'Times the OpenVPN handshake from here: the honest number for '
-    + 'a connection made from this line.',
-};
-
-function drawRoute(plan) {
-  const now = plan.route || 'provider';
-  for (const row of $('sweepRoute').querySelectorAll('.scope__row')) {
-    const route = row.dataset.route;
-    row.setAttribute('aria-pressed', String(route === now));
-    const cell = row.querySelector('.scope__count');
-    const mins = (plan.routeMinutes || {})[route];
-    const text = mins == null ? '—' : `${mins} min`;
-    if (cell.textContent !== text) {
-      cell.textContent = text;
-      cell.classList.remove('turned');
-      void cell.offsetWidth;
-      cell.classList.add('turned');
-    }
-    row.disabled = !!state.sweep;
-  }
-  $('routeSaid').textContent = ROUTE_SAYS[now] || '';
-  if (ROUTE_WHY[now]) $('sweepWhy').textContent = ROUTE_WHY[now];
-}
-
-function drawScope(plan) {
-  for (const row of $('sweepScope').querySelectorAll('.scope__row')) {
-    const scope = row.dataset.scope;
-    row.setAttribute('aria-pressed', String(scope === plan.scope));
-    // The number is what changed, so the number is what says so.
-    const cell = row.querySelector('.scope__count');
-    const now = (plan.scopeCounts || {})[scope];
-    const text = now == null ? '—' : String(now);
-    if (cell.textContent !== text) {
-      cell.textContent = text;
-      cell.classList.remove('turned');
-      void cell.offsetWidth;
-      cell.classList.add('turned');
-    }
-    const n = now;
-    // A grouping that comes to nothing is not a choice. Grouping by company
-    // on a folder whose addresses have never been looked up is the case that
-    // matters: it reads zero, and offering it would be offering a dead end.
-    const dead = !state.sweep && n === 0;
-    row.disabled = !!state.sweep || dead;
-    row.title = dead && scope.startsWith('company')
-      ? 'No address here has been looked up, so there are no companies to group by'
-      : '';
-  }
+  return b;
 }
 
 function drawLandlords(plan) {
-  const list = $('sweepLords');
+  const all = plan.companies || [];
   const chosen = new Set(plan.chosen || []);
-  list.replaceChildren();
+  $('tmLordsVal').textContent = chosen.size ? `${chosen.size} chosen`
+    : all.length ? `All ${all.length}` : 'None known';
+  $('tmLordsVal').dataset.on = String(chosen.size > 0);
 
-  for (const c of plan.companies || []) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip';
+  // The largest few, and any chosen one after them: it must not be out of
+  // sight that it is.
+  const shown = timing.allLords || all.length <= LORDS_SHOWN + 1 ? all
+    : all.filter((c, i) => i < LORDS_SHOWN || chosen.has(c.name));
+  const had = document.activeElement && document.activeElement.dataset
+    ? document.activeElement.dataset.lord : null;
+  const chips = shown.map((c) => {
+    const b = chipOf(c.owner, c.count, chosen.has(c.name));
     b.dataset.lord = c.name;
-    b.setAttribute('aria-pressed', String(chosen.has(c.name)));
-    b.title = c.countries.length
-      ? `${c.count} addresses in ${c.countries.slice(0, 6).join(', ')}`
-      : `${c.count} addresses`;
-
-    const owner = document.createElement('span');
-    owner.textContent = c.owner;
-    const asn = document.createElement('span');
-    asn.className = 'chip__asn';
-    asn.textContent = c.asn || '';
-    const count = document.createElement('span');
-    count.className = 'chip__count';
-    count.textContent = c.count;
-
-    b.append(owner, asn, count);
+    b.title = [c.asn, (c.countries || []).slice(0, 6).join(', ')].filter(Boolean).join(' · ');
+    return b;
+  });
+  if (shown.length < all.length) {
+    const more = chipOf(`${all.length - shown.length} more`, '', false);
+    more.id = 'tmMoreLords';
+    more.removeAttribute('aria-pressed');
+    chips.push(more);
+  }
+  $('sweepLords').replaceChildren(...chips.map((b) => {
+    const li = document.createElement('li');
     li.append(b);
-    list.append(li);
+    return li;
+  }));
+  if (had) {
+    const again = chips.find((b) => b.dataset.lord === had);
+    if (again) again.focus();
   }
 
-  const traced = (plan.companies || []).length;
-  const untraced = plan.untraced || 0;
-  $('lookUpRow').hidden = !untraced;
-  if (!traced && !untraced) {
-    said($('lordsSaid'), '');
-  } else if (untraced) {
-    // Named rather than glossed over: choosing any company at all leaves
-    // these out, so a count that quietly shrinks would be the app hiding its
-    // own arithmetic.
-    said($('lordsSaid'),
-         `${traced} compan${traced === 1 ? 'y' : 'ies'} · ${untraced} address`
-         + `${untraced === 1 ? '' : 'es'} not looked up yet, and picking any `
-         + `company leaves ${untraced === 1 ? 'it' : 'them'} out.`);
-  } else {
-    said($('lordsSaid'),
-         `${traced} compan${traced === 1 ? 'y' : 'ies'}, every address traced.`);
+  const n = plan.untraced || 0;
+  const line = $('lordsSaid');
+  said(line, '');
+  if (n) {
+    const out = chosen.size || String(plan.scope).startsWith('company');
+    const one = n === 1;
+    const look = document.createElement('button');
+    look.type = 'button';
+    look.id = 'lookUpOwners';
+    look.className = 'tm__link';
+    look.textContent = one ? 'Look it up' : 'Look them up';
+    look.title = 'Asks ip-api.com whose the addresses are';
+    line.append(`${n} ${one ? 'address has' : 'addresses have'} no company yet`
+      + `${out ? ` and ${one ? 'is' : 'are'} left out` : ''}. `, look);
   }
 }
 
 function paintSweepPlan(plan) {
+  if (!plan) return;
   state.plan = plan;
   $('sweepFolder').textContent = plan.folder || '—';
-  if (document.activeElement !== $('sweepSites')) {
-    $('sweepSites').value = (plan.sites || []).join(', ');
-  }
-  if (document.activeElement !== $('sweepFirst')) {
-    $('sweepFirst').value = plan.first ? String(plan.first) : '';
-  }
-  drawRoute(plan);
-  drawScope(plan);
+  const sites = plan.sites || [];
+  if (document.activeElement !== $('sweepSites')) $('sweepSites').value = sites.join(', ');
+  $('tmSitesVal').textContent = sites.length > 1 ? `${sites.length} sites` : sites[0] || 'None';
+  $('tmSitesVal').dataset.on = String(sites.length > 0);
   drawLandlords(plan);
   drawSiteFolders(plan.siteFolders, plan.into);
-  // Last, because it reads what the four above just wrote.
-  drawFolds(plan);
+  if (state.sweep || timing.done) return;
 
+  if (!paintRule(plan)) {
+    // The way it was left on has nothing in it now, as "one per company" has
+    // not before anything was looked up. Onto one that has.
+    const has = (scope) => timing.stops.find((s) => s.scope === scope || (s.also || []).includes(scope));
+    const to = has(plan.scope) || has('location') || timing.stops[0];
+    pickStop(timing.stops.indexOf(to));
+    return;
+  }
   const blocked = (plan.blockers || [])[0];
   $('sweepGo').disabled = !!blocked || !plan.count;
-  if (blocked) {
-    said($('sweepSaid'), blocked.say, 'bad');
-    return;
-  }
-  // Nothing to test, and never just "0 servers" - the number on its own reads
-  // as an empty folder, when the usual cause is a grouping that has nothing to
-  // group by yet.
-  if (!plan.count) {
-    said($('sweepSaid'),
-         (plan.companies || []).length
-           ? 'Those choices leave no servers to test.'
-           : 'Nothing here has been looked up yet, so there are no companies '
-             + 'to group by. Look the rest up, or test every address.',
-         'bad');
-    return;
-  }
-  const named = (plan.sites || []).length;
-  // The folder's own number stays in view whenever the choices have cut it
-  // down, because "16 servers" on its own reads like the folder only has 16.
-  const of = plan.total && plan.total !== plan.count ? ` of ${plan.total}` : '';
-  said($('sweepSaid'),
-       `${plan.count}${of} servers · about ${plan.minutes} minute`
-       + `${plan.minutes === 1 ? '' : 's'}, and the connection drops for each one.`
-       + (named ? ` Each one is also asked for ${named} site${named === 1 ? '' : 's'}.` : ''));
+  said($('sweepSaid'), blocked ? blocked.say : '', blocked ? 'bad' : '');
 }
 
 async function refreshSweep(folder) {
@@ -5060,7 +6376,7 @@ $('webrtcGuard').addEventListener('click', async () => {
       (open ? `${open} ${r.restart.length > 1 ? 'are' : 'is'} open and still leaks WebRTC: quit it fully (also from the tray) and start it again. `
             : 'Browsers you start from now on are covered. ') +
       (r.reconnect ? 'Tunnel mode takes it on the next connect.' : '')
-    : (state.split && state.split.iran && state.split.mode !== 'only'
+    : (state.split && state.split.iran === 'line' && state.split.rest === 'relay'
       ? 'Off. Your internet provider’s DNS is asked which sites are Iranian again, so it can see their names. '
       : 'Off. ') + 'Browsers get their own WebRTC settings back after a restart.'),
   r.said ? 'bad' : 'good');
@@ -5127,12 +6443,12 @@ $('netReset').addEventListener('click', async () => {
   const wasOn = state.mode === 'on';
   if (wasOn && b.dataset.ask !== 'true') {
     b.dataset.ask = 'true';
-    b.textContent = 'Disconnect and reset';
+    reword(b, 'Disconnect and reset');
     said($('netResetSaid'), 'Relay is connected. This disconnects it first.', 'work');
     return;
   }
   delete b.dataset.ask;
-  b.textContent = 'Reset';
+  reword(b, 'Reset');
   busy(b, true);
   said($('netResetSaid'), 'Windows will ask for administrator rights…', 'work');
   let r;
@@ -5159,7 +6475,7 @@ function paintUpdate(u) {
   if (!barUpdate.newer) return;
   b.disabled = !!barUpdate.busy;
   b.classList.remove('is-bad');
-  $('barUpdateText').textContent = barUpdate.busy ? 'Updating…' : `Update ${barUpdate.latest || ''}`.trim();
+  reword($('barUpdateText'), barUpdate.busy ? 'Updating…' : `Update ${barUpdate.latest || ''}`.trim());
   b.title = barUpdate.canInstall
     ? `Relay ${barUpdate.latest} is out. Download it, restart Relay on it.`
     : `Relay ${barUpdate.latest} is out. Opens the release page.`;
@@ -5170,16 +6486,16 @@ window.onUpdateProgress = (p) => {
   if (p.error) {
     b.disabled = false;
     b.classList.add('is-bad');
-    $('barUpdateText').textContent = 'Update failed';
+    reword($('barUpdateText'), 'Update failed');
     b.title = p.error;
     return;
   }
   b.disabled = true;
   const said = p.phase === 'restarting' ? 'Restarting…'
     : p.total ? `Downloading ${Math.floor((100 * p.done) / p.total)}%` : 'Downloading…';
-  $('barUpdateText').textContent = said;
+  reword($('barUpdateText'), said);
   // About's own line, when that is where the button was pressed.
-  if ($('updateSay')) $('updateSay').textContent = said.toLowerCase();
+  if ($('updateSay')) reword($('updateSay'), said.toLowerCase());
 };
 /* Both buttons - the title bar's and About's - do the same thing: replace this
    copy with the newer one and start it, with no zip to find and unpack. Only a
@@ -5188,12 +6504,12 @@ async function runUpdate() {
   const b = $('barUpdate');
   b.disabled = true;
   b.classList.remove('is-bad');
-  $('barUpdateText').textContent = barUpdate.canInstall ? 'Downloading…' : 'Opening…';
+  reword($('barUpdateText'), barUpdate.canInstall ? 'Downloading…' : 'Opening…');
   const r = await window.pywebview.api.installUpdate();
   if (!r || !r.ok) {
     b.disabled = false;
     b.classList.add('is-bad');
-    $('barUpdateText').textContent = 'Update failed';
+    reword($('barUpdateText'), 'Update failed');
     b.title = (r && r.error) || 'Nothing happened.';
     return r;
   }
@@ -5256,7 +6572,7 @@ async function showUpdateResult() {
   b.hidden = false;
   b.disabled = false;
   b.classList.add('is-bad');
-  $('barUpdateText').textContent = 'Update failed';
+  reword($('barUpdateText'), 'Update failed');
   b.title = r.why || 'The update did not finish.';
 }
 
@@ -5265,28 +6581,28 @@ let updateUrl = '';
 $('updateCheck').addEventListener('click', async () => {
   const b = $('updateCheck');
   b.disabled = true;
-  $('updateSay').textContent = 'asking GitHub…';
+  reword($('updateSay'), 'asking GitHub…');
   let r;
   try { r = await window.pywebview.api.checkUpdate(); } catch (e) { r = null; }
   b.disabled = false;
   if (!r || r.ok === false) {
-    $('updateSay').textContent = (r && r.error) || 'GitHub did not answer. Try again later.';
+    reword($('updateSay'), (r && r.error) || 'GitHub did not answer. Try again later.');
     $('updateOpen').hidden = true;
     return;
   }
   if (r.newer) {
     updateUrl = r.url || '';
-    $('updateTitle').textContent = `Version ${r.latest || r.tag} is out`;
-    $('updateSay').textContent = `this copy is ${r.current || 'older'}`;
+    reword($('updateTitle'), `Version ${r.latest || r.tag} is out`);
+    reword($('updateSay'), `this copy is ${r.current || 'older'}`);
     $('updateTag').textContent = r.tag || '';
     // The real update where this copy can do it; the page only where it
     // cannot (run from source).
     barUpdate.canInstall = !!r.canInstall;
-    $('updateOpenText').textContent = r.canInstall ? 'Update now' : 'Open the release page';
+    reword($('updateOpenText'), r.canInstall ? 'Update now' : 'Open the release page');
     $('updateOpen').hidden = false;
   } else {
-    $('updateTitle').textContent = 'Check for a newer version';
-    $('updateSay').textContent = `up to date${r.latest ? ` · newest is ${r.latest}` : ''}`;
+    reword($('updateTitle'), 'Check for a newer version');
+    reword($('updateSay'), `up to date${r.latest ? ` · newest is ${r.latest}` : ''}`);
     $('updateOpen').hidden = true;
   }
 });
@@ -5296,12 +6612,12 @@ $('updateOpen').addEventListener('click', async () => {
     const r = await runUpdate();
     if (!r || !r.ok) {
       $('updateOpen').disabled = false;
-      $('updateSay').textContent = (r && r.error) || 'The update did not start.';
+      reword($('updateSay'), (r && r.error) || 'The update did not start.');
     }
     return;
   }
   const r = await window.pywebview.api.openReleases(updateUrl);
-  if (r && !r.ok) $('updateSay').textContent = r.error;
+  if (r && !r.ok) reword($('updateSay'), r.error);
 });
 
 function paintAbout(info) {
@@ -5348,15 +6664,11 @@ $('reportSend').addEventListener('click', async (e) => {
     : 'GitHub is open in your browser with the report in it. Submit it there.', 'good');
 });
 
-/* Routing: Programs and Sites are pages of their own, and the Iranian sites
-   row opens the whole list - except where the switch on it is pressed. */
+/* Routing: Programs and Sites are pages of their own, and so is the whole
+   list of Iranian sites. */
 for (const row of document.querySelectorAll('#prefSplit [data-open]')) {
   row.addEventListener('click', () => showScreen(row.dataset.open));
 }
-document.querySelector('#prefSplit .split__iran').addEventListener('click', (e) => {
-  if (e.target.closest('.toggle')) return;
-  showScreen('iran');
-});
 
 /* A one-line field drops the line breaks of what is pasted into it, and a
    list of sites became one long word. Commas in their place. */
@@ -5419,7 +6731,7 @@ const iranPage = (() => {
       copy.append(b);
       if (out || added) {
         const sm = document.createElement('small');
-        sm.textContent = added ? 'added by you' : 'taken out · goes through Relay';
+        sm.textContent = added ? 'added by you' : 'taken out';
         copy.append(sm);
       }
       const act = document.createElement('button');
@@ -5444,9 +6756,9 @@ const iranPage = (() => {
     const more = hits.length > CAP ? `Showing ${CAP} of ${hits.length.toLocaleString('en-US')} - search to narrow. ` : '';
     const none = !hits.length ? 'Nothing matches. ' : '';
     const idle = splitPane.iranOn() ? ''
-      : 'Iranian sites is switched off in Routing, so this list is not in use. ';
+      : 'Iranian sites are set to Off in Routing, so this list does nothing. ';
     $('iranSaid').textContent = idle + none + more + (n
-      ? `${n} taken out · goes through Relay from now on.`
+      ? `${n} taken out: ${n === 1 ? 'it goes' : 'they go'} where everything else goes.`
       : '');
   }
   /* Typed or pasted, one or many. The backend says what each one is, so what
@@ -5506,22 +6818,6 @@ const iranPage = (() => {
     async opened() { said(addSaid, ''); await load(); paint(); },
   };
 })();
-
-/* Split tunnel: Programs and Sites are rows that open to their lists, and
-   say under their names what is in them. */
-function paintSplitSubs() {
-  const n = (id) => [...$(id).children].filter((li) => li.dataset.value).length;
-  const apps = n('splitApps');
-  const sites = n('splitSites');
-  $('splitAppsSub').textContent = apps
-    ? `${apps} program${apps === 1 ? '' : 's'}` : 'none yet · add, or pick from what is running';
-  $('splitSitesSub').textContent = sites
-    ? `${sites} site${sites === 1 ? '' : 's'}` : 'none yet · digikala.com or 5.160.0.0/16';
-}
-for (const id of ['splitApps', 'splitSites']) {
-  new MutationObserver(paintSplitSubs).observe($(id), { childList: true });
-}
-paintSplitSubs();
 
 $('pick').addEventListener('click', openPicker);
 $('pickerClose').addEventListener('click', () => shut($('picker')));
@@ -5637,7 +6933,7 @@ $('prefsClose').addEventListener('click', () => shut($('prefs')));
 /* The ways out, as a list under their button. Choosing one closes it; so
    does a click anywhere else, or Escape. */
 function wayMenu(open) {
-  $('wayWrap').hidden = !open;
+  if (open) { settle($('wayWrap')); $('wayWrap').hidden = false; } else putAway($('wayWrap'));
   $('wayChip').setAttribute('aria-expanded', String(open));
   if (open) {
     document.addEventListener('pointerdown', wayOutside, true);
@@ -5694,12 +6990,39 @@ $('pinRoute').addEventListener('click', async (e) => {
   if (opt.dataset.route !== 'direct') checkPinProxy();
 });
 
+$('pinKind').addEventListener('click', async (e) => {
+  const opt = e.target.closest('.seg__opt');
+  if (!opt || state.pinning) return;
+  $('pinKind').dataset.kind = opt.dataset.kind;
+  paintPinPlan(await window.pywebview.api.setPinRoute(
+    null, null, null, null, null, opt.dataset.kind));
+  checkPinProxy();
+});
+
+$('firstHop').addEventListener('click', async () => {
+  const on = $('firstHop').getAttribute('aria-checked') !== 'true';
+  $('firstHop').setAttribute('aria-checked', String(on));
+  hopSet(await window.pywebview.api.setFirstHop(on));
+});
+
+$('hopMode').addEventListener('click', async (e) => {
+  const opt = e.target.closest('.seg__opt');
+  if (!opt || opt.disabled) return;
+  $('hopMode').dataset.mode = opt.dataset.mode;
+  hopSet(await window.pywebview.api.setFirstHop(null, opt.dataset.mode));
+});
+
+$('hopTermsOpen').addEventListener('click', () => {
+  window.pywebview.api.openHopTerms();
+});
+
 $('proxyUse').addEventListener('click', async (e) => {
   const opt = e.target.closest('.seg__opt');
   if (!opt || opt.disabled) return;
   $('proxyUse').dataset.use = opt.dataset.use;
   paintPinPlan(await window.pywebview.api.setPinRoute(
     null, null, null, null, opt.dataset.use));
+  paintHop(await window.pywebview.api.hopInfo());
 });
 
 $('pinPort').addEventListener('input', commitPinPort);
@@ -5716,9 +7039,7 @@ async function commitPinMax() {
 
 $('pinMax').addEventListener('change', commitPinMax);
 
-/* Same pair of chevrons as the sweep's, and the same reason for existing.
-   Unlike that one there is no "all" here - one address per config is the
-   floor, because a config with no address in it is not a config. */
+/* One address per config is the floor: a config with none is not a config. */
 function stepPinMax(by) {
   const field = $('pinMax');
   const now = parseInt(field.value, 10);
@@ -5772,17 +7093,20 @@ $('pinGo').addEventListener('click', async () => {
   said($('pinSaid'), r.error, 'bad');
 });
 
-$('sweepPick').addEventListener('click', async () => {
-  busy($('sweepPick'), true);
-  const r = await window.pywebview.api.chooseSweepFolder();
-  busy($('sweepPick'), false);
-  if (r && r.ok) paintSweepPlan(r);
-  else if (r && r.error) said($('sweepSaid'), r.error, 'bad');
-});
+/* A row that opens in place, one at a time. */
+for (const [row, body] of [['tmLordsRow', 'tmLords'], ['tmSitesRow', 'tmSites']]) {
+  $(row).addEventListener('click', () => {
+    const open = $(body).hidden;
+    for (const [r, b] of [['tmLordsRow', 'tmLords'], ['tmSitesRow', 'tmSites']]) {
+      reveal($(b), open && b === body);
+      $(r).setAttribute('aria-expanded', String(open && b === body));
+    }
+    if (open) $(body).scrollIntoView({ block: 'nearest' });
+  });
+}
 
 // Saved on the way out of the field rather than on every keystroke, and read
-// back cleaned - the sweep drops anything that is not a hostname without
-// saying so, and a site silently never tested is worse than one refused out
+// back cleaned: a site silently never tested is worse than one refused out
 // loud.
 async function commitSites() {
   const r = await window.pywebview.api.saveSites($('sweepSites').value);
@@ -5796,88 +7120,51 @@ async function commitSites() {
   }
 }
 
-$('sweepScope').addEventListener('click', async (e) => {
-  const row = e.target.closest('.scope__row');
-  if (!row || state.sweep) return;
-  paintSweepPlan(await window.pywebview.api.setSweepScope(row.dataset.scope));
-});
-
-$('sweepRoute').addEventListener('click', async (e) => {
-  const row = e.target.closest('.scope__row');
-  if (!row || state.sweep) return;
-  // Marked before the round trip so the click lands at once; the answer
-  // brings the minutes and the blockers, which are what actually changed.
-  for (const other of $('sweepRoute').querySelectorAll('.scope__row')) {
-    other.setAttribute('aria-pressed', String(other === row));
-  }
-  paintSweepPlan(await window.pywebview.api.setSweepRoute(row.dataset.route));
-});
-
 $('sweepLords').addEventListener('click', async (e) => {
-  const chip = e.target.closest('.chip');
+  const chip = e.target.closest('.tm__chip');
   if (!chip || state.sweep) return;
+  if (chip.id === 'tmMoreLords') {
+    timing.allLords = true;
+    drawLandlords(state.plan);
+    const first = $('sweepLords').children[LORDS_SHOWN];
+    if (first) first.firstElementChild.focus();
+    return;
+  }
   // Read off the chips rather than out of the last answer: the DOM is what
   // the person is looking at, and it is never behind.
   const picked = new Set(Array.from(
-    $('sweepLords').querySelectorAll('.chip[aria-pressed="true"]'))
+    $('sweepLords').querySelectorAll('.tm__chip[aria-pressed="true"]'))
     .map((c) => c.dataset.lord));
   const lord = chip.dataset.lord;
   if (picked.has(lord)) picked.delete(lord); else picked.add(lord);
   // Marked before the round trip, so a click lands the moment it is made and
-  // the answer only confirms it.
+  // the answer only confirms it. The scope is Python's to remember.
   chip.setAttribute('aria-pressed', String(picked.has(lord)));
-  // Only the companies. The scope is the backend's to remember - resending it
-  // from the last answer we were handed put it back to whatever it had been
-  // whenever that answer was still in flight, which is exactly the moment
-  // somebody clicks a second thing.
   paintSweepPlan(await window.pywebview.api.setSweepScope(
     null, Array.from(picked)));
 });
 
-async function commitFirst() {
-  const n = parseInt($('sweepFirst').value, 10);
-  paintSweepPlan(await window.pywebview.api.setSweepScope(
-    null, null, Number.isFinite(n) && n > 0 ? n : 0));
-}
-
-$('sweepFirst').addEventListener('change', commitFirst);
-
-/* The two chevrons. Empty means "all of them", so stepping up from empty
-   starts at the whole selection rather than at one - nudging a cap you have
-   not set should offer you the number you already have, not restart the
-   count. Stepping down to zero clears it back to empty for the same reason. */
-function stepFirst(by) {
-  const field = $('sweepFirst');
-  const now = parseInt(field.value, 10);
-  const from = Number.isFinite(now) && now > 0
-    ? now : ((state.plan && state.plan.count) || 0);
-  const next = Math.max(0, from + by);
-  field.value = next > 0 ? String(next) : '';
-  commitFirst();
-}
-
-$('sweepFirstUp').addEventListener('click', () => stepFirst(1));
-$('sweepFirstDown').addEventListener('click', () => stepFirst(-1));
-
-$('lookUpOwners').addEventListener('click', async () => {
-  const btn = $('lookUpOwners');
-  // data-busy was set here and never cleared, so the tower in this button
-  // flickered for the rest of the session after the first lookup. busy()
-  // owns both ends of it now.
-  busy(btn, true);
-  said($('lordsSaid'), 'Asking who those addresses are rented from…', 'work');
-  const r = await window.pywebview.api.lookUpOwners($('sweepFolder').textContent);
-  busy(btn, false);
+$('lordsSaid').addEventListener('click', async (e) => {
+  if (e.target.id !== 'lookUpOwners') return;
+  const line = $('lordsSaid');
+  inFlight += 1;
+  paintWork();
+  said(line, 'Asking whose those addresses are…', 'work');
+  let r = null;
+  try {
+    r = await window.pywebview.api.lookUpOwners($('sweepFolder').textContent);
+  } finally {
+    inFlight = Math.max(0, inFlight - 1);
+    paintWork();
+  }
   if (!r || !r.ok) {
-    said($('lordsSaid'), (r && r.error) || 'The lookup did not answer.', 'bad');
+    said(line, (r && r.error) || 'The lookup did not answer.', 'bad');
     return;
   }
   paintSweepPlan(r.plan);
   if (r.unknown) {
-    said($('lordsSaid'),
-         `Asked about ${r.asked}. ${r.unknown} still cannot be named — `
-         + 'some addresses never resolve, and those are left out of any '
-         + 'company you pick.');
+    said(line, `${r.unknown} could not be named, and ${r.unknown === 1 ? 'is' : 'are'} `
+      + 'left out of any company you pick.');
   }
 });
 
@@ -5887,7 +7174,7 @@ $('sweepSites').addEventListener('keydown', (e) => {
 });
 
 $('siteFolders').addEventListener('click', async (e) => {
-  const chip = e.target.closest('.chip');
+  const chip = e.target.closest('.tm__chip');
   if (!chip || chip.disabled) return;
   const r = await window.pywebview.api.useSiteFolder(chip.dataset.folder);
   if (!r || !r.ok) {
@@ -5901,12 +7188,23 @@ $('siteFolders').addEventListener('click', async (e) => {
 
 $('sweepGo').addEventListener('click', async () => {
   if (state.sweep) {
-    said($('sweepSaid'), 'Stopping, and putting the tunnel back…');
+    $('sweepGo').disabled = true;
+    said($('sweepSaid'), (state.plan || {}).drops === false
+      ? 'Stopping…' : 'Stopping, and putting the connection back…');
     await window.pywebview.api.cancelSweep();
     return;
   }
+  if (timing.done) {
+    timing.done = null;
+    paintTiming();
+    $('tmBody').scrollTop = 0;
+    await refreshSweep();
+    return;
+  }
   const folder = $('sweepFolder').textContent.trim();
+  $('sweepGo').disabled = true;          // two presses are one run
   const r = await window.pywebview.api.startSweep(folder === '—' ? null : folder);
+  $('sweepGo').disabled = false;
   if (!r.ok) said($('sweepSaid'), r.error, 'bad');
 });
 
@@ -5974,7 +7272,6 @@ initConnectionCore();
 // and a settings sheet opened in the first second should already have it.
 wireInfoButtons();
 wireHelp();
-wireFolds();
 async function boot() {
   try {
     await bootSteps();
@@ -6375,84 +7672,6 @@ $('wsCapDlg').addEventListener('close', () => {
 /* -- signing in ---------------------------------------------------------- */
 
 
-/* ----------------------------------------------------------- the folds */
-
-/* One open at a time, and shutting the open one is a click on its own cap.
-
-   Not <details>: the four of them have to answer to each other, and the
-   answer on a shut one is written by whatever last drew the list inside it -
-   both of which are this file's business rather than the element's. */
-function wireFolds() {
-  const all = document.querySelectorAll('.fold');
-  for (const fold of all) {
-    const cap = fold.querySelector('.fold__cap');
-    if (!cap) continue;
-    cap.addEventListener('click', () => {
-      const wasOpen = fold.hasAttribute('data-open');
-      for (const other of all) {
-        other.removeAttribute('data-open');
-        const c = other.querySelector('.fold__cap');
-        if (c) c.setAttribute('aria-expanded', 'false');
-      }
-      if (!wasOpen) {
-        fold.setAttribute('data-open', '');
-        cap.setAttribute('aria-expanded', 'true');
-        // The last of the four sits a finger above the bottom of the sheet,
-        // and everything it opens opens below itself. Without this, opening
-        // the sites fold puts the field you asked for off the screen.
-        fold.scrollIntoView({block: 'nearest', behavior: 'smooth'});
-      }
-    });
-  }
-}
-
-/* What a shut fold says. `now` is the answer and `side` is the number that
-   answer costs - kept apart because they line up in different columns, and a
-   sentence with the number inside it would not. */
-function foldSays(id, now, side) {
-  const a = $(id + 'Now');
-  const b = $(id + 'Side');
-  if (a) a.textContent = now || '\u2014';
-  if (b) b.textContent = side == null ? '' : String(side);
-}
-
-/* Read off the list rather than off the plan: the row that is pressed is
-   what the person is looking at, and the click handlers mark it before the
-   round trip so it is never the one that is behind. */
-function foldFromList(id, listId) {
-  const row = $(listId).querySelector('.scope__row[aria-pressed="true"]');
-  if (!row) return foldSays(id, null, null);
-  const count = row.querySelector('.scope__count');
-  foldSays(id, row.querySelector('.scope__name').textContent,
-           count && count.textContent !== '\u2014' ? count.textContent : null);
-}
-
-function drawFolds(plan) {
-  foldFromList('route', 'sweepRoute');
-  foldFromList('scope', 'sweepScope');
-
-  const companies = plan.companies || [];
-  const chosen = plan.chosen || [];
-  // None picked is not "none" - it is every one of them, which is a
-  // different sentence and the opposite run.
-  if (!companies.length) {
-    foldSays('lords', 'nothing looked up yet', null);
-  } else if (!chosen.length) {
-    foldSays('lords', 'every company', companies.length);
-  } else if (chosen.length === 1) {
-    const one = companies.find((c) => c.name === chosen[0]);
-    foldSays('lords', (one && one.owner) || chosen[0], one ? one.count : null);
-  } else {
-    foldSays('lords', `${chosen.length} companies`,
-             companies.filter((c) => chosen.includes(c.name))
-               .reduce((n, c) => n + (c.count || 0), 0));
-  }
-
-  const sites = plan.sites || [];
-  foldSays('sites', sites.length ? sites.join(', ') : 'none, just the exits',
-           sites.length || null);
-}
-
 /* ------------------------------------------------------------ the whys */
 
 /* Every pane used to open with a paragraph explaining itself. Seven of them
@@ -6566,13 +7785,9 @@ function wireInfoButtons() {
     bubble.setAttribute('role', 'tooltip');
     // The paragraph itself, moved - not its markup, copied.
     //
-    // Copying left the original to be deleted, and one of these is written
-    // to after the page has booted: #sweepWhy says a different thing for
-    // each of the three routes, and drawRoute sets it every time the route
-    // changes. Against a deleted element that threw, and the throw was
-    // inside drawRoute, so paintSweepPlan gave up halfway down the Servers
-    // screen every time - the same shape of failure as the one written up
-    // above shut(), and just as invisible.
+    // Copying left the original to be deleted, and one written to after the
+    // page has booted then threw - the same shape of failure as the one
+    // written up above shut(), and just as invisible.
     //
     // Moving it keeps the id, the markup and anything holding a reference,
     // and there is nothing left behind to go stale.
@@ -6617,7 +7832,8 @@ const acct = {
 function acctBusy(on) {
   for (const id of ['acctSave', 'acctCancel', 'acctOther', 'acctUser',
                     'acctPass', 'acctTwo', 'acctLabel', 'wsRefresh',
-                    'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo', 'useProtonDo']) {
+                    'useSurfsharkDo', 'useWindscribeDo', 'useNordvpnDo', 'useFirefoxDo', 'useProtonDo',
+                    'useTunnelbearDo']) {
     const el = $(id);
     if (el) el.disabled = on;
   }
@@ -6669,7 +7885,7 @@ function acctPaint() {
       row.provider === 'windscribe' && row.signedIn && !row.usage ? 'signed in' : null,
       row.provider === 'nordvpn' && row.signedIn ? 'signed in' : null,
       row.provider === 'firefox' && row.signedIn ? 'signed in' : null,
-      row.provider === 'proton' && row.signedIn && !row.usage ? 'signed in' : null,
+      ['proton', 'tunnelbear'].includes(row.provider) && row.signedIn && !row.usage ? 'signed in' : null,
       row.hasPassword ? 'password remembered' : null,
     ].filter(Boolean).join(' · ') || 'not set up';
     who.append(name, sub);
@@ -6844,6 +8060,7 @@ function acctShowForm(on) {
   // Opened fresh or put away, a sign-in left waiting for its code is over.
   acctNo2fa();
   pvDrop();
+  tbDrop();
   if (!on) {
     shut(dlg);
     return;
@@ -6918,7 +8135,17 @@ const ACCT_HERO = {
     say: 'Your Proton username or email, and its password. A captcha comes next. If your line blocks Proton, connect Relay first: the sign-in and the captcha go through it. A free account gets the free servers.',
     user: 'Username or email', hint: 'the one you sign in to Proton with', go: 'Sign in',
   },
+  // Their email and password in our own form, and a code when they have two
+  // steps. No captcha.
+  tunnelbear: {
+    mark: '#i-tb',
+    say: 'Your TunnelBear email and password. A free account works too, with the data TunnelBear gives it.',
+    user: 'Email', hint: 'the one you sign in to TunnelBear with', go: 'Sign in',
+  },
 };
+
+/* The ones whose login is typed into this form. */
+const OUR_FORM = ['windscribe', 'proton', 'tunnelbear'];
 
 function acctSetProvider(which) {
   acct.provider = which;
@@ -6930,27 +8157,28 @@ function acctSetProvider(which) {
   $('acctHeroName').textContent = `Connect ${name}`;
   $('acctNewSay').textContent = spec.say;
   $('acctSafeTo').textContent = name;
-  $('acctSafeKept').hidden = which === 'proton';
+  $('acctSafeKept').hidden = ['proton', 'tunnelbear'].includes(which);
+  $('acctSafeSent').hidden = which !== 'tunnelbear';
   $('acctSafeProof').hidden = which !== 'proton';
-  $('acctSave').textContent = spec.go;
+  reword($('acctSave'), spec.go);
   // Surfshark's is a service credential off a web page; Windscribe's is the
   // account you log in with. Saying which is the difference between pasting
   // the right thing and being refused with no idea why.
   $('acctUserCap').textContent = spec.user;
   $('acctUser').placeholder = spec.hint;
-  // Two-factor is a login thing, and only these two are logins.
-  $('acctTwoWrap').hidden = !['windscribe', 'proton'].includes(which);
+  // Two-factor is a login thing, and only these are logins.
+  $('acctTwoWrap').hidden = !OUR_FORM.includes(which);
   // NordVPN takes its login on its own page. The link field comes back only
   // when the window could not be opened and the browser was used instead.
   nv.paste = false;
   // Firefox's has no link to fall back to, so its fields never come back.
   // Surfshark's come back for somebody who would rather paste the service
   // login - see sfManual.
-  const onTheirPage = !['windscribe', 'proton'].includes(which);
+  const onTheirPage = !OUR_FORM.includes(which);
   sf.manual = false;
   sf.need2fa = false;
   $('acctOther').hidden = which !== 'surfshark';
-  $('acctOther').textContent = 'Paste the service login instead';
+  reword($('acctOther'), 'Paste the service login instead');
   $('acctUserWrap').hidden = onTheirPage;
   $('acctPassWrap').hidden = onTheirPage;
   $('acctSafeTo').closest('.addacct__safe').hidden = onTheirPage;
@@ -6968,9 +8196,9 @@ function sfManual(on) {
   sf.need2fa = false;
   $('acctTwoWrap').hidden = true;
   $('acctNewSay').textContent = on ? spec.sayManual : spec.say;
-  $('acctSave').textContent = on ? spec.goManual : spec.go;
-  $('acctOther').textContent = on ? 'Sign in on Surfshark’s page instead'
-    : 'Paste the service login instead';
+  reword($('acctSave'), on ? spec.goManual : spec.go);
+  reword($('acctOther'), on ? 'Sign in on Surfshark’s page instead'
+    : 'Paste the service login instead');
   $('acctUserWrap').hidden = !on;
   $('acctPassWrap').hidden = !on;
   $('acctSafeTo').closest('.addacct__safe').hidden = !on;
@@ -7008,7 +8236,7 @@ async function sfSignIn() {
   if (!r || !r.ok) {
     sf.need2fa = !!(r && r.need2fa);
     $('acctTwoWrap').hidden = !sf.need2fa;
-    $('acctSave').textContent = sf.need2fa ? 'Continue with the code' : ACCT_HERO.surfshark.go;
+    reword($('acctSave'), sf.need2fa ? 'Continue with the code' : ACCT_HERO.surfshark.go);
     said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
       r && (r.cancelled || (r.need2fa && !r.bad2fa)) ? '' : 'bad');
     $('acctTwo').value = '';
@@ -7059,7 +8287,7 @@ async function nvSignIn() {
     $('acctUserWrap').hidden = false;
     $('acctUser').value = '';
     $('acctUser').focus();
-    $('acctSave').textContent = 'Finish';
+    reword($('acctSave'), 'Finish');
     said($('acctNewSaid'), r.error, 'bad');
     return;
   }
@@ -7159,14 +8387,17 @@ async function pvSignIn() {
 /* The password was right and a code is wanted: only the code is asked for. */
 function pvAsk2fa(on) {
   pv.need2fa = on;
-  if (acct.provider !== 'proton') return;
+  if (acct.provider === 'proton') askOnlyCode(on, 'from your authenticator app');
+}
+
+function askOnlyCode(on, from) {
   $('acctUserWrap').hidden = on;
   $('acctPassWrap').hidden = on;
   $('acctTwoWrap').hidden = false;
   $('acctTwoHint').hidden = on;
-  $('acctTwo').placeholder = on ? 'from your authenticator app' : 'only if it is on';
+  $('acctTwo').placeholder = on ? from : 'only if it is on';
   $('acctTwo').value = '';
-  $('acctSave').textContent = on ? 'Continue with the code' : ACCT_HERO.proton.go;
+  reword($('acctSave'), on ? 'Continue with the code' : ACCT_HERO[acct.provider].go);
   if (on) { $('acctPass').value = ''; $('acctTwo').focus(); }
 }
 
@@ -7203,6 +8434,64 @@ $('pvCapDlg').addEventListener('cancel', (e) => {
   window.pywebview.api.protonCancel();
 });
 
+/* -- TunnelBear ---------------------------------------------------------- */
+
+/* The password, then a code when TunnelBear asks for one. One typed on the
+   form is sent once it is wanted. */
+const tb = { need2fa: false };
+
+async function tbSignIn() {
+  const api = window.pywebview.api;
+  const user = $('acctUser').value.trim();
+  const pass = $('acctPass').value;
+  const code = $('acctTwo').value.replace(/\s+/g, '');
+  if (tb.need2fa && !code) {
+    said($('acctNewSaid'), 'Type the code TunnelBear asks for.', 'bad');
+    $('acctTwo').focus();
+    return;
+  }
+  if (!tb.need2fa && !user) { said($('acctNewSaid'), 'Enter the email.', 'bad'); return; }
+  if (!tb.need2fa && !pass) { said($('acctNewSaid'), 'Enter the password.', 'bad'); return; }
+
+  busy($('acctSave'), true);
+  acctBusy(true);
+  said($('acctNewSaid'), 'Asking TunnelBear…', 'work');
+  let r;
+  try {
+    r = tb.need2fa ? await api.tunnelbearCode(code)
+      : await api.accountAdd('tunnelbear', $('acctLabel').value.trim(), user, pass);
+    if (r && r.need2fa && code && !tb.need2fa) r = await api.tunnelbearCode(code);
+  } catch (e) {
+    r = { ok: false, error: `${e?.message || e}` };
+  }
+  acctBusy(false);
+  busy($('acctSave'), false);
+  tbAskCode(!!(r && r.need2fa));
+  if (!r || !r.ok) {
+    said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
+      r && (r.cancelled || (r.need2fa && !code)) ? '' : 'bad');
+    return;
+  }
+  $('acctPass').value = '';
+  acctShowForm(false);
+  said($('acctSaid'), (r.spare ? `Added as a spare: ${r.label}.` : `Signed in and in use: ${r.label}.`)
+    + (r.limit ? ` ${r.limit}` : ''), r.limit ? 'bad' : 'good');
+  await acctRefresh();
+  await refreshPrefs();
+  prepareServers('tunnelbear');
+}
+
+function tbAskCode(on) {
+  tb.need2fa = on;
+  if (acct.provider === 'tunnelbear') askOnlyCode(on, 'from your app or their email');
+}
+
+function tbDrop() {
+  if (!tb.need2fa) return;
+  tbAskCode(false);
+  window.pywebview.api.tunnelbearCancel();
+}
+
 async function nvDone(r) {
   if (!r || !r.ok) {
     said($('acctNewSaid'), (r && r.error) || 'The sign-in did not finish.',
@@ -7231,6 +8520,10 @@ $('acctSave').addEventListener('click', async () => {
   }
   if (acct.provider === 'proton') {
     await pvSignIn();
+    return;
+  }
+  if (acct.provider === 'tunnelbear') {
+    await tbSignIn();
     return;
   }
   if (acct.provider === 'surfshark' && !sf.manual) {
@@ -7316,7 +8609,7 @@ function acctAsk2fa(r) {
   busy($('acctSave'), false);
   $('acctTwoWrap').hidden = false;
   $('acctTwo').value = '';
-  $('acctSave').textContent = 'Continue with the code';
+  reword($('acctSave'), 'Continue with the code');
   said($('acctNewSaid'), r.error, r.bad2fa ? 'bad' : '');
   $('acctTwo').focus();
 }
@@ -7325,7 +8618,7 @@ function acctAsk2fa(r) {
 function acctNo2fa() {
   if (!ws.need2fa) return;
   ws.need2fa = false;
-  $('acctSave').textContent = ACCT_HERO.windscribe.go;
+  reword($('acctSave'), ACCT_HERO.windscribe.go);
   try { window.pywebview.api.windscribeCancel(); } catch (_) { /* gone */ }
 }
 
@@ -7413,24 +8706,23 @@ function quickPinSaid(fetched, pin) {
 async function fetchSurfshark(btn) {
   busy(btn, true);
   acctBusy(true);
-  said($('provSaid'), 'Asking Surfshark, then pinning…', 'work');
+  said($('provSaid'), 'Asking Surfshark…', 'work');
   const r = await window.pywebview.api.surfsharkServers();
   acctBusy(false);
   busy(btn, false);
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
-  const [text, tone] = quickPinSaid(r.unreached
-    ? `Surfshark's list did not answer, so these are the ${r.kept} servers already here.`
-    : r.added
-    ? `${r.added} new, ${r.total} in all.`
-    : `All ${r.total} servers were already here.`, r.pin);
-  said($('provSaid'), text, tone);
+  said($('provSaid'), `${r.total} servers in ${r.cities} cities, ready to use`
+    + (r.written ? `; ${r.written} new` : '')
+    + (r.removed ? `; ${r.removed} taken away` : '')
+    + (r.unresolved ? `; ${r.unresolved} whose name did not resolve here were left out` : '')
+    + '.'
+    + (r.unreached ? ' Surfshark\'s list did not answer, so these are the cities already here.' : ''),
+  'good');
   await refreshPrefs();
 }
 
-/* How many addresses each Surfshark server is pinned to. One DoH answer
-   gives two; more come from asking Google on behalf of other countries.
-   Saved on change and read by the next Get servers, which adds and never
-   takes away. */
+/* How many servers to keep in each of Surfshark's cities. Saved on change;
+   the folder follows at the next Update servers, up or down. */
 const SS_PER_MAX = 10;
 
 function paintSsPer() {
@@ -7440,9 +8732,8 @@ function paintSsPer() {
   if (document.activeElement !== num) num.value = String(now);
   $('ssPerUp').disabled = now >= SS_PER_MAX;
   $('ssPerDown').disabled = now <= 1;
-  $('ssPerSay').textContent = now === 1 ? 'one address per server'
-    : now <= 2 ? `${now} per server, from one lookup`
-      : `${now} per server, asked from several countries`;
+  $('ssPerSay').textContent = now > 1 ? `up to ${now}, the fastest tested first`
+    : 'one, the fastest tested';
 }
 
 async function saveSsPer(want) {
@@ -7462,8 +8753,8 @@ async function saveSsPer(want) {
   paintSsPer();
   const got = $('useSurfsharkGet');
   const have = got && got.dataset.step === 'update';
-  said($('provSaid'), `Saved: ${state.ssPer} per server.`
-    + (have ? ' Press Update servers to pin the extra ones.' : ''), 'good');
+  said($('provSaid'), `Saved: ${state.ssPer} per city.`
+    + (have ? ' Press Update servers to apply it.' : ''), 'good');
 }
 
 function stepSsPer(by) {
@@ -7655,8 +8946,26 @@ async function fetchProton(btn) {
   if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
   // Written pinned: the list carries each server's address.
   said($('provSaid'), `${r.total} ${r.tier === 'free' ? 'free ' : ''}servers in ${r.countries} countries, ready to use`
-    + (r.removed ? `; ${r.removed} that are not in this list were taken away` : '')
+    + (r.written && r.kept ? `: ${r.kept} kept, ${r.written} new`
+      : r.written ? (r.removed ? ', all of them new' : '')
+        : r.removed ? `; ${r.removed} over that number were taken away` : ', the same ones as before')
     + (r.unresolved ? `; ${r.unresolved} whose name did not resolve here were left out` : '')
+    + '.', 'good');
+  await refreshPrefs();
+}
+
+async function fetchTunnelbear(btn) {
+  busy(btn, true);
+  acctBusy(true);
+  said($('provSaid'), 'Asking TunnelBear…', 'work');
+  const r = await window.pywebview.api.tunnelbearServers();
+  acctBusy(false);
+  busy(btn, false);
+  if (!r.ok) { said($('provSaid'), r.error, 'bad'); return; }
+  // Written pinned: the list carries each server's address.
+  said($('provSaid'), `${r.total} servers in ${r.countries} countries, ready to use`
+    + (r.written && r.kept ? `: ${r.kept} kept, ${r.written} new` : '')
+    + (r.unasked ? `; ${r.unasked} place${r.unasked === 1 ? '' : 's'} did not answer and stayed as before` : '')
     + '.', 'good');
   await refreshPrefs();
 }
@@ -7695,6 +9004,10 @@ const PROV_DO = {
   update: { label: 'Update servers', lead: false },
 };
 
+/* The ones whose servers are written ready to connect to. Only Windscribe's
+   are still fetched as names and pinned after. */
+const COME_PINNED = ['surfshark', 'nordvpn', 'firefox', 'proton', 'tunnelbear'];
+
 function provStep(has) {
   if (!has.account) return 'signin';
   if (has.servers) return 'update';
@@ -7703,7 +9016,7 @@ function provStep(has) {
 
 function provSays(has) {
   if (!has.account) return 'not signed in';
-  if (has.servers) return `${has.servers} exits pinned`;
+  if (has.servers) return `${has.servers} servers`;
   if (has.waiting) return `${has.waiting} to pin`;
   return 'no servers yet';
 }
@@ -7732,7 +9045,8 @@ async function provDo(key, step, btn) {
     await (key === 'windscribe' ? fetchWindscribe(btn)
       : key === 'nordvpn' ? fetchNordvpn(btn)
         : key === 'firefox' ? fetchFirefox(btn)
-          : key === 'proton' ? fetchProton(btn) : fetchSurfshark(btn));
+          : key === 'proton' ? fetchProton(btn)
+            : key === 'tunnelbear' ? fetchTunnelbear(btn) : fetchSurfshark(btn));
     return;
   }
   // Pinned from here, with the way it looks names up taken from Settings ›
@@ -7887,9 +9201,11 @@ function fillFloor() {
 
 /* A provider's page is the accounts screen showing that one provider. */
 const PROV_PAGES = PROVIDER_KEYS;
+
 function showScreen(slug) {
   const prov = PROV_PAGES.includes(slug) ? slug : null;
   const real = prov ? 'accounts' : slug;
+  const was = state.screen || null;
   for (const s of document.querySelectorAll('.screen')) {
     s.hidden = s.dataset.screen !== real;
   }
@@ -7907,7 +9223,8 @@ function showScreen(slug) {
   if (found) found.scrollTop = 0;
   $('prefsBody').scrollTop = 0;
   state.screen = found ? slug : null;
-  splitPane.hide();
+  if (was !== state.screen) turnedAt = performance.now();
+  splitPane.screen(state.screen);
   lanPane.screen(state.screen);
   exportPane.screen(state.screen);
   multiPane.screen(state.screen);
@@ -7937,7 +9254,7 @@ function showSettingsMenu() {
 /* One level up. A screen reached from inside another goes back to that one
    rather than to the menu: Other devices is opened from Connection. */
 const SCREEN_PARENT = { surfshark: 'accounts', windscribe: 'accounts', nordvpn: 'accounts',
-  firefox: 'accounts', proton: 'accounts',
+  firefox: 'accounts', proton: 'accounts', tunnelbear: 'accounts',
   addprov: 'accounts', apps: 'routing', sites: 'routing', iran: 'routing',
   report: 'about-this-copy' };
 function paintAddProv() {
@@ -7949,6 +9266,8 @@ function paintAddProv() {
   }
 }
 function backOne() {
+  if (state.screen === 'export' && exportPane.back()) return;
+  if (state.screen === 'multi' && multiPane.back()) return;
   showScreen(SCREEN_PARENT[state.screen] || null);
 }
 
@@ -7969,6 +9288,30 @@ $('prefs').addEventListener('cancel', (e) => {
     e.preventDefault();
     backOne();
   }
+});
+
+/* The back button on the side of a mouse is Escape, for the settings and the
+   pages in them. Not for a window over them: a slip of the thumb would take
+   what was typed in it. */
+window.addEventListener('mousedown', (e) => { if (e.button === 3) e.preventDefault(); });
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3) return;
+  e.preventDefault();
+  const open = document.querySelectorAll('dialog[open]');
+  if (open.length === 1 && open[0] === $('prefs')) {
+    $('prefs').dispatchEvent(new Event('cancel', { cancelable: true }));
+  }
+});
+
+/* A row with one switch in it is that switch, all of it. What else can be
+   pressed in the row keeps its own press. */
+const SWITCH_ROWS = '.menu__row--switch, .srow, .pane--line, .xt__opt, .tm__row';
+document.addEventListener('click', (e) => {
+  if (!(e.target instanceof Element)
+    || e.target.closest('button, a, input, select, textarea, label, .info, [role="button"]')) return;
+  const row = e.target.closest(SWITCH_ROWS);
+  const sw = row && row.querySelectorAll('.toggle');
+  if (sw && sw.length === 1) sw[0].click();
 });
 
 /* Escape puts a sheet away the same way its close button does.
@@ -7996,7 +9339,7 @@ for (const dlg of document.querySelectorAll('dialog.sheet')) {
    out of it - which throws away the session that took a captcha to get. */
 
 const PROVIDER_NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordvpn: 'NordVPN',
-  firefox: 'Firefox VPN', proton: 'Proton VPN' };
+  firefox: 'Firefox VPN', proton: 'Proton VPN', tunnelbear: 'TunnelBear' };
 
 /* The mark that stands for each provider wherever one has to be named in the
    space of a character. An initial was doing this job, and an initial is a
@@ -8005,7 +9348,7 @@ const PROVIDER_NAMES = { surfshark: 'Surfshark', windscribe: 'Windscribe', nordv
    ones already in the sprite, monochrome, so they take the colour the tag is
    already given for how that provider is doing there. */
 const PROVIDER_MARK = { surfshark: '#i-ss', windscribe: '#i-ws', nordvpn: '#i-nv', firefox: '#i-ff',
-  proton: '#i-pv' };
+  proton: '#i-pv', tunnelbear: '#i-tb' };
 
 function providerMark(key, className) {
   const href = PROVIDER_MARK[key];
@@ -8055,7 +9398,7 @@ function paintUse(info) {
     const go = $('use' + cap + 'Do');
     go.dataset.step = step;
     go.dataset.lead = spec.lead ? '1' : '0';
-    go.textContent = step === 'pin' ? `Pin ${has.waiting}` : spec.label;
+    reword(go, step === 'pin' ? `Pin ${has.waiting}` : spec.label);
     go.hidden = false;
 
     // Account, servers, pinned - ticked off in the card as each is done.
@@ -8066,6 +9409,7 @@ function paintUse(info) {
     };
     for (const li of $('use' + cap + 'Steps').children) {
       li.dataset.done = done[li.dataset.step] ? '1' : '0';
+      if (li.dataset.step === 'pinned') li.hidden = COME_PINNED.includes(key);
     }
 
     // The provider's own page: getting its servers and pinning them, each a
@@ -8076,19 +9420,18 @@ function paintUse(info) {
     get.querySelector('b').textContent = got ? 'Update servers' : 'Get servers';
     get.disabled = !has.account;
     $('use' + cap + 'GetSay').textContent = !has.account ? 'add an account first'
-      : got ? 'download the newest list' : 'none downloaded yet';
+      : !got ? 'none downloaded yet'
+        : ['proton', 'tunnelbear'].includes(key) ? 'keeps the ones that answered lately, swaps the rest'
+          : 'download the newest list';
     const pinRow = $('use' + cap + 'Pin');
+    pinRow.hidden = COME_PINNED.includes(key);
     pinRow.disabled = !has.waiting;
     // While its run goes, the row says how far; after, what it did.
     if (state.pinRow !== key) {
       $('use' + cap + 'PinSay').textContent = state.pinDone && state.pinDone.key === key
         ? state.pinDone.text
-        // NordVPN's list carries each server's address, so its servers are
-        // written already pinned: the row stays, with nothing left for it.
-        : ['nordvpn', 'firefox', 'proton'].includes(key) ? (has.servers ? `all ${has.servers} came pinned`
-          : 'they arrive pinned with Get servers')
-        // Get servers pins Surfshark's and Windscribe's too now; this row
-        // is the PowerShell resolver, for when that could not get out.
+        // Get servers pins Windscribe's too; this row is the PowerShell
+        // resolver, for when that could not get out.
         : has.servers ? `${has.servers} pinned · this runs the full resolver`
           : has.waiting ? `${has.waiting} waiting to be pinned` : 'nothing to pin yet';
     }
@@ -8677,6 +10020,7 @@ window.onReach = (p) => {
   said($('reachSaid'), stage);
   $('reachBar').style.setProperty('--at', `${(p.done / (p.total || 1)) * 100}%`);
   if (p.file && p.result) patchRow(p.file, p.result);
+  if (state.testing === 'dead') deadStep(p);
   // A time is an answer: the country it is for comes up to the top.
   if (state.testing === 'quick' && p.phase === 'pinging' && p.country
       && p.result && p.result.ms !== null && p.result.ms !== undefined) {
@@ -8715,6 +10059,7 @@ window.onReachDone = (r) => {
   state.testing = null;
   paintTesting();
   paintQuick();
+  if (r.code === 'dead') deadDone(r); else paintDropActs();
   $('reachBar').style.setProperty('--at', '0%');
   if (!r.ok) { said($('reachSaid'), r.error || 'Could not test.', 'bad'); return; }
   setCountries(r.countries || state.countries);
@@ -8723,7 +10068,7 @@ window.onReachDone = (r) => {
   // Named, because a run is now about one place and the line under the list
   // is the only thing that says which. "30 of 37 answered" over a list of
   // ninety countries is a sentence about nothing in particular.
-  const where = r.code && !quick ? ` in ${nameOf(r.code)}` : '';
+  const where = r.code && !quick && r.code !== 'dead' ? ` in ${nameOf(r.code)}` : '';
   // A run where the exits turned the account away is not a run about the
   // exits, and "0 of 37 answered" reads as thirty-seven broken servers. The
   // same account is at every one of those addresses, so the count is one
@@ -9332,8 +10677,8 @@ function paintSort() {
   for (const b of $('sortBy').querySelectorAll('.pair__opt')) {
     b.setAttribute('aria-selected', String(b.dataset.sort === (state.sortBy || 'name')));
   }
-  $('sortWord').textContent = state.sortBy === 'load' ? 'Load'
-    : state.sortBy === 'ping' ? 'Ping' : 'A–Z';
+  reword($('sortWord'), state.sortBy === 'load' ? 'Load'
+    : state.sortBy === 'ping' ? 'Ping' : 'A–Z');
   slideSort();
 }
 $('sortToggle').addEventListener('click', () => {
@@ -9399,38 +10744,27 @@ $('sortBy').addEventListener('click', async (e) => {
 });
 
 /* ========================================================================
-   THE ONES THAT STOPPED ANSWERING
+   THE ONES THAT DID NOT ANSWER
 
-   The sweep used to delete these itself, out of every folder that said they
-   worked, on any run pointed at its own folder - which is every run this
-   window starts. That is gone (see -Prune), and this is what replaced it.
+   The sweep used to delete these itself, on any run this window started.
+   That is gone (see -Prune), and this screen is what replaced it.
 
-   Three rules, and they are the whole design:
-
-     nothing goes without being shown first. The sheet is opened to find out
-     what would go; opening it removes nothing.
-
-     which folder is a question. The same config sits in pinned\ and in
-     success\ and they do not mean the same thing - one is a record that it
-     connected once, the other is the only copy there is - so the sheet asks
-     rather than assuming, and ticks nothing to begin with.
-
-     nothing is destroyed. An exit that failed one thirty-second window will
-     often answer perfectly a minute later; the test itself asks twice for
-     that reason. A verdict that provisional does not earn a delete, so they
-     go to a shelf and there is a button that empties it back.
+   Opening it moves nothing. Testing them again comes before hiding them,
+   because a server that missed one bad thirty seconds often answers a minute
+   later. And hiding is a move to a folder, with the way back on this same
+   screen, never a delete.
    ======================================================================== */
 
-const drop = {
-  folders: [],
-  exits: [],
-  shelved: [],
-  ticked: new Set(),
-  aside: 0,
-};
+const drop = { dead: 0, at: 0, places: [], aside: 0, hidden: [], stopping: false };
+
+/* A place by the name the list gives it, or by its own when it is not there. */
+const placeName = (code) => (state.countries.find((c) => c.code === code) || {}).name
+  || countryName(code) || 'Unknown';
+
+const servers = (n) => `${Number(n).toLocaleString()} server${n === 1 ? '' : 's'}`;
 
 /* The mark in the header. Asked for after anything that could change the
-   answer - a test finishing, a set-aside, a put-back - and never on a timer:
+   answer - a test finishing, hiding, showing again - and never on a timer:
    the number only moves when the app itself moved it. */
 async function refreshDead() {
   let r;
@@ -9440,129 +10774,158 @@ async function refreshDead() {
     return;
   }
   if (!r || !r.ok) return;
-  drop.folders = r.folders || [];
-  drop.exits = r.exits || [];
-  drop.shelved = r.shelved || [];
-  drop.aside = r.aside || 0;
   drop.dead = r.dead || 0;
-  const n = drop.dead;
+  drop.at = r.at || 0;
+  drop.places = r.places || [];
+  drop.aside = r.aside || 0;
+  drop.hidden = r.hidden || [];
   const btn = $('dropOpen');
-  // Present when there is either something to take out or something to put
-  // back. An empty shelf and a clean list mean the button has nothing to say,
-  // and a control with nothing to say is furniture.
-  btn.hidden = !n && !drop.aside;
-  btn.dataset.n = String(n);
-  btn.setAttribute('aria-label', n
-    ? `${n} exits stopped answering`
-    : `${drop.aside} exits set aside`);
-}
-
-function openDrop() {
-  drop.ticked.clear();
-  said($('dropSaid'), '');
-  paintDrop();
-  $('dropDlg').showModal();
+  // There when something did not answer, or something is hidden. With neither
+  // it has nothing to say.
+  btn.hidden = !drop.dead && !drop.aside;
+  btn.dataset.n = String(drop.dead);
+  btn.setAttribute('aria-label', drop.dead
+    ? `${servers(drop.dead)} did not answer` : `${servers(drop.aside)} hidden`);
 }
 
 function paintDrop() {
-  const total = drop.dead || 0;
-  const when = drop.exits.reduce(
-    (latest, x) => (x.at && x.at > latest ? x.at : latest), 0);
-  // The date matters more than the count. A verdict from a week ago is a
-  // week-old guess about a fleet that moves, and somebody about to act on it
-  // should be told how old it is before they are told how many there are.
-  const ago = when ? ` The last test was ${whenAgo(when)}.` : '';
-  $('dropLede').innerHTML = total
-    ? `<b>${total} exits</b> did not answer when they were last asked.${ago} `
-      + 'They are still in the list, at the bottom, marked. An exit can miss '
-      + 'one bad thirty seconds on this line and answer perfectly a minute '
-      + 'later, so nothing here is deleted &mdash; what you take out is moved '
-      + 'to a folder called <b>dropped</b> and can be put back.'
-    : 'Everything in the list answered when it was last asked.';
+  const { dead, aside } = drop;
+  $('dropTitle').textContent = dead ? `${servers(dead)} did not answer`
+    : aside ? `${servers(aside)} hidden` : 'Every server answered';
+  // How old the verdict is, because an old one is a reason to ask again and
+  // not to hide.
+  $('dropWhy').textContent = dead
+    ? `Tested ${whenAgo(drop.at)}. Many come back by themselves, so test them again before you hide them.`
+    : aside ? 'They did not answer a test, and you hid them. Connect does not try them.'
+      : 'There is nothing to do here.';
 
-  const chips = $('dropFolders');
-  chips.textContent = '';
-  for (const f of drop.folders) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'chip';
-    b.dataset.folder = f.path;
-    b.setAttribute('aria-pressed', String(drop.ticked.has(f.path)));
-    b.title = f.path;
-    const name = document.createElement('span');
-    name.textContent = f.label;
-    const n = document.createElement('span');
-    n.className = 'chip__count';
-    n.textContent = String(f.count);
-    b.append(name, n);
-    // pinned holds what a pin run resolved and nothing else does. Taking an
-    // exit out of it is not the same act as taking it out of a folder that
-    // was only ever a record of what worked, and the chip says so where the
-    // decision is being made.
-    if (/(^|\/)(pinned|configs|windscribe)$/.test(f.label)) {
-      const note = document.createElement('span');
-      note.className = 'chip__note';
-      note.textContent = 'originals';
-      b.append(note);
-    }
-    li.append(b);
-    chips.append(li);
-  }
+  // The places with the most of them first.
+  const count = (x) => (dead ? x.dead.length : x.total);
+  const rows = (dead ? drop.places : drop.hidden).slice().sort((a, b) =>
+    count(b) - count(a) || placeName(a.code).localeCompare(placeName(b.code)));
+  $('dropRows').replaceChildren(...rows.map((x) => deadRow(x, !dead)));
 
-  paintDropList();
-  $('dropGo').disabled = !drop.ticked.size;
-
-  const back = $('dropBack');
-  back.hidden = !drop.aside;
-  if (drop.aside) {
-    const where = (drop.shelved || []).map((s) => s.label).join(', ');
-    $('dropBackWhy').textContent = `${drop.aside} set aside, ready to go back `
-      + `to ${where || 'where they came from'}.`;
-  }
+  // The title says it when there is nothing else to say.
+  $('dropHidden').hidden = !aside;
+  $('dropHiddenSay').textContent = dead
+    ? `${servers(aside)} ${aside === 1 ? 'is' : 'are'} hidden from before`
+    : 'Put them back in the list';
+  paintDropActs();
 }
 
-function paintDropList() {
-  const box = $('dropList');
-  box.textContent = '';
-  const rows = drop.exits.filter((x) => drop.ticked.has(x.folder));
-  if (!rows.length) {
-    const p = document.createElement('p');
-    p.className = 'drop__empty';
-    p.textContent = drop.folders.length
-      ? 'Tick a folder to see what would come out of it.'
-      : 'Nothing to take out.';
-    box.append(p);
+function deadRow(x, hidden) {
+  const row = document.createElement('div');
+  row.className = 'dead__row';
+  row.setAttribute('role', 'listitem');
+  const who = document.createElement('div');
+  who.className = 'dead__who';
+  const flag = document.createElement('i');
+  flag.className = 'dead__flag';
+  flag.style.backgroundImage = flagUrl(x.code);
+  const name = document.createElement('b');
+  name.textContent = placeName(x.code);
+  const n = document.createElement('small');
+  n.textContent = hidden ? `${x.total} hidden` : `${x.dead.length} of ${x.total}`;
+  who.append(flag, name, n);
+
+  const dots = document.createElement('div');
+  dots.className = 'dead__dots';
+  dots.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < x.total; i++) dots.append(document.createElement('i'));
+  for (const [i, file] of (x.dead || [])) dots.children[i].dataset.dead = file;
+  row.append(who, dots);
+  return row;
+}
+
+function paintDropActs() {
+  const mine = state.testing === 'dead';
+  $('dropActs').hidden = !drop.dead;
+  reword($('dropTest'), mine ? (drop.stopping ? 'Stopping…' : 'Stop testing')
+    : drop.dead === 1 ? 'Test it again' : `Test these ${drop.dead.toLocaleString()} again`);
+  $('dropTest').disabled = mine && drop.stopping;
+  reword($('dropGo'), drop.dead === 1 ? 'Hide it' : 'Hide them');
+  // Nothing is moved from under a test that is asking it.
+  $('dropGo').disabled = !!state.testing;
+  $('dropRestore').disabled = !!state.testing;
+}
+
+/* A test of these, as it goes: the square of one that answers turns green,
+   and back to red if its handshake then fails. */
+function deadStep(p) {
+  const n = (x) => Number(x || 0).toLocaleString();
+  if (!drop.stopping) {
+    said($('dropSaid'), p.again ? `Asking ${n(p.again)} once more…`
+      : p.phase === 'pinging' ? `Testing ${n(p.done)} of ${n(p.total)}…`
+        : `Checking the ${n(p.total)} that answered…`, 'work');
+  }
+  if (!p.file || !p.result) return;
+  const dot = $('dropRows').querySelector(`[data-dead="${CSS.escape(p.file)}"]`);
+  if (dot) dot.toggleAttribute('data-back', p.result.ok !== false);
+}
+
+function deadDone(r) {
+  drop.stopping = false;
+  paintDropActs();
+  if (!r.ok) { said($('dropSaid'), r.error || 'Could not test them.', 'bad'); return; }
+  const back = Number(r.answered || 0);
+  // Not `tested`: that counts the handshakes, and one that never answered
+  // did not get as far as a handshake.
+  const all = Number(r.total || 0);
+  said($('dropSaid'), r.cancelled ? `Stopped. ${servers(back)} answered.`
+    : back && back >= all ? 'All of them answered this time.'
+      : back ? `${back.toLocaleString()} of ${all.toLocaleString()} answered this time.`
+        : 'None of them answered this time either.', back ? 'good' : '');
+  // The green squares stay a moment before the ones that came back leave.
+  setTimeout(async () => { await refreshDead(); paintDrop(); }, 900);
+}
+
+async function dropTest() {
+  if (state.testing === 'dead') {
+    drop.stopping = true;
+    paintDropActs();
+    said($('dropSaid'), 'Stopping…', 'work');
+    await window.pywebview.api.cancelReach();
     return;
   }
-  // Worst first is the wrong order here. These are being read to be checked,
-  // not ranked, so they go in the order somebody would look for one: by
-  // place, with the folder named on the row when more than one is ticked.
-  const many = drop.ticked.size > 1;
-  rows.sort((a, b) => (a.country || '').localeCompare(b.country || '')
-    || (a.city || '').localeCompare(b.city || ''));
-  for (const x of rows) {
-    const row = document.createElement('div');
-    row.className = 'drop__row';
-
-    const where = document.createElement('span');
-    where.className = 'drop__where';
-    const place = [x.city, x.country ? x.country.toUpperCase() : '']
-      .filter(Boolean).join(' · ');
-    where.textContent = place || x.file;
-    if (many) where.textContent += `  —  ${x.tag}`;
-
-    const ip = document.createElement('span');
-    ip.className = 'drop__ip';
-    ip.textContent = x.ip || '';
-
-    const why = document.createElement('span');
-    why.className = 'drop__why';
-    why.textContent = x.why || 'no answer';
-
-    row.append(where, ip, why);
-    box.append(row);
+  if (state.testing) {
+    said($('dropSaid'), 'Another test is running. Try again when it has ended.', 'bad');
+    return;
   }
+  // Set before the answer: the first results can be here before it is.
+  state.testing = 'dead';
+  drop.stopping = false;
+  paintDropActs();
+  said($('dropSaid'), 'Starting…', 'work');
+  let r = null;
+  try { r = await window.pywebview.api.testDead(); } catch (e) { r = null; }
+  if (!r || !r.ok) {
+    state.testing = null;
+    said($('dropSaid'), r && r.error === 'busy'
+      ? 'Another test is running. Try again when it has ended.'
+      : (r && r.error) || 'Could not start.', 'bad');
+  }
+  paintDropActs();
+  paintTesting();
+  paintQuick();
+}
+
+/* Hide them, or show the hidden ones again: the same steps either way. */
+async function dropMove(btn, work, call, tell) {
+  busy(btn, true);
+  said($('dropSaid'), work, 'work');
+  let r = null;
+  try { r = await call(); } catch (e) { r = null; }
+  busy(btn, false);
+  if (!r || !r.ok) {
+    said($('dropSaid'), (r && r.error) || 'That did not work. Nothing was moved.', 'bad');
+    return;
+  }
+  afterPoolChange(r);
+  await refreshDead();
+  paintDrop();
+  const stuck = r.failed || r.stuck || 0;
+  said($('dropSaid'), tell(r) + (stuck ? ` ${servers(stuck)} could not be moved.` : ''),
+    stuck ? 'bad' : 'good');
 }
 
 /* How long ago, in the words a person would use. Not a timestamp: the point
@@ -9576,43 +10939,6 @@ function whenAgo(at) {
   if (hours < 24) return hours === 1 ? 'an hour ago' : `${hours} hours ago`;
   const days = Math.round(hours / 24);
   return days === 1 ? 'yesterday' : `${days} days ago`;
-}
-
-async function dropGo() {
-  const btn = $('dropGo');
-  busy(btn, true);
-  said($('dropSaid'), 'Moving them…', 'work');
-  const r = await window.pywebview.api.dropExits([...drop.ticked]);
-  busy(btn, false);
-  if (!r || !r.ok) {
-    said($('dropSaid'), (r && r.error) || 'Could not move them.', 'bad');
-    return;
-  }
-  afterPoolChange(r);
-  drop.ticked.clear();
-  await refreshDead();
-  paintDrop();
-  said($('dropSaid'),
-    `${r.moved} set aside from ${r.folders.join(', ')}.`
-    + (r.failed ? ` ${r.failed} could not be moved.` : ''),
-    r.failed ? 'bad' : 'good');
-}
-
-async function dropRestore() {
-  const btn = $('dropRestore');
-  busy(btn, true);
-  said($('dropSaid'), 'Putting them back…', 'work');
-  const r = await window.pywebview.api.restoreDropped();
-  busy(btn, false);
-  if (!r || !r.ok) {
-    said($('dropSaid'), (r && r.error) || 'Could not put them back.', 'bad');
-    return;
-  }
-  afterPoolChange(r);
-  await refreshDead();
-  paintDrop();
-  said($('dropSaid'), `${r.back} put back.`
-    + (r.stuck ? ` ${r.stuck} could not be.` : ''), r.stuck ? 'bad' : 'good');
 }
 
 /* The list is a different list now, and everything cached about it is stale.
@@ -9637,23 +10963,21 @@ function afterPoolChange(r) {
 
 $('dropOpen').addEventListener('click', async () => {
   await refreshDead();
-  openDrop();
+  if (state.testing !== 'dead') said($('dropSaid'), '');
+  paintDrop();
+  $('dropDlg').showModal();
+  $('dropRows').scrollTop = 0;
+  // Or the first button in the window has it, which is Minimise.
+  $('dropRows').focus();
 });
 $('dropClose').addEventListener('click', () => shut($('dropDlg')));
-$('dropKeep').addEventListener('click', () => shut($('dropDlg')));
-$('dropGo').addEventListener('click', dropGo);
-$('dropRestore').addEventListener('click', dropRestore);
-$('dropFolders').addEventListener('click', (e) => {
-  const chip = e.target.closest('.chip[data-folder]');
-  if (!chip) return;
-  const path = chip.dataset.folder;
-  if (drop.ticked.has(path)) drop.ticked.delete(path);
-  else drop.ticked.add(path);
-  chip.setAttribute('aria-pressed', String(drop.ticked.has(path)));
-  paintDropList();
-  $('dropGo').disabled = !drop.ticked.size;
-  said($('dropSaid'), '');
-});
+$('dropTest').addEventListener('click', dropTest);
+$('dropGo').addEventListener('click', () => dropMove($('dropGo'), 'Hiding them…',
+  () => window.pywebview.api.dropExits(),
+  (r) => `${servers(r.moved)} hidden.`));
+$('dropRestore').addEventListener('click', () => dropMove($('dropRestore'), 'Putting them back…',
+  () => window.pywebview.api.restoreDropped(),
+  (r) => `${servers(r.back)} back in the list.`));
 
 /* ========================================================================
    WHERE THE EXITS COME FROM
@@ -9796,7 +11120,7 @@ function runIntro() {
         s.style.setProperty('--tint', s.dataset.tint);
       });
       dots.forEach((d, i) => d.classList.toggle('is-here', i === at));
-      $('introNext').textContent = at === slides.length - 1 ? 'Get started' : 'Next';
+      reword($('introNext'), at === slides.length - 1 ? 'Get started' : 'Next');
     };
     const finish = () => {
       window.pywebview.api.markIntroSeen();
@@ -9865,7 +11189,7 @@ function setupFail(why) {
   $('setupWhyCap').textContent = 'WHAT WENT WRONG';
   $('setupError').textContent = why || 'Something went wrong.';
   $('setupWhyKeep').hidden = true;
-  $('setupRetry').textContent = 'Try again';
+  reword($('setupRetry'), 'Try again');
   setup.retry = () => prepareServers(setup.provider);
   setupEnd('bad');
 }
@@ -9881,7 +11205,7 @@ function setupProxyDown(where) {
     '. Pin directly instead?');
   $('setupWhyKeep').textContent = 'Just this once. Your proxy setting stays as it is.';
   $('setupWhyKeep').hidden = false;
-  $('setupRetry').textContent = 'Pin directly';
+  reword($('setupRetry'), 'Pin directly');
   setup.retry = () => setupPin('direct');
   setupEnd('warn');
 }
@@ -9912,19 +11236,22 @@ async function prepareServers(provider) {
     : provider === 'nordvpn' ? window.pywebview.api.nordvpnServers()
       : provider === 'firefox' ? window.pywebview.api.firefoxServers()
         : provider === 'proton' ? window.pywebview.api.protonServers()
-          : window.pywebview.api.surfsharkServers());
+          : provider === 'tunnelbear' ? window.pywebview.api.tunnelbearServers()
+            : window.pywebview.api.surfsharkServers());
   if (!got || !got.ok) { setupFail(got && got.error); return false; }
   setupAt('servers', 'done');
 
-  // These arrive pinned - the list carries the addresses - so the pinning
-  // step is already done.
-  if (['nordvpn', 'firefox', 'proton'].includes(provider)) {
+  // Already pinned: they are written that way, or the fetch did it. Windscribe
+  // used to be handed to the resolver after that as well, which pinned every
+  // one of them again, one at a time.
+  if (COME_PINNED.includes(provider) || (got.pin && got.pin.ok)) {
     setupAt('pinning', 'done');
     await refreshPrefs();
     $('setupTitle').textContent = 'Ready';
-    $('setupDetail').textContent = provider !== 'nordvpn'
+    $('setupDetail').textContent = ['firefox', 'proton', 'tunnelbear'].includes(provider)
       ? `${got.total} ${got.tier === 'free' ? 'free ' : ''}servers in ${got.countries} countries`
-      : `${got.total} servers in ${got.cities} cities`;
+      : got.cities ? `${got.total} servers in ${got.cities} cities`
+        : `${got.pin.written + got.pin.kept} servers`;
     $('setupBar').style.width = '100%';
     dlg.querySelector('.logo-mark').classList.remove('logo-mark--spin');
     if (state.mode === 'off') {
@@ -10379,6 +11706,53 @@ function proxyAsk(anchor, where, verb, onDirect, onRetry) {
   anchor.after(box);
   return box;
 }
+
+/* The same box with other words: a title, a sentence, and what can be done,
+   the first of them the button. */
+function askBox(anchor, title, say, actions) {
+  proxyAskGone();
+  const box = document.createElement('div');
+  box.className = 'proxyask';
+  box.id = 'proxyAsk';
+  box.setAttribute('role', 'alert');
+  const row = document.createElement('div');
+  row.className = 'proxyask__row';
+  actions.forEach(([text, act], i) => {
+    const b = Object.assign(document.createElement('button'),
+      { type: 'button', className: i ? 'linkbtn' : 'pillbtn', textContent: text });
+    b.addEventListener('click', () => { proxyAskGone(); act(); });
+    row.append(b);
+  });
+  box.append(
+    Object.assign(document.createElement('p'), { className: 'proxyask__t', textContent: title }),
+    Object.assign(document.createElement('p'), { className: 'proxyask__s', textContent: say }),
+    row);
+  anchor.after(box);
+  return box;
+}
+
+/* Offered once on a network that looks like it blocks the servers. A no is
+   kept for that network. */
+function hopAsk(title, say) {
+  const first = !state.hopKey;
+  askBox($('act'), title, say + (first
+    ? ' The first time, this PC is registered with Cloudflare WARP.' : ''), [
+      ['Go through Cloudflare', async () => {
+        const r = await window.pywebview.api.setFirstHop(true);
+        paintHop(r);
+        if (r && r.ok && state.picked) choose(state.picked);
+      }],
+      ['Not now', () => window.pywebview.api.hopNotNow()],
+      ...(first ? [['Terms', () => window.pywebview.api.openHopTerms()]] : [])]);
+}
+
+/* Connected, and the server takes nothing in: pages open, nothing sends. */
+window.onHopOffer = () => {
+  if (state.mode !== 'on') return;
+  hopAsk('Connected, but nothing can be sent',
+    'This network lets the server answer and drops what you upload. Relay '
+    + 'can reach it through Cloudflare instead.');
+};
 
 /* A connection cut on this PC - Windows' own 10053 and 10013, a handshake
    ended halfway - or the relay not reachable to set the exit. Most often

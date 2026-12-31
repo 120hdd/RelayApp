@@ -54,6 +54,42 @@ Details and history: `note.md`, "Exit certificates".
   again when it does not match (`_other_list` in `app/main.py`, `fitsFleet` in
   `RelayCore.kt`).
 
+- Update servers keeps the exits that answered in the last six hours and
+  changes the rest for ones that were not here lately; one that failed, and
+  every other port of its address, comes last. The rule is `_choose` and
+  `known` in `app/proton.py` and `protonChoose` and `protonKnown` in
+  `mobile/core/proton.go`: change both together. The hash alone gave the same
+  three a city for ever, blocked or not. `proton-offered.json` is what keeps
+  it from going round the same two sets.
+
+## TunnelBear
+
+`app/tunnelbear.py` says how it works. `mobile/core/tunnelbear.go` is the same
+for the phone: change both together.
+
+- The exits are CONNECT proxies on 8080, whatever port the API writes beside
+  them, and `vpn_token` is both the username and the password.
+- Filtered lines cut the names of both its APIs while the exits answer. Each
+  has a second address on Amazon (`_HOSTS`, `bearHosts`): keep both. They do
+  answer Go's TLS client, so nothing here goes through `PlatformHttps.kt`.
+- The refresh token is replaced at every use: keep the new one before using
+  it, and never copy a session to a second device. For a TV the phone signs in
+  once more, as with Proton (`tvLogins` in `RelayCore.kt`).
+- A sign-in is one request for each press, never repeated by itself.
+- Which countries and towns an account gets is what TunnelBear's lists say
+  (`enabled`, `paidOnly`, `tier`), not a rule of ours. A place above the
+  account's tier is answered 401.
+- How much data a free account has is `data_limit_bytes`, not always 2 GB: one
+  had 2 and then 101 (2026-12-31). Never write the number in a sentence.
+- How long `vpn_token` lives is not known, so it is in `accounts.RENEWED` and
+  goes into no phone file. The phone asks for a new one every six hours of
+  use, and once a Connect when the exits turn the old one down (`askBear`).
+- Update servers asks about the account first: one paid for since has more
+  towns.
+- The country of an exit is in its file's name (`countryOfExit`), never the
+  first letters of its host: `ip-...` was read as a country called IP, and
+  Proton's `node-...` as Norway.
+
 ## Windscribe and its servers' names
 
 Whether a Windscribe server has to be named depends on the line. On one line in
@@ -61,11 +97,27 @@ Iran uploads never finished without the name; on another every handshake with
 `.totallyacdn.com` in it got the filter's page back, and uploads were fine
 without it (both measured 2026-12-26, `NAMED_EXITS` in `core/ovpn-proxy.py`).
 
-- `Exit.connect` tries the name, then goes without, and remembers that for the
-  line. A cut name comes in three ways and all three must fall back: hung up,
-  answered in plain text (TLS says "wrong version number"), or silence.
-- Anything with no second try (the phone file, `app/phoneexport.py`) must not
-  send the name.
+- Both apps try the name, then go without, and remember that for the line:
+  `Exit.connect` in `core/ovpn-proxy.py`, `mobile/core/sayname.go`. Change both
+  together. A cut name comes in three ways and all three must fall back: hung
+  up, answered in plain text (TLS says "wrong version number"), or silence.
+- The name goes first. A cut name shows in the handshake; a missing one shows
+  only when an upload hangs, so "unnamed answered" never proves a line.
+- Nobody waits the silence out: after 0.6 to 1.5 s a second handshake goes
+  without the name and the first to finish is used. What the line does is
+  settled by the named one alone. Slow is not cut, and a dead server says
+  nothing about the line. The loser is closed before CONNECT, so it is no
+  sign-in.
+- A line that cut it is tried again after 5, 15, then every 60 minutes, on a
+  connection nobody waits for. Android starts afresh when the network changes
+  (`Relay.lineChanged`, from `RelayApp.kt`).
+- Past the user's server or the person's own proxy it is another line that sees
+  the name: remembered apart (`roadOf`, and `VIA` in the desktop's key), and
+  never what Export starts on.
+- The phone file has no second try, so there the person chooses: Export's
+  "Send Windscribe's server name" switch, which starts on what Relay last got
+  through with here (`windscribe-name.json`), or off. Only Windscribe's names are ever
+  sent: Surfshark's and Nord's are cut, whatever was chosen.
 
 ## The desktop app on Linux
 
@@ -101,6 +153,86 @@ package.
   `--cap-add NET_ADMIN --device /dev/net/tun`, and has the container's own
   network to break rather than this PC's.
 
+## Timing the servers (Settings, Servers)
+
+One question, how long you have: a ruler whose stops are the ways of choosing
+which servers are timed. The user chose this design of three.
+
+- What a choice comes to is said twice: `selected_names` in `app/sweep.py`, and
+  `PickTimed` in `mobile/core/timing.go`. The stops of the ruler too: `stopsOf`
+  in `app/ui/app.js` and `PlanTiming`. Change both together.
+- Windows brings each server up in OpenVPN, and the connection drops for it
+  (`drops` in the plan, which the page's words go by). Linux
+  (`app/signtest.py`) and Android (`mobile/core/timing.go`) ping it and sign in
+  instead, and nothing drops: change those two together.
+- Every one timed is a sign-in, and every site opened from it one more. Three
+  at once, 40 and then one every two seconds an account, NordVPN 4 and then one
+  in fifteen; after eight refusals in a row the provider is left alone. More
+  than that is how an account gets locked. The refusals are counted where the
+  answer comes in, not where it is written down, which is behind.
+- Firefox's and Proton's logins end in the middle of a run, so they are read
+  again for each server and renewed once a minute.
+- A site is asked by our own roots as well (`siteClient`): by the phone's alone
+  an old one says that no server opens it.
+
+## The desktop widget
+
+It lies on the desktop, under every window: the user turned down one that
+floats over them.
+
+- Windows: `winwindow.settle` puts it right above the desktop's own window.
+  `HWND_BOTTOM` alone is not enough: Win+D brings the desktop to the front, and
+  the widget is then behind the wallpaper. `_Keeper` settles it again whenever
+  another window comes to the front.
+- Do not make it a child of Progman, or owned by it: that ties our input to
+  Explorer's, and a hang in one hangs both.
+- Linux: its type is NORMAL with keep-below. As UTILITY it lay over Relay's own
+  window. "Show desktop" there hides it with the rest.
+
+## Motion on the desktop
+
+It is all in `app/ui/app.js`, in the block that starts at `EASE_IN`.
+
+- `hidden` is the truth from the first moment, also while the thing is still
+  leaving the screen. What reads `hidden` needs to know nothing of the motion.
+- A row or a message that comes and goes: `reveal`. A menu closing: `putAway`.
+  The tray of Multi connection and Export: `trayUp` and `trayDown`.
+  The words of a button that is in sight: `reword`, not `textContent`.
+- The pages of the settings change as they always did. The user turned down
+  having them come in from the side, as they do on the phone.
+- Everything can be turned back halfway, and goes on from where it is. Do not
+  wait for a motion to end before the next click counts.
+- A click anywhere on a row with one switch in it is a click on the switch
+  (`SWITCH_ROWS`). A row with two switches in it is not one of those.
+- With reduced motion asked for, nothing moves and everything still works.
+
+## Routing rules
+
+A rule for each app and site, shown as Relay, Direct, Blocked and Off (`relay`,
+`line`, `block` and `off` in the files: do not rename those), one for
+everything else, and the list of ads.
+
+- Four places decide: `mobile/core/rules.go`, `app/split.py` with `app/tun.py`,
+  `core/ovpn-proxy.py`, and `carry` in `Rules.kt`. `lists/rule-cases.json` is
+  what all of them have to answer alike. Change it first, then all four.
+- The order: app blocked, site blocked, the list of ads unless the site has a
+  rule of its own, the app's rule, the site's, Iran, everything else. Between two
+  sites the closer one wins.
+- On Android an app that goes straight is not in the interface, so no block
+  reaches it. Leave it that way: bank apps refuse to run inside a VPN.
+- While everything else goes straight out, the line's own DNS is asked nothing:
+  its answer for a filtered name is forged, and another app may need the name.
+- The settings of before 0.5.1 (`split` on the desktop, `split*` on Android) stay
+  in the file, and an update must change what nobody asked to change: nothing.
+  A phone still sends the old names to a TV (`RulePlan.old`).
+- A change on Android is taken by the running tunnel unless the apps let in
+  change (`Carry.sameDoor`).
+- Icons and names of programs come from `app/programs.py`, and on Linux from
+  `app/lin/programs.py`: a new function in one needs its twin in the other.
+- `ads.txt.gz` is made by `lists/ads.py`, never by hand, and goes out on the
+  branch `fleet` beside `fleet.json`: the same warning about its name. It is
+  under the GPL, and `ads-LICENSE.txt` goes wherever it goes.
+
 ## Sharing the connection
 
 - There is no password, and the user does not want one back: Android's Wi-Fi
@@ -135,6 +267,60 @@ of an account that already works (`helper.go`).
   do not rename the branch or the file.
 - A new class Go calls into for this needs its `-keep` line too, as below.
 
+## The person's own proxy (SOCKS5 or HTTP, in front of the exits)
+
+- Android: it is applied in one place, `Exit.reach` in `mobile/core/exit.go`,
+  and only when the exit has no `Via`, so the user's relay server is dialled
+  without it. Dial an exit any other way and that dial goes around the proxy.
+- Its own faults are `ErrUpstream` (`upstream.go`): the race stops at the
+  first, and a running tunnel waits for the proxy (`awaitProxy`) instead of
+  setting its server aside.
+- The app that runs the proxy has to be out of the tunnel, or its connections
+  come back to it for ever. `OwnProxy.kt` finds it: from Android 10 by
+  `getConnectionOwnerUid` between `establish()` and `startTunnel`, asked as
+  (proxy's address, ours), never the other way round; below that from
+  `/proc/net/tcp`. -1 means not inside. `splitInto` leaves it out in every mode.
+- A change under a running tunnel waits for the next connect: that tunnel was
+  built without knowing whose app the proxy is.
+- Phones only, not a TV: the user's choice.
+- Desktop: `VIA` in `core/ovpn-proxy.py` speaks both kinds. urllib and the pin
+  scripts speak only HTTP, so for a SOCKS5 one they get `app/socksbridge.py`.
+  The connection itself must not go by the bridge: it ends with the window.
+
+## Through Cloudflare (the first hop, in front of the exits)
+
+`app/hop.py` is the desktop's and says what was measured and why. The phone's
+is `HopEngine.kt` (the process), `Hop.kt` (Android) and `mobile/core/hop.go`.
+Keep `hop.py` and `HopEngine.kt` alike.
+
+- The program is Aether's release, unmodified, under AGPL-3.0: a process of its
+  own, never linked in. `tunnel/first_hop.py` fetches it by digest. Its licence
+  and notices go wherever it goes, and its source goes on the release page. Its
+  name is said only there and in About: the window says "Through Cloudflare".
+- One process a key, always. Two on one key put each other out within a
+  minute, so the next is started only once the last is gone.
+- Its port is open from the first moment. Up means an answer from outside
+  Cloudflare (`OUTSIDE`, `hopOutside`): a session's way out can stall while
+  Cloudflare's own addresses go on answering, and it is then replaced. Do not
+  ask a Cloudflare address whether it works.
+- Its faults are its own ("first-hop...", "not reached past Cloudflare"). A
+  quiet hop is never a server's fault: it is looked at before one is changed.
+- Android: `UpstreamHere()` is false for it. True, Relay looks for the app that
+  runs the proxy, finds itself, and ends up leaving out every other VPN app.
+- "Block connections without VPN" does not cut it off, as it does a proxy of
+  the person's own: Android exempts the VPN app's uid (tried on Android 15).
+- `useLegacyPackaging` stays on: Android runs a program only from where an
+  app's libraries are unpacked. An APK built without `app/first-hop` hides the
+  setting.
+- Linux: the adapter coming up moves connections that are open already, so
+  `hop_rules` in `root_helper.py` keeps the hop's on the line, and the block
+  lets the same addresses out. `ip rule` takes no port range that ends in
+  65535. Either key means it is in use (`hop_used` in `lin/tunnel.py`).
+- The keys are the device's own: never in an export, a log, a report or what
+  goes to a TV.
+- Phones only, not a TV, and off until turned on or accepted. The offer comes
+  once a network: the user's choice.
+
 ## The tunnel on Android
 
 - sing-tun never tells its reader to stop, so the VPN stayed up after
@@ -143,6 +329,28 @@ of an account that already works (`helper.go`).
 - A killed process takes the VpnService with it for good, sticky or not (seen
   on Android 9 and 15). `ComebackReceiver.kt` brings a TV's connection back by
   an alarm. A phone's is not brought back.
+
+## Motion on Android (phones)
+
+The rule of it: what moves follows the finger one to one, goes on at the
+finger's speed, and can be caught and turned back on its way. The user looked
+at a film of every one of these.
+
+- Springs come from `Move` in `ui/Motion.kt` and nowhere else: `tap` for what
+  a tap opens, `free` for what a finger lets go of, `control` for a switch.
+- A sheet is `Sheet` or `SheetCard`, a panel over part of a page is `Tray`
+  (`ui/Sheets.kt`). One with work in it that a slip would lose, a sign-in or a
+  captcha, has `holds`: it gives a little and stays.
+- A page of the settings is a `Spot` with a `parent`; `PageStack` moves it.
+  Do not swap pages with a bare `when`.
+- A row or a message that comes and goes is in `Unfold`, a menu is a `Bubble`,
+  a button's words change through `Reworded`.
+- The country list: `animateItem` springs rows only when the order changes.
+  While a row opens, the ones under it have no spring (`LocalOpens`), or they
+  land on top of what opened.
+- Haptics are few: `press` has none of its own. A tick is for something that
+  changed under the finger, a buzz for the tunnel. Do not give one to every tap.
+- The Android TV screens use none of this.
 
 ## The log (Android)
 

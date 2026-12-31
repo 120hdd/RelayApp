@@ -63,6 +63,8 @@ if DEMO:
                 else os.path.join(DATA_DIR, '.demo'))
 
 UI_DIR = os.path.join(RES_DIR, 'ui')
+# What the rules read. At the top of the repository from source, for the demo too.
+LISTS_DIR = os.path.join(RES_DIR if INSTALLED else os.path.dirname(APP_DIR), 'lists')
 ICON = os.path.join(RES_DIR, 'assets', 'app.ico')
 ICON_PNG = os.path.join(RES_DIR, 'assets', 'app.png')
 # Written by build.py from the release tag; absent when run from source.
@@ -127,6 +129,19 @@ def relay_tunnel_exe():
     mobile/core/cmd/relay-tunnel, built beside the exe (or into tunnel/).
     It does what gost did there; Defender quarantines gost."""
     name = 'relay-tunnel.exe' if os.name == 'nt' else 'relay-tunnel'
+    for folder in (DATA_DIR, TUNNEL_DIR):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def first_hop_exe():
+    """The tunnel to Cloudflare the exits can be reached through (hop.py), or
+    None: Aether's release binary under a name of ours, beside the exe or in
+    tunnel/. Not from PATH - whatever is there is not the one this was
+    written against."""
+    name = 'first-hop.exe' if os.name == 'nt' else 'first-hop'
     for folder in (DATA_DIR, TUNNEL_DIR):
         path = os.path.join(folder, name)
         if os.path.isfile(path):
@@ -390,6 +405,9 @@ FIREFOX_PROXY_PORT = 2499
 # and it is read from the exit's config.
 PROTON_PROXY_SUFFIX = '.protonvpn.net'
 PROTON_PROXY_PORT = 4443
+# TunnelBear's, all on one port (app/tunnelbear.py).
+TUNNELBEAR_PROXY_SUFFIX = '.lazerpenguin.com'
+TUNNELBEAR_PROXY_PORT = 8080
 _REMOTE_PORT = re.compile(r'^remote\s+\S+\s+(\d{1,5})\s*$', re.MULTILINE)
 
 
@@ -408,6 +426,8 @@ def exit_port(host, config=None):
         return NORD_PROXY_PORT
     if host.endswith(FIREFOX_PROXY_SUFFIX):
         return FIREFOX_PROXY_PORT
+    if host.endswith(TUNNELBEAR_PROXY_SUFFIX):
+        return TUNNELBEAR_PROXY_PORT
     return 443
 
 
@@ -427,7 +447,8 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
     the loopback, so the command line says what the process is doing.
 
     `via` is (host, port) of the person's own proxy when the exit is to be
-    reached through it rather than straight from this line.
+    reached through it rather than straight from this line, with 'socks5'
+    after them when it is not an HTTP one.
 
     `exit_at` is the port the exit answers on, where the caller has its
     config to read it from (exit_port).
@@ -446,7 +467,8 @@ def worker_argv(ip, host, port, auth, listen=LOOPBACK_HOST, via=None,
     if tunnel:
         return head + ['--tunnel', tunnel, '--port', str(port), '--quiet'] + rules
     if via:
-        rules += ['--via', f'{via[0]}:{via[1]}']
+        kind = f'{via[2]}://' if len(via) > 2 else ''
+        rules += ['--via', f'{kind}{via[0]}:{via[1]}']
     exit_at = exit_at or exit_port(host)
     if exit_at != 443:
         rules += ['--exit-port', str(exit_at)]

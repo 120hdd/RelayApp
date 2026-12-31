@@ -42,7 +42,12 @@ func (b backend) Open(target string, timeout time.Duration) (net.Conn, []byte, e
 	return b.server.Open(target, timeout)
 }
 
-func (b backend) Straight(host string) bool { return b.bypass.match(host) }
+func (b backend) Decide(host string) (core.Act, string) {
+	if b.bypass.match(host) {
+		return core.ToLine, ""
+	}
+	return core.ToExit, ""
+}
 
 func (b backend) DialStraight(ctx context.Context, target string, timeout time.Duration) (net.Conn, error) {
 	d := net.Dialer{Timeout: timeout}

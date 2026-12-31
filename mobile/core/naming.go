@@ -53,10 +53,9 @@ func whoOpened(protocol int, source, destination string) string {
 }
 
 // Owner is the same platform question asked for a number instead of a name:
-// the uid behind a connection, which is what split tunnelling's "only these
-// apps" compares against. Separate from Namer because a label is for a
-// person and a uid is for a rule, and only one of the two is asked when the
-// rules do not mention apps.
+// the uid behind a connection, which is what an app's rule is kept under.
+// Separate from Namer because a label is for a person and a uid is for a rule,
+// and only one of the two is asked when the rules do not mention apps.
 type Owner interface {
 	// Uid is the owner of the connection, or -1 when the platform will not
 	// say. Addresses are "ip:port".

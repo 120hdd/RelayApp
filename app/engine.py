@@ -27,6 +27,7 @@ import time
 import urllib.request
 
 import accounts
+import adlist
 import guard
 import nordvpn
 import firefox
@@ -35,6 +36,7 @@ import proton
 import surfshark
 import split
 import tun
+import tunnelbear
 import windscribe
 from sweep import CREATE_NO_WINDOW, _ps_array, _ps_string
 from countries import aliases, canon, city_name, continent, country_name, known_city
@@ -75,8 +77,11 @@ px = load_proxy_module()
 #
 # `pv` is Proton VPN, with the exit's port before its host - "nl-ams.pv.4445.
 # node-nl-01.protonvpn.net_62.112.9.164" (app/proton.py).
-CONFIG = re.compile(r'^(?:(\d+\.\d+)s-)?([a-z]{2})-([a-z]{3})\.(?:prod|ws|nv|fx|pv)\.',
-                    re.I)
+#
+# `tb` is TunnelBear - "de-ger.tb.ip-164-90-1-2.lazerpenguin.com_164.90.1.2"
+# (app/tunnelbear.py).
+CONFIG = re.compile(r'^(?:(\d+\.\d+)s-)?([a-z]{2})-([a-z]{3})\.'
+                    r'(?:prod|ws|nv|fx|pv|tb)\.', re.I)
 
 # The port the proxy sits on. 8877 rather than 8899, which is what the command
 # line half of this repo uses for a second proxy beside somebody's own: the two
@@ -227,7 +232,8 @@ def place_names():
              ('windscribe', windscribe.META_PATH),
              ('nordvpn', nordvpn.META_PATH),
              ('firefox', firefox.META_PATH),
-             ('proton', proton.META_PATH))
+             ('proton', proton.META_PATH),
+             ('tunnelbear', tunnelbear.META_PATH))
     stamp = []
     for _, path in files:
         try:
@@ -321,6 +327,10 @@ def port_holder(port, host='127.0.0.1'):
         sock.close()
 
 
+# Engine.vantage while the exits are reached through the first hop (hop.py).
+FIRST_HOP = 'first-hop'
+
+
 def program_on(port):
     """The full path of the program listening on this local port, or None.
 
@@ -366,6 +376,8 @@ def provider_of(name):
         return accounts.FIREFOX
     if proton.is_proton(name):
         return accounts.PROTON
+    if tunnelbear.is_tunnelbear(name):
+        return accounts.TUNNELBEAR
     return accounts.SURFSHARK
 
 
@@ -379,6 +391,8 @@ def auth_file_of(provider, default):
         return firefox.AUTH_FILE
     if provider == accounts.PROTON:
         return proton.AUTH_FILE
+    if provider == accounts.TUNNELBEAR:
+        return tunnelbear.AUTH_FILE
     return default
 
 
@@ -875,8 +889,8 @@ class Engine:
         # And when it is moved, how: the proxy setting, which a program may
         # ignore, or an adapter, which it cannot. See tun.py.
         self.route_with = route_with if route_with in tun.KINDS else 'proxy'
-        # Which connections go around the exit (split.py), as the settings
-        # keep it. Carried by whichever of the two is routing Windows.
+        # What goes where (split.py), as the settings keep it. Carried by
+        # whichever of the two is routing Windows.
         self.split = split_settings
         # Whether the proxy is offered to other devices on the Wi-Fi: the
         # worker listens on 0.0.0.0 instead of 127.0.0.1 and an iPhone can
@@ -902,7 +916,7 @@ class Engine:
         # quitting, puts it back. See disconnect(hold=) and blocked().
         self.kill_switch = kill_switch is not False
         # Settings -> Connection, WebRTC leak protection: in Tunnel mode,
-        # browsers' UDP refused where the split sends them straight out.
+        # browsers' UDP refused where the rules send them straight out.
         self.webrtc_guard = False
         # Whether a worker is meant to be up: set when a connect succeeds,
         # cleared the moment a disconnect starts. A worker that is gone while
@@ -935,9 +949,11 @@ class Engine:
         # And Proton's twenty. Asked of the workers themselves, so that the
         # ones of More connections (multi.py) count, and one that was left
         # up by the last window.
-        proton.IN_USE = lambda: any(
-            str(rec.get('name') or '').endswith(paths.PROTON_PROXY_SUFFIX)
-            for rec in px.read_states())
+        def carrying(suffix):
+            return any(str(rec.get('name') or '').endswith(suffix)
+                       for rec in px.read_states())
+        proton.IN_USE = lambda: carrying(paths.PROTON_PROXY_SUFFIX)
+        tunnelbear.IN_USE = lambda: carrying(paths.TUNNELBEAR_PROXY_SUFFIX)
 
     @property
     def via(self):
@@ -966,6 +982,15 @@ class Engine:
         return [s for s in self.scan()
                 if (self.providers is None or s.provider in self.providers)
                 and (self.only_files is None or s.file in self.only_files)]
+
+    def places(self, folder):
+        """{file: its country's code and the name of its city} for all of a
+        folder, for a run that has only the file's name to show a row by."""
+        notes = windscribe.meta()
+        return {s.file: {'country': s.country,
+                         'place': place_of(s, notes.get(
+                             windscribe.config_stem(s.file)) or {})}
+                for s in self.scan([folder])}
 
     def shown(self):
         """The exits the list shows: those on offer, less any view filter."""
@@ -1200,10 +1225,11 @@ class Engine:
 
     @staticmethod
     def renew(path):
-        """For the two whose credential lasts minutes (accounts.RENEWED):
+        """For those whose credential is replaced (accounts.RENEWED):
         there is one to buy before there is anything to read. Raises
         no-<provider>-credentials when nobody has signed in."""
-        for who, name in ((firefox, 'firefox'), (proton, 'proton')):
+        for who, name in ((firefox, 'firefox'), (proton, 'proton'),
+                          (tunnelbear, 'tunnelbear')):
             if path == who.AUTH_FILE:
                 try:
                     who.touch()
@@ -1227,6 +1253,8 @@ class Engine:
                 raise RuntimeError('no-firefox-credentials')
             if path == proton.AUTH_FILE:
                 raise RuntimeError('no-proton-credentials')
+            if path == tunnelbear.AUTH_FILE:
+                raise RuntimeError('no-tunnelbear-credentials')
             raise RuntimeError('no-windscribe-credentials')
 
     def username(self):
@@ -1556,7 +1584,9 @@ class Engine:
     @staticmethod
     def ping_port(server):
         """Proton's proxy is not on 443, and a line that filters one of its
-        ports need not filter the other."""
+        ports need not filter the other. TunnelBear's is not either."""
+        if server.provider == accounts.TUNNELBEAR:
+            return paths.TUNNELBEAR_PROXY_PORT
         if server.provider != accounts.PROTON:
             return 443
         return paths.exit_port(paths.PROTON_PROXY_SUFFIX, server.path)
@@ -1716,6 +1746,7 @@ class Engine:
                         rec['throttled'] = True
                         rec['why'] = (
                             'throttled ' + ('at your server' if self.vantage
+                                            and self.vantage != FIRST_HOP
                                             else 'on this line')
                             + f': answers, carried {int(rate // 1024)} KB/s up')
                 except Exception as e:
@@ -1791,7 +1822,9 @@ class Engine:
         about wherever the exit was dialled from, and through the relay
         that is the server, not this line."""
         text = str(e).strip()
-        if self.vantage:
+        if self.vantage == FIRST_HOP:
+            text = text.replace('filtered here', 'filtered past Cloudflare')
+        elif self.vantage:
             text = text.replace('filtered here', 'filtered at your server')
         return text[:60] or 'no answer'
 
@@ -2434,6 +2467,9 @@ class Engine:
         # Let in: whatever refused it before no longer says anything.
         self.resting.pop(
             _which_account(self.auth_file_for(winners[0][1])), None)
+        # Nor do the ones that failed beside it: a race that is won has
+        # timeouts of its own.
+        self.failures = []
         return winners[0]
 
     def failures_text(self, kind, most=12):
@@ -2864,14 +2900,22 @@ class Engine:
                 # server: its own connections have to stay off the adapter
                 # or they would loop back into it.
                 carrier = self.relay_carrier
+            # The first hop always, in use or not: it has to be able to come
+            # up under an adapter that is already holding the line, and an
+            # adapter that is the same either way is not made again.
+            carriers = [c for c in (carrier, paths.first_hop_exe()) if c]
+            carriers = list({os.path.normcase(os.path.normpath(c)): c
+                             for c in carriers}.values())
             rules = split.rules(self.split)
-            # Without a split, UDP is refused for everything already.
+            if rules and rules['ads']:
+                rules = split.with_ads(rules, adlist.rule_set())
+            # Without rules, UDP is refused for everything already.
             if rules and self.webrtc_guard:
                 rules = dict(split.private(rules), guardUdp=list(guard.BROWSERS))
             keeps = (list(keep) if isinstance(keep, (list, tuple))
                      else [keep] if keep else [])
             want = dict(keep=keeps, own=[sys.executable],
-                        carriers=[carrier] if carrier else [],
+                        carriers=carriers,
                         split_rules=rules)
             # The adapter that held the line through a switch is kept as it
             # is, when it is the adapter this connection would have started
@@ -2905,16 +2949,18 @@ class Engine:
                 self.tun.stop()
 
     def hand_split(self, adapter=None):
-        """Give the split rules to whichever is deciding: the worker, by its
-        file, unless the adapter is - then the worker is told "off", so a
-        connection sing-box already decided is not decided again by
-        something that sees less of it.
+        """Give the rules to whichever is deciding: the worker, by its file,
+        unless the adapter is - then the worker is told so, and a connection
+        sing-box already decided is not decided again by something that sees
+        less of it.
         """
         if adapter is None:
             adapter = self.set_system_proxy and self.route_with == 'tun'
-        split.write_worker_file(None if adapter else self.split,
+        split.write_worker_file(self.split, shared=adapter,
                                 resolver=None if adapter else tun.line_dns(),
-                                leakproof=self.webrtc_guard)
+                                leakproof=self.webrtc_guard,
+                                ads=adlist.current() if (self.split or {}).get('ads')
+                                else None)
 
     def release(self):
         """Take Windows off the worker, whichever way it was put on - and
@@ -3138,6 +3184,32 @@ class Engine:
                 'country': (seen.get('loc') or '').lower(),
                 'colo': seen.get('colo')}
 
+    def carries_upload(self, timeout=8, size=128 << 10):
+        """Whether an upload of that size gets all the way through the
+        connection that is up. Some lines let a connection to an exit open,
+        answer small requests and bring pages down, and swallow what is sent
+        up it: everything says Connected, and nothing can be sent.
+
+        Answered only once every byte has arrived. Marked as ours, like
+        verify()."""
+        proxy = f'http://127.0.0.1:{self.port}'
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        req = urllib.request.Request(
+            'https://cp.cloudflare.com/generate_204', method='POST',
+            data=os.urandom(size),
+            headers={'User-Agent': px.UA_BROWSER,
+                     'Content-Type': 'application/octet-stream',
+                     'Proxy-Authorization': px.OWN_CHECK})
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                r.read(64)
+            return True
+        except urllib.error.HTTPError:
+            return True              # an answer, whatever it says
+        except Exception:
+            return False
+
     def current_ip(self, timeout=8):
         """The address you present right now, asked without the proxy.
 
@@ -3197,6 +3269,8 @@ class Engine:
                 'upRate': 0.0 if stale else float(got.get('up_bps') or 0),
                 'downRate': 0.0 if stale else float(got.get('down_bps') or 0),
                 'since': float(got.get('since') or 0),
+                # Ads, trackers and whatever else a rule kept from leaving.
+                'blocks': int(got.get('blocks') or 0),
                 'stale': stale}
 
     def exit_health(self):
@@ -3273,6 +3347,7 @@ class Engine:
                  'down': int(r.get('down') or 0),
                  'hits': int(r.get('hits') or 0),
                  'live': int(r.get('live') or 0),
+                 'blocked': bool(r.get('blocked')),
                  'first': float(r.get('first') or 0),
                  'last': float(r.get('last') or 0)}
                 for r in (got.get('rows') or [])]

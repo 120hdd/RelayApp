@@ -1,22 +1,13 @@
 package com.erelay.relay.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -29,16 +20,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,19 +39,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.composed
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
@@ -77,14 +55,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -99,74 +75,24 @@ import com.erelay.relay.ui.theme.Shape
 import com.erelay.relay.ui.theme.Tone
 import com.erelay.relay.ui.theme.Type
 
-/** A click with no ripple: the desktop's controls light up on their own. */
 /** The look-and-feel settings, for controls deep in the tree that answer to them. */
 val LocalFeel = androidx.compose.runtime.compositionLocalOf { com.erelay.relay.data.Feel() }
 
-fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
-    press(enabled = enabled, onClick = onClick)
-
-/**
- * A touch that answers. While a finger is down the control lights up - a
- * white wash over its own [shape] - and with [sink] it gives a little under
- * the finger and springs back, the way a physical key does. A short haptic
- * tick confirms the press landed.
- *
- * Put it first in a button's modifier chain, so the sink scales the whole
- * control - background, border and all - rather than only what is inside it.
- */
-fun Modifier.press(
-    enabled: Boolean = true,
-    shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape,
-    sink: Boolean = false,
-    feel: HapticFeedbackType? = HapticFeedbackType.ContextClick,
-    source: MutableInteractionSource? = null,
-    /** The wash under the finger. Off for a control that lights by itself (LedButton). */
-    wash: Boolean = true,
-    /** Held down rather than pressed. */
-    onHold: (() -> Unit)? = null,
-    onClick: () -> Unit,
+/** A press that opens a page over this one: what [name] marks stays lit while that page is there (see [PageHere]). */
+fun Modifier.opens(
+    name: String, shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape,
+    sink: Boolean = false, onClick: () -> Unit,
 ): Modifier = composed {
-    val source = source ?: remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    // Where a remote or a keyboard is: a ring, and a little larger. Only
-    // while keys are what is being used - a finger needs no pointer to itself.
-    val focused by source.collectIsFocusedAsState()
-    val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    val ring by animateFloatAsState(if (focused && keys && enabled) 1f else 0f, tween(140), label = "ring")
-    val haptics = LocalHapticFeedback.current
-    val buzz = LocalFeel.current.haptics
-    // In fast, out slow: the light should be there the instant the finger
-    // is, and fade rather than blink off when it lifts.
-    val lit by animateFloatAsState(if (pressed && enabled) 1f else 0f,
-        tween(if (pressed) 40 else 280), label = "lit")
-    val scale by animateFloatAsState(if (pressed && enabled && sink) 0.965f else 1f,
-        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow), label = "sink")
-    this
-        .graphicsLayer {
-            val s = scale * (if (sink) 1f + 0.035f * ring else 1f)
-            scaleX = s
-            scaleY = s
-        }
-        .drawWithContent {
-            drawContent()
-            if (wash && lit > 0.01f) {
-                drawOutline(shape.createOutline(size, layoutDirection, this),
-                    Tone.wash.copy(alpha = (if (Tone.light) 0.06f else 0.09f) * lit))
-            }
-            if (ring > 0.01f) {
-                val w = 2.dp.toPx()
-                val inner = androidx.compose.ui.geometry.Size(size.width - w, size.height - w)
-                translate(w / 2, w / 2) {
-                    drawOutline(shape.createOutline(inner, layoutDirection, this),
-                        Tone.focus.copy(alpha = ring), style = Stroke(w))
-                }
-            }
-        }
-        .combinedClickable(source, indication = null, enabled = enabled, onLongClick = onHold) {
-            if (buzz) feel?.let { haptics.performHapticFeedback(it) }
-            onClick()
-        }
+    val here = LocalPage.current
+    press(shape = shape, sink = sink) {
+        here?.opened = name
+        onClick()
+    }.drawWithContent {
+        drawContent()
+        val lit = here?.lit(name) ?: 0f
+        if (lit > 0f) drawOutline(shape.createOutline(size, layoutDirection, this),
+            Tone.wash.copy(alpha = (if (Tone.light) 0.06f else 0.08f) * lit))
+    }
 }
 
 /** The page behind everything: near-black with the faint violet light at the top. */
@@ -180,78 +106,6 @@ fun Backdrop(content: @Composable () -> Unit) {
                 listOf(Tone.glow, Color.Transparent),
                 center = androidx.compose.ui.geometry.Offset(540f, 0f), radius = 1400f)),
     ) { content() }
-}
-
-/**
- * A full-screen sheet, the desktop's dialogs: rises 12dp while fading in,
- * sinks 10 on the way out. Kicker over title, a close button, and a back
- * arrow when there is somewhere to go back to.
- */
-@Composable
-fun Sheet(
-    open: Boolean,
-    kicker: String,
-    title: String,
-    onClose: () -> Unit,
-    onBack: (() -> Unit)? = null,
-    scroll: Boolean = true,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    AnimatedVisibility(
-        visible = open,
-        enter = fadeIn(tween(Shape.ENTER_MS, easing = Shape.ease)) +
-            slideInVertically(tween(Shape.ENTER_MS, easing = Shape.ease)) { it / 60 },
-        exit = fadeOut(tween(Shape.SINK_MS)) +
-            slideOutVertically(tween(Shape.SINK_MS)) { it / 70 },
-    ) {
-        BackHandler { (onBack ?: onClose)() }
-        Backdrop {
-            // On a tablet the sheet stands in a column down the middle rather
-            // than stretching a list of rows across the whole screen.
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = CONTENT_MAX).fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                // The desktop's bar: back in a small square, the title big,
-                // close in a ring. A kicker only where the desktop has one -
-                // the location list's RELAY NETWORK - and none in settings.
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onBack != null) {
-                        Box(
-                            Modifier.size(36.dp)
-                                .press(shape = RoundedCornerShape(10.dp), sink = true, onClick = onBack)
-                                .clip(RoundedCornerShape(10.dp)).background(Tone.card),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Glyph.chevLeft, "Back", Modifier.size(17.dp), tint = Tone.textMuted) }
-                        Spacer(Modifier.width(14.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        if (kicker.isNotEmpty()) {
-                            Text(kicker.uppercase(), style = Type.kicker.copy(fontSize = 9.5.sp))
-                            Spacer(Modifier.height(1.dp))
-                        }
-                        Text(title, style = Type.title.copy(fontSize = 21.sp), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                    }
-                    RoundClose(onClose)
-                }
-                val body = Modifier.fillMaxWidth().weight(1f)
-                if (scroll) {
-                    // A page opened from a list starts at its own top, and the
-                    // list is where it was left on the way back.
-                    val list = rememberScrollState()
-                    val page = remember(title) { ScrollState(0) }
-                    Column(body.verticalScroll(if (onBack == null) list else page).padding(horizontal = 16.dp)
-                        .padding(top = 4.dp, bottom = 24.dp), content = content)
-                } else {
-                    Column(body, content = content)
-                }
-            }
-            }
-        }
-    }
 }
 
 /** The desktop's close: a ring with an x in it, at the end of every sheet's bar. */
@@ -307,12 +161,22 @@ fun SRow(
     iconTint: Color = Tone.teal,
     titleColor: Color = Tone.text,
     end: (@Composable RowScope.() -> Unit)? = null,
+    /** A row that is a switch: what it is at, and what a press anywhere on it asks for. */
+    on: Boolean? = null,
+    enabled: Boolean = true,
+    onSwitch: ((Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val source = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.press(onClick = onClick) else Modifier)
+            .then(when {
+                on != null && onSwitch != null -> Modifier.flips(on, enabled, source,
+                    androidx.compose.ui.graphics.RectangleShape, onChange = onSwitch)
+                onClick != null -> Modifier.opens(title, onClick = onClick)
+                else -> Modifier
+            })
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -331,7 +195,10 @@ fun SRow(
             Spacer(Modifier.width(8.dp))
             Tag(tag, teal = tagTeal)
         }
-        if (end != null) {
+        if (on != null && onSwitch != null) {
+            Spacer(Modifier.width(10.dp))
+            Toggle(on, onSwitch, enabled, row = source)
+        } else if (end != null) {
             Spacer(Modifier.width(10.dp))
             end()
         } else if (onClick != null) {
@@ -479,77 +346,19 @@ fun Btn(
         }
         // Two lines, broken between words, before it gets smaller: one line
         // with a large font setting cut "Windscribe" off at "Windsc".
-        androidx.compose.foundation.text.BasicText(text, style = Type.button.copy(fontSize = 14.sp,
-            fontWeight = FontWeight.W700,
-            color = if (enabled) fg else fg.copy(alpha = 0.5f), textAlign = TextAlign.Center),
-            maxLines = 2, modifier = Modifier.weight(1f, fill = false),
-            autoSize = FitText(14.sp, floor = 10.dp))
-    }
-}
-
-/**
- * The desktop's segment: options in a dark track, a pill sliding under the chosen one.
- *
- * Every label is set in one size, the largest that fits them all - on one
- * line if it can, and then on two, broken between words, never inside one.
- * A narrow phone with a large font setting had "Your server" running into
- * "Server + exit", which ran off the end: a size floor in sp grows with the
- * font setting, so the floor here is in dp and the track grows a line instead.
- */
-@Composable
-fun <T> Segment(options: List<T>, chosen: T, label: (T) -> String, onPick: (T) -> Unit,
-                modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val at by animateFloatAsState(options.indexOf(chosen).coerceAtLeast(0).toFloat(),
-        tween(300, easing = Shape.swing), label = "seg")
-    BoxWithConstraints(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Tone.card2)
-            .padding(2.dp),
-    ) {
-        val inset = 5.dp
-        val base = Type.button.copy(fontSize = 13.sp, fontWeight = FontWeight.W600, textAlign = TextAlign.Center)
-        val measurer = rememberTextMeasurer()
-        val density = LocalDensity.current
-        val labels = options.map(label)
-        val cell = with(density) { (maxWidth / options.size - inset * 2).roundToPx().coerceAtLeast(1) }
-        val fit = remember(labels, cell, density) { fitLabels(measurer, labels, base, cell, density) }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 36.dp)
-                .drawBehind {
-                    val w = size.width / options.size
-                    drawRoundRect(Tone.teal, topLeft = androidx.compose.ui.geometry.Offset(w * at, 0f),
-                        size = androidx.compose.ui.geometry.Size(w, size.height),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
-                },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for ((i, o) in options.withIndex()) {
-                Box(
-                    Modifier.weight(1f).heightIn(min = 36.dp)
-                        .press(enabled, RoundedCornerShape(8.dp), feel = HapticFeedbackType.SegmentTick) {
-                            if (o != chosen) onPick(o)
-                        }
-                        .padding(horizontal = inset, vertical = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(labels[i], style = base.copy(fontSize = fit.size, lineHeight = 1.15.em,
-                        color = if (o == chosen) Tone.tealInk else Tone.textMuted),
-                        maxLines = fit.lines, overflow = TextOverflow.Ellipsis)
-                }
-            }
+        Reworded(text, Modifier.weight(1f, fill = false)) {
+            androidx.compose.foundation.text.BasicText(it, style = Type.button.copy(fontSize = 14.sp,
+                fontWeight = FontWeight.W700,
+                color = if (enabled) fg else fg.copy(alpha = 0.5f), textAlign = TextAlign.Center),
+                maxLines = 2, autoSize = FitText(14.sp, floor = 10.dp))
         }
     }
 }
 
 /** The size and line count a row of labels is set in: see [Segment]. */
-private data class LabelFit(val size: TextUnit, val lines: Int)
+internal data class LabelFit(val size: TextUnit, val lines: Int)
 
-private fun fitLabels(
+internal fun fitLabels(
     measurer: TextMeasurer, labels: List<String>, style: TextStyle, width: Int, density: Density,
 ): LabelFit {
     val max = style.fontSize.value
@@ -600,30 +409,12 @@ data class FitText(val max: TextUnit, val floor: Dp, val step: TextUnit = 0.5.sp
     }
 }
 
-@Composable
-fun Toggle(on: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
-    // .toggle in #prefs: a teal track with a dark knob when on, a wash with
-    // a pale one when off.
-    val x by animateDpAsState(if (on) 18.dp else 0.dp, tween(200, easing = Shape.swing), label = "toggle")
-    Box(
-        Modifier
-            .size(width = 42.dp, height = 24.dp)
-            .press(enabled, CircleShape, sink = true,
-                feel = if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn) { onChange(!on) }
-            .clip(CircleShape)
-            .background(if (on) Tone.teal else Tone.wash.copy(alpha = 0.13f))
-            .alpha(if (enabled) 1f else 0.45f)
-            .padding(3.dp),
-    ) {
-        Box(Modifier.offset(x = x).size(18.dp).clip(CircleShape)
-            .background(if (on) Tone.tealInk else Color(0xFFC9CCD2)))
-    }
-}
-
 /** A labelled row with a toggle at the end, and its explanation behind an (i). */
 @Composable
 fun ToggleRow(title: String, help: String?, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val source = remember { MutableInteractionSource() }
+    Row(Modifier.fillMaxWidth().flips(on, true, source, RoundedCornerShape(8.dp), onChange = onChange),
+        verticalAlignment = Alignment.CenterVertically) {
         // The words wrap in what the switch leaves them; the switch is
         // never the thing pushed off the edge.
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -631,7 +422,7 @@ fun ToggleRow(title: String, help: String?, on: Boolean, onChange: (Boolean) -> 
             if (help != null) InfoTip(help)
         }
         Spacer(Modifier.width(8.dp))
-        Toggle(on, onChange)
+        Toggle(on, onChange, row = source)
     }
 }
 
@@ -646,6 +437,11 @@ fun Field(
     keyboard: KeyboardType = KeyboardType.Text,
     /** More than one makes it a box of that many lines, scrolled inside. */
     lines: Int = 1,
+    icon: ImageVector? = null,
+    /** At its end, inside it: a button for what is typed. */
+    end: (@Composable () -> Unit)? = null,
+    /** The keyboard's own Done. */
+    onDone: (() -> Unit)? = null,
 ) {
     var shown by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -660,6 +456,10 @@ fun Field(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val style = (if (mono) TextStyle(fontFamily = Mono) else Type.body).copy(color = Tone.text)
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(17.dp), tint = Tone.textOff)
+            Spacer(Modifier.width(11.dp))
+        }
         Box(Modifier.weight(1f).padding(vertical = 11.dp)
             .onFocusChanged { focused = it.hasFocus }) {
             if (value.isEmpty()) Text(placeholder, style = style.copy(color = Tone.textOff))
@@ -670,13 +470,18 @@ fun Field(
                 visualTransformation = if (secret && !shown) PasswordVisualTransformation()
                     else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType =
-                    if (secret) KeyboardType.Password else keyboard, autoCorrectEnabled = false),
+                    if (secret) KeyboardType.Password else keyboard, autoCorrectEnabled = false,
+                    imeAction = if (onDone == null) androidx.compose.ui.text.input.ImeAction.Unspecified
+                        else androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = onDone?.let { { it() } }),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         if (secret) {
             IconButton(if (shown) Glyph.eyeOff else Glyph.eye, if (shown) "Hide" else "Show",
                 { shown = !shown }, quiet = true, size = 36.dp)
+        } else if (end != null) {
+            end()
         } else {
             Spacer(Modifier.width(8.dp))
         }
@@ -685,10 +490,16 @@ fun Field(
 
 /** A line said in answer to something: muted, or the fail colour when it is bad news. */
 @Composable
-fun SaidLine(text: String, bad: Boolean = false, modifier: Modifier = Modifier) {
-    if (text.isEmpty()) return
-    Text(text, style = Type.small.copy(color = if (bad) Tone.fail else Tone.textMuted),
-        modifier = modifier.padding(top = 8.dp))
+fun SaidLine(text: String, bad: Boolean = false, modifier: Modifier = Modifier) =
+    SaidLine(com.erelay.relay.data.Said(!bad, text), modifier)
+
+/** The same for an answer that is there or not yet: it makes its own room, and gives it back. */
+@Composable
+fun SaidLine(said: com.erelay.relay.data.Said?, modifier: Modifier = Modifier) {
+    UnfoldOf(said?.takeIf { it.text.isNotEmpty() }) {
+        Text(it.text, style = Type.small.copy(color = if (it.ok) Tone.textMuted else Tone.fail),
+            modifier = modifier.padding(top = 8.dp))
+    }
 }
 
 @Composable
@@ -715,32 +526,19 @@ fun InfoTip(
     Box(modifier) {
         IconButton(icon, label, { open = !open }, size = 36.dp,
             tint = tint ?: if (open) Tone.ok else Tone.textOff)
-        if (open) {
-            val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.roundToPx() }
-            androidx.compose.ui.window.Popup(
-                popupPositionProvider = remember(margin) { BelowAnchor(margin) },
-                onDismissRequest = { open = false },
-                properties = androidx.compose.ui.window.PopupProperties(focusable = true),
+        val margin = with(LocalDensity.current) { 16.dp.roundToPx() }
+        Bubble(open, { open = false }, remember(margin) { BelowAnchor(margin) }) {
+            Box(
+                Modifier
+                    .widthIn(max = 320.dp)
+                    .shadow(18.dp, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Tone.controlActive)
+                    .border(1.dp, Tone.ok.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                    .tap { open = false }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
-                val shown = remember { androidx.compose.animation.core.MutableTransitionState(false) }
-                    .apply { targetState = true }
-                AnimatedVisibility(shown,
-                    enter = fadeIn(tween(Shape.ENTER_MS, easing = Shape.ease)) +
-                        androidx.compose.animation.scaleIn(tween(Shape.ENTER_MS, easing = Shape.ease),
-                            initialScale = 0.94f)) {
-                    Box(
-                        Modifier
-                            .widthIn(max = 320.dp)
-                            .shadow(18.dp, RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Tone.controlActive)
-                            .border(1.dp, Tone.ok.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                            .tap { open = false }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                    ) {
-                        Text(text, style = Type.body.copy(color = Tone.text))
-                    }
-                }
+                Text(text, style = Type.body.copy(color = Tone.text))
             }
         }
     }

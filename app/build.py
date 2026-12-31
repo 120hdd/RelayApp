@@ -96,6 +96,9 @@ KEEP = (
     '.state/proton-meta.json',
     '.state/proton-state.json',
     '.state/proton-fleet.json',
+    '.state/proton-offered.json',
+    '.state/tunnelbear-meta.json',
+    '.state/tunnelbear-state.json',
     '.state/reach.json',           # what the last timing run measured
     '.state/owners.tsv',           # fallback only, as with .ovpn-auth below
     '.state/tunnel',               # which CDN addresses answered, and when
@@ -105,6 +108,8 @@ KEEP = (
     '.firefox-account',
     '.proton-auth',                # Proton VPN's, and what renews it
     '.proton-account',
+    '.tunnelbear-auth',            # TunnelBear's, and what renews it
+    '.tunnelbear-account',
     '.ovpn-auth',                  # fallback only - see restore_user_data
     '.state/dropped.json',         # where each set-aside exit came from
     'pinned',                      # what a pin run resolved - minutes of it
@@ -175,8 +180,9 @@ def app_is_running():
 
 
 # What the app starts from its own folder and leaves running on purpose or
-# by accident: the relay's client, and sing-box for the Tunnel adapter.
-HELPERS = ('sing-box.exe', 'relay-tunnel.exe', 'gost.exe')
+# by accident: the relay's client, sing-box for the Tunnel adapter, and the
+# first hop.
+HELPERS = ('sing-box.exe', 'relay-tunnel.exe', 'first-hop.exe', 'gost.exe')
 
 
 def helpers_in_use():
@@ -432,9 +438,22 @@ def _safe_public_server(path):
     return True
 
 
+def repo_version():
+    """The version this checkout is at, as the next release will call it.
+    android/app/build.gradle.kts is where it is written down (the release tag
+    has to match it), so a build made by hand says the same as a tester's."""
+    path = os.path.join(ROOT, 'android', 'app', 'build.gradle.kts')
+    try:
+        with open(path, encoding='utf-8') as handle:
+            found = re.search(r'versionName\s*=\s*"([^"]+)"', handle.read())
+    except OSError:
+        found = None
+    return found.group(1) if found else '0.0.0-dev'
+
+
 def version_string():
     """Product version used both in the PE metadata and by SignPath policy."""
-    value = os.environ.get('RELAY_VERSION', '0.0.0-dev').strip()
+    value = (os.environ.get('RELAY_VERSION') or repo_version()).strip()
     # Release tags are v1.2.3 (desktop-v1.2.3 before 0.5.0); the app's own
     # version is the 1.2.3.
     if value.lower().startswith('desktop-'):
@@ -477,6 +496,9 @@ def audit_public_output(out):
         'windscribe-meta.json', 'surfshark-meta.json', 'nordvpn-meta.json',
         'firefox-meta.json', 'firefox-state.json',
         'proton-meta.json', 'proton-state.json', 'proton-fleet.json',
+        'proton-offered.json',
+        '.tunnelbear-auth', '.tunnelbear-account',
+        'tunnelbear-meta.json', 'tunnelbear-state.json',
         'owners.tsv', 'reach.json', 'dropped.json',
         'pinned', 'success', 'dropped', 'windscribe',
     )
@@ -508,7 +530,8 @@ DEMO_NAME = 'RelayDemo'
 # Never copied into the demo: anything that is somebody's data rather than
 # part of the program. The demo keeps its own under LocalAppData\RelayDemo.
 DEMO_SKIP = {'.ovpn-auth', '.windscribe-auth', '.nordvpn-auth', '.firefox-auth',
-             '.firefox-account', '.proton-auth', '.proton-account', '.env', '.state', 'servers',
+             '.firefox-account', '.proton-auth', '.proton-account',
+             '.tunnelbear-auth', '.tunnelbear-account', '.env', '.state', 'servers',
              'pinned', 'configs', 'windscribe', 'dropped', 'accounts.json',
              'settings.json'}
 
@@ -556,6 +579,27 @@ def make_shortcut(target, folder, name, icon=None):
         return link
     except Exception:
         return None
+
+
+def build_client(client):
+    """relay-tunnel from the source in this checkout, every time there is a Go
+    to do it: built only when missing, a copy from weeks ago went into every
+    build after it. Go's cache makes an unchanged one take seconds. Where Go
+    cannot (no network for a module), the one already there is used, and said.
+    """
+    if not shutil.which('go'):
+        return
+    try:
+        subprocess.run(['go', 'build', '-trimpath', '-o', client,
+                        './cmd/relay-tunnel'],
+                       cwd=os.path.join(ROOT, 'mobile', 'core'), check=True,
+                       env=dict(os.environ, GOOS='windows', GOARCH='amd64',
+                                CGO_ENABLED='0'))
+    except subprocess.CalledProcessError:
+        if not os.path.isfile(client):
+            raise
+        print('relay: Go could not build relay-tunnel - using the one already '
+              'in tunnel/, which may be older than the source')
 
 
 def main():
@@ -633,6 +677,7 @@ def main():
         '--hidden-import', 'proton',
         '--hidden-import', 'protonwindow',
         '--hidden-import', 'protonsrp',
+        '--hidden-import', 'tunnelbear',
         '--hidden-import', 'bcrypt',
         '--hidden-import', 'linepage',
         '--hidden-import', 'engine',
@@ -641,6 +686,7 @@ def main():
         '--hidden-import', 'sweep',
         '--hidden-import', 'pin',
         '--hidden-import', 'tunnel',
+        '--hidden-import', 'hop',
         '--hidden-import', 'demo',
         # The kill switch's filters below the firewall, and the About
         # screen's update check (imported inside the function that asks).
@@ -649,6 +695,7 @@ def main():
         '--hidden-import', 'phoneexport',
         '--hidden-import', 'multi',
         '--hidden-import', 'quickpin',
+        '--hidden-import', 'socksbridge',
         # Takes Explorer's download mark off the bundle before .NET loads
         # Python.Runtime.dll, which it refuses when marked (issue #22).
         '--hidden-import', 'webmark',
@@ -767,6 +814,18 @@ def main():
               'will be greyed out. Put sing-box.exe in tunnel/ and build '
               'again.')
 
+    # The first hop (hop.py): somebody else's program under the AGPL, so its
+    # licence and notices travel with it, by the name it has here.
+    first = [os.path.join(ROOT, 'tunnel', name) for name in (
+        'first-hop.exe', 'first-hop-LICENSE.txt', 'first-hop-NOTICES.txt')]
+    if all(os.path.isfile(path) for path in first):
+        for path in first:
+            shutil.copy2(path, out)
+        print('first hop: copied, with its licence')
+    else:
+        print('first hop: MISSING - "Through Cloudflare" will not be offered. '
+              'Run  python tunnel/first_hop.py windows  and build again.')
+
     # The upstream relay's client, and the script that sets up the far end
     # of it. Beside the exe for the same reason as sing-box: the paths
     # helpers look in DATA_DIR, which frozen is here and not inside _internal.
@@ -776,12 +835,7 @@ def main():
     # a trojan, and a zip with it inside is flagged as a whole. Shadowsocks
     # keys run on the sing-box already copied above.
     client = os.path.join(ROOT, 'tunnel', 'relay-tunnel.exe')
-    if not os.path.isfile(client) and shutil.which('go'):
-        subprocess.run(['go', 'build', '-trimpath', '-o', client,
-                        './cmd/relay-tunnel'],
-                       cwd=os.path.join(ROOT, 'mobile', 'core'), check=True,
-                       env=dict(os.environ, GOOS='windows', GOARCH='amd64',
-                                CGO_ENABLED='0'))
+    build_client(client)
     relayed = 0
     for name in ('relay-tunnel.exe', 'install-server.sh'):
         src = os.path.join(ROOT, 'tunnel', name)

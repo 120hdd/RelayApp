@@ -620,6 +620,11 @@ func fxResolve(ctx context.Context, host string) string {
 			return ip
 		}
 	} else {
+		if up := UpstreamWay(); up != nil {
+			if ip, _ := fxAsk(ctx, through(up, 5*time.Second), host); ip != "" {
+				return ip
+			}
+		}
 		// A dead resolver is found dead once, not by each of thirty names: all
 		// of them share one deadline with what comes after.
 		if !lineDead.Is(dohOnLine) {
@@ -688,6 +693,9 @@ func LoadNotes() map[string]WsNote {
 		notes[k] = v
 	}
 	for k, v := range LoadProtonMeta() {
+		notes[k] = v
+	}
+	for k, v := range LoadBearMeta() {
 		notes[k] = v
 	}
 	return notes

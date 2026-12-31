@@ -73,37 +73,52 @@ const val DEFAULT_PICK = "de"
 /** A name the core matches to no file: "offer nothing", where "" would mean everything. */
 private const val NOTHING = "\u0000none"
 
+/** A pool of the servers that opened one site: `site:chatgpt.com`. */
+const val SITE = "site:"
+
 /** The most of a Proton city's servers that are kept (core maxProtonPerCity). */
 const val PROTON_PER_MAX = 50
 
-/** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.", Proton's ".pv.". */
+/** Whose exit a config is, from its name - Windscribe's carry ".ws.", NordVPN's ".nv.", Firefox's ".fx.", Proton's ".pv.", TunnelBear's ".tb.". */
 fun providerOfFile(name: String): String = when {
     name.contains(".ws.") -> com.erelay.relay.Accounts.WINDSCRIBE
     name.contains(".nv.") -> com.erelay.relay.Accounts.NORDVPN
     name.contains(".fx.") -> com.erelay.relay.Accounts.FIREFOX
     name.contains(".pv.") -> com.erelay.relay.Accounts.PROTON
+    name.contains(".tb.") -> com.erelay.relay.Accounts.TUNNELBEAR
     else -> com.erelay.relay.Accounts.SURFSHARK
 }
 
+private val FILE_COUNTRY = Regex("""^(?:\d+\.\d+s-)?([A-Za-z]{2})-[A-Za-z]{3}\.""")
+
 /**
- * Where an exit takes the proxy: NordVPN's on 89, Firefox's on 2499, and each
- * of Proton's on its own port, which is in its config's name (core ExitPort).
+ * The country an exit is sold as. Its config's name says so; the host does
+ * not for everybody: Proton's start with "node-" and TunnelBear's with "ip-".
+ */
+fun countryOfExit(file: String, host: String): String =
+    (FILE_COUNTRY.find(file.substringAfterLast('/'))?.groupValues?.get(1) ?: host.take(2)).lowercase()
+
+/**
+ * Where an exit takes the proxy: NordVPN's on 89, Firefox's on 2499,
+ * TunnelBear's on 8080, and each of Proton's on its own port, which is in its config's name (core ExitPort).
  */
 fun exitPort(file: String): Int = when (providerOfFile(file)) {
     com.erelay.relay.Accounts.NORDVPN -> 89
     com.erelay.relay.Accounts.FIREFOX -> 2499
+    com.erelay.relay.Accounts.TUNNELBEAR -> 8080
     com.erelay.relay.Accounts.PROTON ->
         Regex("""\.pv\.(\d{2,5})\.""").find(file)?.groupValues?.get(1)?.toIntOrNull() ?: 4443
     else -> 443
 }
 
-/** The five providers, in the order every list shows them. */
+/** The six providers, in the order every list shows them. */
 val PROVIDERS = listOf(
     com.erelay.relay.Accounts.SURFSHARK,
     com.erelay.relay.Accounts.WINDSCRIBE,
     com.erelay.relay.Accounts.NORDVPN,
     com.erelay.relay.Accounts.FIREFOX,
     com.erelay.relay.Accounts.PROTON,
+    com.erelay.relay.Accounts.TUNNELBEAR,
 )
 
 /** The ones whose list carries each server's address: written pinned, with no pin step. */
@@ -111,7 +126,17 @@ val LISTED_PINNED = setOf(
     com.erelay.relay.Accounts.NORDVPN,
     com.erelay.relay.Accounts.FIREFOX,
     com.erelay.relay.Accounts.PROTON,
+    com.erelay.relay.Accounts.TUNNELBEAR,
 )
+
+/** The ones whose fetch keeps the servers that answered lately and swaps the rest. */
+val KEEPS_WORKING = setOf(com.erelay.relay.Accounts.PROTON, com.erelay.relay.Accounts.TUNNELBEAR)
+
+/**
+ * The ones whose sign-in is replaced each time it is used: a copy on a
+ * television would put this phone's out, so the TV gets one of its own.
+ */
+val TV_OWN_LOGIN = listOf(com.erelay.relay.Accounts.PROTON, com.erelay.relay.Accounts.TUNNELBEAR)
 
 const val WS_NEED_2FA = 1340
 const val WS_BAD_2FA = 1341
@@ -193,7 +218,7 @@ class RelayCore(private val app: Application) {
     val connectOnOpen: StateFlow<Boolean> = _connectOnOpen.asStateFlow()
     private val _allowLan = MutableStateFlow(prefs.getBoolean("allowLan", true))
     val allowLan: StateFlow<Boolean> = _allowLan.asStateFlow()
-    /** Settings → Connection: browsers' UDP never around the exit (RelayVpnService.splitInto). */
+    /** Settings → Connection: browsers' UDP never around the exit (Carry in Rules.kt). */
     private val _webrtcGuard = MutableStateFlow(guardWanted(prefs))
     val webrtcGuard: StateFlow<Boolean> = _webrtcGuard.asStateFlow()
     /** Settings → Connection: the phone's position follows the exit (GeoMock). */
@@ -213,20 +238,30 @@ class RelayCore(private val app: Application) {
     // Up here with the rest of the state rather than beside the functions
     // that use them, because readService() runs from init and resets one of
     // them: a property declared below init is still null when init runs.
-    private val _split = MutableStateFlow(readSplit())
-    /** Settings → Split tunnel. The service reads the same prefs when it builds the interface. */
-    val split: StateFlow<SplitPlan> = _split.asStateFlow()
+    private val _rules = MutableStateFlow(RulePlan.of(prefs.all))
+    /** Settings → Routing. The service reads the same prefs when it builds the interface. */
+    val rules: StateFlow<RulePlan> = _rules.asStateFlow()
     private val _iranApps = MutableStateFlow<Set<String>>(emptySet())
     /** The core's list of Iranian apps, by package. Empty until read, once, off the main thread. */
     val iranApps: StateFlow<Set<String>> = _iranApps.asStateFlow()
-    private val _splitPending = MutableStateFlow(false)
+    private val _ownProxy = MutableStateFlow(com.erelay.relay.OwnProxy.read(app))
+    /** Settings → Your own proxy, as saved. What the core goes by is OwnProxy.applied. */
+    val ownProxy: StateFlow<ProxyPlan> = _ownProxy.asStateFlow()
+    private val _hop = MutableStateFlow(readHop())
+    /** Settings → Through Cloudflare, as saved. What the core goes by is Hop.inFront. */
+    val hop: StateFlow<HopPlan> = _hop.asStateFlow()
+    private val _hopOffer = MutableStateFlow("")
+    /** Why it is offered on the home screen: "failed", "upload", or "" for not. */
+    val hopOffer: StateFlow<String> = _hopOffer.asStateFlow()
+    private val _rulesPending = MutableStateFlow(false)
     /**
-     * The split tunnel was changed while a tunnel was up, which was built with
-     * the old one. Cleared when that tunnel goes down or another is started.
+     * The rules were changed in a way the tunnel that is up cannot take, being
+     * built with others. Cleared when it goes down or another is started.
      */
-    val splitPending: StateFlow<Boolean> = _splitPending.asStateFlow()
+    val rulesPending: StateFlow<Boolean> = _rulesPending.asStateFlow()
+    private val handing = kotlinx.coroutines.sync.Mutex()
 
-    // Up here for the same reason as the split's: declared below init, a
+    // Up here for the same reason as the rules': declared below init, a
     // property is still unset when something launched from init gets to it.
     private val _export = MutableStateFlow(readExport(ExportRun()))
     /** Settings → Share with other devices: whether it can run, how it is going, what it made last. */
@@ -326,6 +361,12 @@ class RelayCore(private val app: Application) {
     /** When one exit per country was last timed, in epoch milliseconds; 0 for never. */
     val quickAt: StateFlow<Long> = _quickAt.asStateFlow()
 
+    private val _timePlan = MutableStateFlow(TimePlan())
+    val timePlan: StateFlow<TimePlan> = _timePlan.asStateFlow()
+
+    private val _timing = MutableStateFlow(TimeRun())
+    val timing: StateFlow<TimeRun> = _timing.asStateFlow()
+
     private val _reach = MutableStateFlow(ReachRun())
     val reach: StateFlow<ReachRun> = _reach.asStateFlow()
 
@@ -415,6 +456,7 @@ class RelayCore(private val app: Application) {
     suspend fun pinnedServers(provider: String): Said = when (provider) {
         Accounts.FIREFOX -> firefoxServers()
         Accounts.PROTON -> protonServers()
+        Accounts.TUNNELBEAR -> tunnelbearServers()
         else -> nordServers()
     }
 
@@ -539,12 +581,20 @@ class RelayCore(private val app: Application) {
         scope.launch { watchUpdates() }
         // Server + exit and the key, watched together: whenever either
         // changes, where the exits are judged from follows.
-        scope.launch { combine(_way, _tunnel) { _, _ -> }.collect { syncVantage() } }
+        scope.launch {
+            combine(_way, _tunnel, com.erelay.relay.OwnProxy.applied, com.erelay.relay.Hop.inFront) { _, _, _, _ -> }
+                .collect { syncVantage() }
+        }
+        // The person's own proxy, for the tests and the sign-ins too. Never
+        // under a tunnel: it was built without knowing whose app that is, so
+        // there a change waits for the next connect (RelayVpnService).
+        // The first hop waits the same way.
+        scope.launch { combine(_ownProxy, _hop, _conn) { _, _, c -> c.mode }.collect { useOwnProxy() } }
         whoami()
     }
 
     /** What the vantage was last set to: the server's host and how it is reached, or "". */
-    private var vantageSet = ""
+    @Volatile private var vantageSet = ""
 
     /**
      * Where the exits are judged from: the user's server while connecting
@@ -558,12 +608,19 @@ class RelayCore(private val app: Application) {
      */
     private suspend fun syncVantage() = withContext(io) {
         val cfg = if (_way.value == Way.SERVER_EXIT) relayConfig() else null
-        val want = cfg?.let { "${it.domain}|${it.transport}|${it.pin}|${it.port}" }.orEmpty()
+        // Through the person's own proxy the exits are judged by it, with a
+        // store of their own.
+        val proxied = _way.value == Way.PROVIDER && com.erelay.relay.OwnProxy.applied.value != null
+        val hopped = _way.value == Way.PROVIDER && com.erelay.relay.Hop.inFront.value
+        val want = cfg?.let { "${it.domain}|${it.transport}|${it.pin}|${it.port}" }
+            ?: if (proxied) "own proxy" else if (hopped) "first hop" else ""
         if (want == vantageSet) return@withContext
         vantageSet = want
         try { Relay.setRelayVantage(cfg) } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "vantage: ${e.message}")
         }
+        if (proxied) Relay.setProxyVantage(true)
+        if (hopped) Relay.setHopVantage(true)
         _quickAt.value = prefs.getLong(quickKey(), 0L)
         refreshList()
         refreshDead()
@@ -576,7 +633,112 @@ class RelayCore(private val app: Application) {
      * When Testing servers last ran from where the exits are judged now: a
      * run from this line says nothing about how stale the relay's times are.
      */
-    private fun quickKey() = if (relayed()) "quickAtRelay" else "quickAt"
+    private fun quickKey() = when {
+        relayed() -> "quickAtRelay"
+        vantageSet == "own proxy" -> "quickAtProxy"
+        vantageSet == "first hop" -> "quickAtHop"
+        else -> "quickAt"
+    }
+
+    // -- the person's own proxy ---------------------------------------------------
+
+    /** Why the core would not have it, or "". */
+    private fun useOwnProxy(changed: Boolean = false): String {
+        val mode = _conn.value.mode
+        if (mode == Mode.ON || mode == Mode.BUSY) return ""
+        if (!changed && com.erelay.relay.Hop.inFront.value == _hop.value.on &&
+            com.erelay.relay.OwnProxy.applied.value == _ownProxy.value.takeIf { it.on && !_hop.value.on }) return ""
+        return try {
+            com.erelay.relay.OwnProxy.apply(app)
+            ""
+        } catch (e: Exception) {
+            Log.w(RelayVpnService.TAG, "${e.message}")
+            ownProxyWhy(e)
+        }
+    }
+
+    private fun ownProxyWhy(e: Exception) = e.message.orEmpty().removePrefix(com.erelay.relay.OwnProxy.FAULT)
+        .trimStart(':', ' ').replaceFirstChar { it.uppercase() } + "."
+
+    fun ownProxyPassword() = com.erelay.relay.OwnProxy.password(app)
+
+    // -- through Cloudflare ---------------------------------------------------------
+
+    private fun readHop() = com.erelay.relay.Hop.run { HopPlan(available, on, mode, registered) }
+
+    /**
+     * The switch, and which way it goes. A tunnel that is up stays as it was
+     * made, and the change waits for the next connect; the keys are fetched
+     * through it meanwhile, as the next network may block asking for them.
+     */
+    suspend fun setHop(on: Boolean = _hop.value.on, mode: String = _hop.value.mode): Said = withContext(io) {
+        val hop = com.erelay.relay.Hop
+        hop.mode = mode
+        hop.on = on
+        // One thing in front of the servers, not two.
+        if (on && _ownProxy.value.on) {
+            val plan = _ownProxy.value.copy(on = false)
+            com.erelay.relay.OwnProxy.save(app, plan, ownProxyPassword())
+            _ownProxy.value = plan
+        }
+        _hop.value = readHop()
+        _hopOffer.value = ""
+        if (on && _conn.value.mode == Mode.ON) hop.registerSoon(::refreshHop)
+        val why = useOwnProxy(changed = true)
+        if (why.isEmpty()) Said.OK else Said.no(why)
+    }
+
+    /** A key was fetched since it was last looked at. */
+    fun refreshHop() { _hop.value = readHop() }
+
+    /** No to the offer, for as long as the phone is on this network. */
+    fun hopNotNow() {
+        _hopOffer.value = ""
+        com.erelay.relay.Hop.notHere()
+    }
+
+    /** Whether going through Cloudflare is worth offering here: not in use, not said no to on this network. */
+    private fun mayOfferHop() = _hop.value.available && !_hop.value.on && !_ownProxy.value.on &&
+        _way.value == Way.PROVIDER && !com.erelay.relay.Hop.toldNo()
+
+    /**
+     * A server that answers and takes nothing in: pages open, and nothing can
+     * be sent. Said once, with the way round it.
+     */
+    private fun lookAtUpload(addr: String) {
+        if (com.erelay.relay.Hop.inFront.value || !mayOfferHop() || Relay.liveCarriesUpload(8000L)) return
+        if (RelayVpnService.exitAddress != addr || _conn.value.mode != Mode.ON) return
+        Log.w(RelayVpnService.TAG, "the server answers and carries no upload")
+        _hopOffer.value = "upload"
+    }
+
+    suspend fun setOwnProxy(plan: ProxyPlan, password: String): Said = withContext(io) {
+        if (plan.on && _hop.value.on) {
+            com.erelay.relay.Hop.on = false
+            _hop.value = readHop()
+        }
+        val kept = com.erelay.relay.OwnProxy.save(app, plan, password)
+        _ownProxy.value = plan
+        val why = useOwnProxy(changed = true)
+        when {
+            why.isNotEmpty() -> Said.no(why)
+            !kept -> Said.no("This phone would not store the password.")
+            else -> Said.OK
+        }
+    }
+
+    /** As the screen closes, when its own scope is gone. */
+    fun keepOwnProxy(plan: ProxyPlan, password: String) { scope.launch { setOwnProxy(plan, password) } }
+
+    /** Whether it is there, and whether anything abroad answers through it. */
+    suspend fun testOwnProxy(plan: ProxyPlan, password: String): Said = withContext(io) {
+        try {
+            val ms = Relay.testUpstream(plan.kind, plan.host, plan.port.toLong(), plan.user, password, 12_000L)
+            Said(true, "It works. An answer came back through it in $ms ms.")
+        } catch (e: Exception) {
+            Said.no(ownProxyWhy(e))
+        }
+    }
 
     /**
      * The service's companion, read into [conn].
@@ -596,13 +758,13 @@ class RelayCore(private val app: Application) {
             if (swapping) failed = false
             else if (answered != attempt && why.startsWith("credentials-refused")) {
                 answered = attempt
-                if (failOver(why)) failed = false
+                if (askBear(why) || failOver(why)) failed = false
             }
         }
         val busy = !up && (swapping || (!failed && !note.startsWith("failed") && (RelayVpnService.total > 0 ||
             note.startsWith("racing") || note.startsWith("asked") ||
             note.startsWith("opening") || note.startsWith("finding") ||
-            note.startsWith("checking"))))
+            note.startsWith("checking") || note.startsWith("reaching") || note.startsWith("registering"))))
         val mode = when {
             // Up, but its exit stopped carrying and another is being found.
             // Shown as working rather than as on: "connected" here is the
@@ -617,8 +779,8 @@ class RelayCore(private val app: Application) {
             else -> Mode.OFF
         }
         if (mode != Mode.BUSY) connecting = false
-        // No tunnel, so none built with an old split: the next one reads the new.
-        if (mode == Mode.OFF || mode == Mode.FAIL) _splitPending.value = false
+        // No tunnel, so none built with old rules: the next one reads the new.
+        if (mode == Mode.OFF || mode == Mode.FAIL) _rulesPending.value = false
         val was = _conn.value
         _conn.value = Conn(
             mode = mode,
@@ -627,11 +789,20 @@ class RelayCore(private val app: Application) {
             total = RelayVpnService.total,
             exitAddress = RelayVpnService.exitAddress,
             exitName = RelayVpnService.exitName,
+            exitFile = RelayVpnService.exitFile,
             exitProvider = RelayVpnService.exitProvider,
             since = RelayVpnService.since,
             failure = if (failed) whyFailed(note.removePrefix("failed: ").removePrefix("failed")) else null,
         )
-        if (up && was.exitAddress != RelayVpnService.exitAddress) startSeenAs()
+        // Offered with the failure it is about, and gone with it.
+        if (_conn.value.mode != was.mode || _conn.value.failure != was.failure) {
+            _hopOffer.value = if (failed && lineShut(_conn.value.failure.orEmpty()) && mayOfferHop()) "failed" else ""
+            refreshHop()
+        }
+        if (up && was.exitAddress != RelayVpnService.exitAddress) {
+            startSeenAs()
+            if (RelayVpnService.exitProvider == Accounts.TUNNELBEAR) askBearData()
+        }
         if (!up) {
             seenFor = ""
             _seen.value = null
@@ -691,6 +862,52 @@ class RelayCore(private val app: Application) {
             return true
         }
         return false
+    }
+
+    /** The press of Connect TunnelBear was last asked for another token on. */
+    @Volatile private var bearAsked = false
+
+    /**
+     * TunnelBear's servers all turned the account away. They cannot say why
+     * and TunnelBear can, so it is asked, once per press of Connect: with
+     * another token in hand the same pick is connected again, and otherwise
+     * it is the next account's turn. True while that is being found out.
+     */
+    private fun askBear(why: String): Boolean {
+        val code = lastCode ?: return false
+        if (bearAsked || Accounts.title(Accounts.TUNNELBEAR) !in why) return false
+        bearAsked = true
+        swapping = true
+        scope.launch(io) {
+            val was = credentials(Accounts.TUNNELBEAR)
+            val got = try { Providers.bearPass(app, force = true) } catch (e: Exception) { JSONObject() }
+            refreshAccounts()
+            val spent = Accounts.liveLimit(Accounts.activePlan(app, Accounts.TUNNELBEAR)).isNotEmpty()
+            if (got.optBoolean("ok") && !spent && credentials(Accounts.TUNNELBEAR) != was) {
+                val r = try { start(code) } catch (e: Exception) { Said.no(e.message ?: e.toString()) }
+                swapping = false
+                if (!r.ok) {
+                    _events.tryEmit(r.text)
+                    readService()
+                }
+            } else if (!failOver(why)) {
+                swapping = false
+                readService()
+            }
+        }
+        return true
+    }
+
+    /**
+     * Up through TunnelBear: what is left of a free account's data is asked
+     * for when that was last done a while ago, so its row says what is so.
+     */
+    private fun askBearData() {
+        scope.launch(io) {
+            if (Providers.bearAge(app) < 1800) return@launch
+            try { Providers.bearPass(app, force = true) } catch (e: Exception) { return@launch }
+            refreshAccounts()
+        }
     }
 
     private fun nameOf(a: org.json.JSONObject) = a.optString("label").ifEmpty { a.optString("username") }
@@ -758,6 +975,10 @@ class RelayCore(private val app: Application) {
         if (Accounts.title(Accounts.PROTON) in why) {
             if (planEnded == attempt) return "proton-plan"
             askProtonPlan()
+        }
+        if (Accounts.title(Accounts.TUNNELBEAR) in why) {
+            val spent = Accounts.liveLimit(Accounts.activePlan(app, Accounts.TUNNELBEAR))
+            if (spent.isNotEmpty()) return "tunnelbear-limit: $spent"
         }
         if (Accounts.active(app, Accounts.WINDSCRIBE) == null) return why
         val plan = Accounts.activePlan(app, Accounts.WINDSCRIBE)
@@ -833,6 +1054,7 @@ class RelayCore(private val app: Application) {
                     // The notification keeps the claimed country; nothing else depends on it.
                     Log.w(RelayVpnService.TAG, "seen: ${e.message}")
                 }
+                lookAtUpload(addr)
             }
         }
     }
@@ -862,7 +1084,7 @@ class RelayCore(private val app: Application) {
 
     /**
      * Summed from the same rows the log sheet lists, so the two never
-     * disagree - minus the rows split tunnelling took around the exit. They
+     * disagree - minus the rows the rules took around the exit. They
      * stay in the list, marked, but they are the line's bytes and not the
      * exit's, and the meter is how much of the exit has been used.
      */
@@ -888,6 +1110,7 @@ class RelayCore(private val app: Application) {
             up = up, down = down,
             upRate = maxOf(0L, upRate), downRate = maxOf(0L, downRate),
             open = open,
+            blocks = RelayVpnService.blocks(),
         )
     }
 
@@ -918,8 +1141,8 @@ class RelayCore(private val app: Application) {
             Log.i(RelayVpnService.TAG, "nothing to read yet: ${e.message}")
         }
         var only: List<String>? = null
-        if (_source.value == "starred") {
-            val files = starredFiles(c)
+        if (_source.value != "all") {
+            val files = sourceFiles(c, _source.value)
             if (files.isNotEmpty()) only = files.lines().filter { it.isNotBlank() }
         }
         if (PROVIDERS.any { !providerOn(it) }) {
@@ -969,6 +1192,15 @@ class RelayCore(private val app: Application) {
         }
     }
 
+    /** The servers a pool holds: the starred places, or `site:host`, those that opened a site. */
+    private fun sourceFiles(c: Client, key: String): String {
+        if (!key.startsWith(SITE)) return starredFiles(c)
+        // Of the ones still here: a server written down may have been re-pinned since.
+        val here = c.everythingFiles().lines().toSet()
+        return Relay.siteFiles(key.removePrefix(SITE)).lines()
+            .filter { it.isNotBlank() && it in here }.joinToString("\n")
+    }
+
     private fun counts(c: Client, files: String): JSONObject = try {
         JSONObject(c.countsJSON(files))
     } catch (e: Exception) {
@@ -994,13 +1226,26 @@ class RelayCore(private val app: Application) {
                 "${starred.optInt("exits")} exits · only the places you picked out",
                 starred.optInt("places"))
         }
+        // One that opened a site is offered only while it is in use: they are
+        // picked in Settings, Servers, where each site is.
+        if (_source.value.startsWith(SITE)) {
+            val files = sourceFiles(c, _source.value)
+            val held = if (files.isBlank()) JSONObject() else counts(c, files)
+            if (held.optInt("exits") > 0) {
+                val host = _source.value.removePrefix(SITE)
+                rows += Source(_source.value, "Opens $host",
+                    "${held.optInt("exits")} exits · the ones $host opened from", held.optInt("places"))
+            }
+        }
         if (rows.none { it.key == _source.value }) _source.value = "all"
         return rows
     }
 
     suspend fun setSource(key: String): Said = withContext(io) {
-        if (key != "all" && key != "starred") return@withContext Said.no("There is nothing in that one.")
-        if (key == "starred" && starredFiles(catalogue()).isBlank()) {
+        if (key != "all" && key != "starred" && !key.startsWith(SITE)) {
+            return@withContext Said.no("There is nothing in that one.")
+        }
+        if (key != "all" && sourceFiles(catalogue(), key).isBlank()) {
             return@withContext Said.no("There is nothing in that one.")
         }
         prefs.edit().putString("source", key).apply()
@@ -1057,7 +1302,7 @@ class RelayCore(private val app: Application) {
      * Returns the file's text, or null and why; with the text, the second is
      * a note to show after it is saved (or "").
      */
-    suspend fun exportText(files: List<String>, throughRelay: Boolean = false): Pair<String?, String> = withContext(io) {
+    suspend fun exportText(files: List<String>, throughRelay: Boolean = false, named: Boolean = false): Pair<String?, String> = withContext(io) {
         val domain = prefs.getString("tunnelDomain", "").orEmpty()
         if (throughRelay) {
             if (domain.isEmpty()) {
@@ -1070,6 +1315,10 @@ class RelayCore(private val app: Application) {
         val exits = JSONArray()
         for (f in files.distinct()) {
             val p = pool[f] ?: return@withContext null to "$f is no longer in the list. Open the screen again."
+            if (p.exit.provider == Accounts.TUNNELBEAR) {
+                return@withContext null to "${p.exit.host} is TunnelBear, which can't be put in a phone's file: Relay " +
+                    "renews its login. Leave it out."
+            }
             if (p.exit.provider == Accounts.FIREFOX || p.exit.provider == Accounts.PROTON) {
                 // What they sign in with is renewed every few minutes, and a
                 // phone's file is written once.
@@ -1084,7 +1333,7 @@ class RelayCore(private val app: Application) {
         }
         if (!throughRelay) {
             return@withContext try {
-                PhoneExport.text(PhoneExport.build(servers)) to ""
+                PhoneExport.text(PhoneExport.build(servers, named)) to ""
             } catch (e: PhoneExport.Invalid) {
                 null to (e.message ?: "Nothing was written.")
             }
@@ -1163,11 +1412,18 @@ class RelayCore(private val app: Application) {
      */
     fun multiAdd(file: String, relay: Boolean = false): String? {
         if (_multi.value.size >= PhoneExport.MAX_SERVERS) return "At most ${PhoneExport.MAX_SERVERS} at once."
-        var port = 9101
-        while (portProblem(port) != null) port++
-        putSlots(_multi.value + MultiSlot(port, file, relay && _tunnel.value.ready))
+        putSlots(_multi.value + MultiSlot(multiNext(), file, relay && _tunnel.value.ready))
         return null
     }
+
+    /** The port the next server added would get. */
+    fun multiNext(): Int {
+        var port = 9101
+        while (portProblem(port) != null) port++
+        return port
+    }
+
+    private val portMeter = PortMeter()
 
     /**
      * Sends one row through the relay server, or straight again. Only while
@@ -1238,11 +1494,14 @@ class RelayCore(private val app: Application) {
                             null
                         }
                     } else {
+                        // Its connections go by the hop, like every other.
+                        Relay.needHop()
                         Relay.startPortProxy(port.toLong(), server.provider, server.file, server.ip, server.host, login.first, login.second)
                         null
                     }
                 } catch (e: Exception) {
-                    e.message ?: "It did not start."
+                    e.message?.let { if (it.startsWith(com.erelay.relay.Hop.FAULT)) com.erelay.relay.ui.hopSaid(it) else it }
+                        ?: "It did not start."
                 }
             }
         }
@@ -1269,13 +1528,18 @@ class RelayCore(private val app: Application) {
     private fun readMulti() {
         val open = try {
             val a = JSONArray(Relay.portProxiesJSON())
-            List(a.length()) { a.getJSONObject(it) }.associate { it.getInt("port") to it.getInt("clients") }
+            val now = android.os.SystemClock.elapsedRealtime()
+            List(a.length()) { a.getJSONObject(it) }.associate { o ->
+                val port = o.getInt("port")
+                val (up, down) = portMeter.read(port, o.optLong("up"), o.optLong("down"), now)
+                port to MultiLive("on", o.getInt("clients"), down = down, up = up)
+            }.also { portMeter.keep(it.keys) }
         } catch (e: Exception) {
             emptyMap()
         }
         _multiLive.value = _multi.value.associate { s ->
             s.port to when {
-                s.port in open -> MultiLive("on", open[s.port] ?: 0)
+                s.port in open -> open.getValue(s.port)
                 multiErrors.containsKey(s.port) -> MultiLive("failed", error = multiErrors[s.port].orEmpty())
                 else -> MultiLive()
             }
@@ -1286,6 +1550,7 @@ class RelayCore(private val app: Application) {
             keptFor = open.size
             com.erelay.relay.PortsService.keep(app, open.size)
         }
+        com.erelay.relay.Hop.run { if (open.isNotEmpty() && inFront.value) hold("ports") else release("ports") }
         keepPortLogins()
     }
 
@@ -1297,6 +1562,7 @@ class RelayCore(private val app: Application) {
             when (provider) {
                 Accounts.FIREFOX -> Providers.firefoxPass(app)
                 Accounts.PROTON -> Providers.protonPass(app)
+                Accounts.TUNNELBEAR -> Providers.bearKeep(app)
             }
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "$provider login not renewed: ${e.message}")
@@ -1306,7 +1572,7 @@ class RelayCore(private val app: Application) {
     private var portLogins: kotlinx.coroutines.Job? = null
 
     /**
-     * While a port is open through Firefox VPN or Proton VPN, the login its
+     * While a port is open through Firefox VPN, Proton VPN or TunnelBear, the login its
      * exit signs in with is kept a live one. Ends with the last such port,
      * however it was closed.
      */
@@ -1320,7 +1586,7 @@ class RelayCore(private val app: Application) {
                 emptySet()
             }
             return _multi.value.filter { it.port in open }.map { providerOfFile(it.file) }
-                .filter { it == Accounts.FIREFOX || it == Accounts.PROTON }.toSet()
+                .filter { it == Accounts.FIREFOX || it in TV_OWN_LOGIN }.toSet()
         }
         if (portLogins?.isActive == true || due().isEmpty()) return
         portLogins = scope.launch(io) {
@@ -1331,6 +1597,11 @@ class RelayCore(private val app: Application) {
                 kotlinx.coroutines.delay(30_000)
             }
         }
+    }
+
+    /** Whether Relay's own last connection to a Windscribe server said its name: what Export starts on. */
+    suspend fun windscribeNamed(): Boolean = withContext(io) {
+        try { Relay.windscribeNamed() == "sent" } catch (e: Throwable) { false }
     }
 
     /** Written to where Android's file picker said. */
@@ -1361,6 +1632,7 @@ class RelayCore(private val app: Application) {
         var nordvpn = 0
         var firefox = 0
         var proton = 0
+        var tunnelbear = 0
         for (name in AppFiles.pinned(app).list() ?: emptyArray()) {
             if (!name.endsWith(".ovpn")) continue
             when {
@@ -1368,6 +1640,7 @@ class RelayCore(private val app: Application) {
                 name.contains(".nv.") -> nordvpn++
                 name.contains(".fx.") -> firefox++
                 name.contains(".pv.") -> proton++
+                name.contains(".tb.") -> tunnelbear++
                 else -> surfshark++
             }
         }
@@ -1400,6 +1673,11 @@ class RelayCore(private val app: Application) {
             Accounts.PROTON to ProviderCard(
                 servers = proton,
                 account = roster.any { it.provider == Accounts.PROTON && it.signedIn },
+                waiting = 0,
+            ),
+            Accounts.TUNNELBEAR to ProviderCard(
+                servers = tunnelbear,
+                account = roster.any { it.provider == Accounts.TUNNELBEAR && it.signedIn },
                 waiting = 0,
             ),
         )
@@ -1545,6 +1823,7 @@ class RelayCore(private val app: Application) {
     fun connect(code: String): Said {
         // A press of Connect starts the accounts tried over again.
         tried.clear()
+        bearAsked = false
         return start(code)
     }
 
@@ -1567,7 +1846,8 @@ class RelayCore(private val app: Application) {
             val nordvpn = usable(Accounts.NORDVPN)
             val firefox = usable(Accounts.FIREFOX)
             val proton = usable(Accounts.PROTON)
-            if (surfshark == null && windscribe == null && nordvpn == null && firefox == null && proton == null) {
+            val tunnelbear = usable(Accounts.TUNNELBEAR)
+            if (listOf(surfshark, windscribe, nordvpn, firefox, proton, tunnelbear).all { it == null }) {
                 return Said.no("No account yet. Add one under Settings → Accounts.")
             }
             // The exact configs behind the row that was tapped, read off the
@@ -1584,7 +1864,7 @@ class RelayCore(private val app: Application) {
             val c = catalogue()
             val only = when {
                 code != "auto" -> try { c.poolFiles(code) } catch (e: Exception) { "" }
-                _source.value == "starred" -> starredFiles(c)
+                _source.value != "all" -> sourceFiles(c, _source.value)
                 // A provider switched off: "everything" is the rest.
                 PROVIDERS.any { !providerOn(it) } -> c.everythingFiles().lines()
                     .filter { it.isNotBlank() && providerOn(providerOfFile(it)) }.joinToString("\n")
@@ -1624,6 +1904,7 @@ class RelayCore(private val app: Application) {
                 intent.putExtra(RelayVpnService.EXTRA_PV_USER, user)
                     .putExtra(RelayVpnService.EXTRA_PV_PASSWORD, password)
             }
+            tunnelbear?.let { (_, token) -> intent.putExtra(RelayVpnService.EXTRA_TB_TOKEN, token) }
             if (only.isNotBlank()) intent.putExtra(RelayVpnService.EXTRA_ONLY, only)
         } else {
             val domain = prefs.getString("tunnelDomain", "").orEmpty()
@@ -1661,8 +1942,8 @@ class RelayCore(private val app: Application) {
         connecting = true
         lastCode = code
         attempt++
-        // This one is built from the split as it is now.
-        _splitPending.value = false
+        // This one is built from the rules as they are now.
+        _rulesPending.value = false
         _conn.update { it.copy(mode = Mode.BUSY, failure = null, asked = 0, total = 0) }
         ContextCompat.startForegroundService(app, intent)
         return Said.OK
@@ -1688,9 +1969,10 @@ class RelayCore(private val app: Application) {
         val check = if (code == QUICK) "tls" else "login"
         // From the server, each exit has the Shadowsocks leg in front of it,
         // so the waits are a little longer - as on the desktop.
-        val relayed = relayed()
+        val relayed = relayed() || vantageSet == "own proxy" || vantageSet == "first hop"
         val wait = if (relayed) maxOf(timeoutMs, if (code == QUICK) 6000L else 8000L) else timeoutMs
         if (_reach.value.running) return Said.no("A test is already running.")
+        if (_timing.value.running) return Said.no("The servers are being timed. Stop that first, in Settings → Servers.")
         if (otherVpn()) {
             return Said.no("Another VPN is on. Its tunnel would answer for every server - " +
                 "turn it off first.")
@@ -1705,6 +1987,7 @@ class RelayCore(private val app: Application) {
             if (check == "login") {
                 try { Providers.firefoxPass(app) } catch (e: Exception) { /* Firefox exits will say no */ }
                 if (pool.contains(".pv.")) freshLogin(Accounts.PROTON)
+                if (pool.contains(".tb.")) freshLogin(Accounts.TUNNELBEAR)
             }
             var againFrom = 0
             val answer = try {
@@ -1747,7 +2030,8 @@ class RelayCore(private val app: Application) {
             val said = when {
                 !answer.optBoolean("ok") -> answer.optString("error", "The test did not run.").let {
                     if (it.startsWith("no credentials for ")) "No ${Accounts.title(it.removePrefix("no credentials for "))} account to test with - add one under " +
-                        "Settings → Accounts." else it
+                        "Settings → Accounts." else if (it.startsWith(com.erelay.relay.Hop.FAULT))
+                        com.erelay.relay.ui.hopSaid(it) else it
                 }
                 answer.optBoolean("cancelled") -> stoppedSaid(answer.optInt("tested"), answer.optInt("answered"))
                 code == QUICK -> "${answer.optInt("answered")} of ${answer.optInt("total")} servers alive" +
@@ -1762,7 +2046,7 @@ class RelayCore(private val app: Application) {
             }
             if (code == QUICK && answer.optBoolean("ok") && !answer.optBoolean("cancelled")) {
                 val now = System.currentTimeMillis()
-                prefs.edit().putLong(if (answer.optBoolean("relay")) "quickAtRelay" else "quickAt", now).apply()
+                prefs.edit().putLong(quickKey(), now).apply()
                 _quickAt.value = now
             }
             val finished = code == QUICK && answer.optBoolean("ok") && !answer.optBoolean("cancelled") &&
@@ -1824,6 +2108,149 @@ class RelayCore(private val app: Application) {
         _reach.update { if (it.running) it.copy(stopping = true) else it }
         scope.launch { try { catalogue().cancelReach() } catch (e: Exception) { } }
     }
+
+    // -- timing the servers ----------------------------------------------------------
+
+    /**
+     * The servers there are to time: all of them, whatever the list is
+     * narrowed to, but for the providers that are switched off.
+     */
+    private fun timingClient(): Client {
+        val c = Relay.newClient("", "")
+        for (name in PROVIDERS) usable(name)?.let { (user, password) -> c.setCredentials(name, user, password) }
+        try { c.load() } catch (e: Exception) { Log.i(RelayVpnService.TAG, "nothing to time yet: ${e.message}") }
+        return c
+    }
+
+    private fun timeSites() = prefs.getString("time:sites", "").orEmpty()
+    private fun timeChosen() = prefs.getString("time:chosen", "").orEmpty()
+
+    suspend fun refreshTimePlan() = withContext(io) { planTiming(timingClient()) }
+
+    private fun planTiming(c: Client): JSONObject {
+        val o = try {
+            JSONObject(c.timingPlan(prefs.getString("time:scope", "").orEmpty(), timeChosen(), timeSites()))
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        if (o.optBoolean("ok")) _timePlan.value = parseTimePlan(o)
+        return o
+    }
+
+    suspend fun setTimeScope(scope: String) = withContext(io) {
+        prefs.edit().putString("time:scope", scope).apply()
+        // The rest of the plan does not hang on it.
+        _timePlan.update { if (it.stops.any { s -> s.scope == scope }) it.copy(scope = scope) else it }
+    }
+
+    /** Only the servers at that company, or no longer only those. */
+    suspend fun flipCompany(name: String) {
+        val now = _timePlan.value.chosen
+        withContext(io) {
+            prefs.edit().putString("time:chosen", (if (name in now) now - name else now + name).joinToString("\n")).apply()
+        }
+        refreshTimePlan()
+    }
+
+    /** What was typed as the sites to open from each. Gives back the pieces that are none. */
+    suspend fun setTimeSites(text: String): List<String> {
+        val dropped = withContext(io) {
+            val o = JSONObject(Relay.splitSites(text))
+            fun of(key: String) = o.optJSONArray(key)?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
+            prefs.edit().putString("time:sites", of("kept").joinToString("\n")).apply()
+            of("dropped")
+        }
+        refreshTimePlan()
+        return dropped
+    }
+
+    /** Ask whose the addresses are that have no company yet. A minute, for a full list. */
+    suspend fun lookUpOwners(): Said = withContext(io) {
+        val c = timingClient()
+        val o = try { JSONObject(c.lookUpOwners()) } catch (e: Exception) { JSONObject() }
+        planTiming(c)
+        if (o.optBoolean("ok")) Said(true, "") else Said.no(o.optString("error", "The lookup did not answer."))
+    }
+
+    /** Why nothing can be timed now, or "". */
+    fun noTiming(): String = when {
+        (_conn.value.mode == Mode.ON || _conn.value.mode == Mode.BUSY) && !relayed() ->
+            "Disconnect first: through the tunnel, the times would be the tunnel's."
+        _timePlan.value.read && _timePlan.value.total == 0 ->
+            "No servers to time yet. Add an account in Settings → Accounts, or a folder of your own below."
+        else -> ""
+    }
+
+    /** Time the ones the ruler is on. */
+    fun startTiming(): Said {
+        val plan = _timePlan.value
+        val stop = plan.stops.getOrNull(plan.at) ?: return Said.no("No servers to time.")
+        noTiming().let { if (it.isNotEmpty()) return Said.no(it) }
+        if (_timing.value.running) return Said.OK
+        if (_reach.value.running) return Said.no("A test is already running.")
+        if (otherVpn()) {
+            return Said.no("Another VPN is on. Its tunnel would answer for every server - turn it off first.")
+        }
+        _timing.value = TimeRun(running = true, total = stop.count, minutes = stop.minutes,
+            startedAt = System.currentTimeMillis())
+        scope.launch {
+            val c = timingClient()
+            // A run takes longer than some of the providers' logins last.
+            val quick = listOf(Accounts.FIREFOX, Accounts.PROTON, Accounts.TUNNELBEAR).filter { usable(it) != null }
+            fun renew() {
+                for (p in quick) {
+                    freshLogin(p)
+                    usable(p)?.let { (user, password) -> c.setCredentials(p, user, password) }
+                }
+            }
+            renew()
+            val kept = launch {
+                while (quick.isNotEmpty()) {
+                    delay(60_000)
+                    renew()
+                }
+            }
+            // Connected in the middle of it: the rest would be timed through the tunnel.
+            val watch = launch {
+                _conn.collect { if ((it.mode == Mode.ON || it.mode == Mode.BUSY) && !relayed()) cancelTiming() }
+            }
+            val o = if (_timing.value.stopping) JSONObject() else try {
+                JSONObject(c.timeServers(stop.scope, plan.chosen.joinToString("\n"), plan.sites.joinToString("\n"),
+                    object : ReachProgress {
+                        override fun onReach(payload: String) {
+                            // Stop pressed before the core had a run to stop.
+                            if (_timing.value.stopping) c.cancelReach()
+                            val p = try { JSONObject(payload) } catch (e: Exception) { return }
+                            _timing.update { it.copy(total = p.optInt("total", it.total), rows = it.rows + parseTimedRow(p)) }
+                        }
+                    }))
+            } catch (e: Exception) {
+                JSONObject().put("error", e.message ?: e.toString())
+            }
+            kept.cancel()
+            watch.cancel()
+            refreshList()
+            if (_timing.value.up > 0 && _sort.value != Sort.PING) setSort(Sort.PING)
+            refreshDead()
+            planTiming(c)
+            val why = o.optString("error").let {
+                if (it.startsWith(com.erelay.relay.Hop.FAULT)) com.erelay.relay.ui.hopSaid(it)
+                else if (it == "no-servers") "None of these servers has an account to sign in with."
+                else if (it == "busy") "A test is already running."
+                else it.replaceFirstChar(Char::uppercase).let { s -> if (s.isEmpty() || s.endsWith(".")) s else "$s." }
+            }
+            _timing.update { it.copy(running = false, stopping = false, done = it.rows.isNotEmpty(), error = why) }
+        }
+        return Said.OK
+    }
+
+    fun cancelTiming() {
+        _timing.update { if (it.running) it.copy(stopping = true) else it }
+        if (_timing.value.running) scope.launch { try { catalogue().cancelReach() } catch (e: Exception) { } }
+    }
+
+    /** What the last run found was looked at. */
+    fun timingSeen() = _timing.update { if (it.running) it else TimeRun() }
 
     suspend fun refreshDead() = withContext(io) {
         _dead.value = parseDead(try { catalogue().deadExitsJSON() } catch (e: Exception) { "{}" })
@@ -1902,47 +2329,55 @@ class RelayCore(private val app: Application) {
 
     // -- a television and a phone (link/) -----------------------------------------
 
-    private val _tvProton = MutableStateFlow<com.erelay.relay.link.LinkShare.TvProton?>(null)
-    /** A Proton sign-in made for the television, waiting to be sent. In memory only. */
-    val tvProton: StateFlow<com.erelay.relay.link.LinkShare.TvProton?> = _tvProton.asStateFlow()
-    /** Whether the sheet it is for is open. */
-    @Volatile private var tvProtonWanted = false
+    private val _tvLogins = MutableStateFlow<Map<String, com.erelay.relay.link.LinkShare.TvLogin>>(emptyMap())
+    /** The sign-ins made for the television ([TV_OWN_LOGIN]), by provider, waiting to be sent. In memory only. */
+    val tvLogins: StateFlow<Map<String, com.erelay.relay.link.LinkShare.TvLogin>> = _tvLogins.asStateFlow()
+    /** Whether the sheet they are for is open. */
+    @Volatile private var tvLoginsWanted = false
 
     /** The sheet that sends to a TV opened or closed. Closing ends a sign-in that was not sent. */
     fun linking(on: Boolean) {
-        tvProtonWanted = on
-        if (!on) endTvProton()
+        tvLoginsWanted = on
+        if (!on) TV_OWN_LOGIN.forEach(::endTvLogin)
     }
 
-    private fun endTvProton() {
-        val left = _tvProton.value ?: return
-        _tvProton.value = null
-        scope.launch(io) { Relay.protonEnd(left.session, 20000L) }
+    /** Lets one go. Proton is told; there is no request that ends one at TunnelBear. */
+    private fun endTvLogin(provider: String) {
+        val left = _tvLogins.value[provider] ?: return
+        _tvLogins.update { it - provider }
+        if (provider == Accounts.PROTON) scope.launch(io) { Relay.protonEnd(left.session, 20000L) }
+    }
+
+    private fun keepTvLogin(login: com.erelay.relay.link.LinkShare.TvLogin) {
+        endTvLogin(login.provider)
+        _tvLogins.update { it + (login.provider to login) }
+        // The sheet it was for closed while the provider was answering.
+        if (!tvLoginsWanted) endTvLogin(login.provider)
     }
 
     /**
      * Accounts, their servers and settings to the television at [to], and with
-     * [proton] the Proton sign-in made for it, which is then the TV's alone.
+     * [own] the sign-ins made for it, which are then the TV's alone.
      */
     suspend fun linkSend(to: com.erelay.relay.link.LinkAddress, ids: Set<String>, sites: Boolean,
-                         proton: Boolean): Said = withContext(io) {
-        val given = _tvProton.value.takeIf { proton }
+                         own: Set<String>): Said = withContext(io) {
+        val given = _tvLogins.value.filterKeys { it in own }
         val packed = try {
-            com.erelay.relay.link.LinkShare.pack(app, prefs, com.erelay.relay.Device.name(app), ids, sites, given)
+            com.erelay.relay.link.LinkShare.pack(app, prefs, com.erelay.relay.Device.name(app), ids, sites, given.values)
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "link: ${e.message}")
             return@withContext Said.no("The accounts could not be read on this phone.")
         }
         val said = com.erelay.relay.link.LinkSend.send(app, to, packed)
         // One the TV may have is not ended either: that would sign the TV out.
-        if (given != null && (said.ok || said.code == com.erelay.relay.link.LinkSend.UNSURE)) _tvProton.value = null
+        if (said.ok || said.code == com.erelay.relay.link.LinkSend.UNSURE) _tvLogins.update { it - given.keys }
         said
     }
 
     /**
      * What a phone sent, put in place. Blocks: the link server's own thread
-     * calls it. A connection that is up stays up, and the split tunnel that
-     * came is for the next one.
+     * calls it. A connection that is up stays up; what it cannot take of the
+     * rules that came is for the next one.
      */
     fun linkTake(packed: ByteArray): Said {
         val got = try {
@@ -1955,10 +2390,10 @@ class RelayCore(private val app: Application) {
         if (got.accounts.isEmpty()) return Said.no(if (got.lost.isEmpty()) "There was nothing in it to sign in with."
             else "This TV could not keep the accounts: Android's keystore on it does not work.")
         if (got.sites) {
-            val before = _split.value to _webrtcGuard.value
-            _split.value = readSplit()
+            val before = _rules.value to _webrtcGuard.value
+            _rules.value = RulePlan.of(prefs.all)
             _webrtcGuard.value = guardWanted(prefs)
-            if (before != _split.value to _webrtcGuard.value) splitChanged()
+            if (before != _rules.value to _webrtcGuard.value) handRules()
         }
         markIntroSeen()
         scope.launch {
@@ -2259,11 +2694,8 @@ class RelayCore(private val app: Application) {
 
     private fun protonToTv(got: JSONObject): ProtonStep {
         if (!got.optBoolean("ok")) return ProtonStep(Said.no(got.optString("error").ifEmpty { "Proton said no." }))
-        endTvProton()
-        _tvProton.value = com.erelay.relay.link.LinkShare.TvProton(
-            got.optString("session"), got.optString("name"), got.optJSONObject("plan"))
-        // The sheet it was for closed while Proton was answering.
-        if (!tvProtonWanted) endTvProton()
+        keepTvLogin(com.erelay.relay.link.LinkShare.TvLogin(Accounts.PROTON,
+            got.optString("session"), got.optString("name"), got.optJSONObject("plan")))
         return ProtonStep(Said(true, "Signed in for the TV."), "done")
     }
 
@@ -2271,7 +2703,7 @@ class RelayCore(private val app: Application) {
      * Sign in to Proton VPN with a username and password. Only a proof of the
      * password is sent. What comes back says what Proton wants next: its
      * captcha solved, a two-factor code, or nothing more. With [forTv] it is
-     * kept in [tvProton] rather than among this phone's accounts.
+     * kept in [tvLogins] rather than among this phone's accounts.
      */
     suspend fun beginProton(label: String, user: String, password: String, forTv: Boolean = false): ProtonStep {
         cancelProton()
@@ -2297,22 +2729,92 @@ class RelayCore(private val app: Application) {
 
     /**
      * Proton's fleet for the account in use, each server written already
-     * pinned. A server Proton no longer lists is taken away.
+     * pinned. The ones that work stay and the others are changed for new
+     * ones, but never the one connected to, the one chosen or a starred one.
      */
     suspend fun protonServers(): Said = withContext(io) {
-        val o = Providers.proton(app, _protonPerCity.value)
+        val o = Providers.proton(app, _protonPerCity.value, staying())
         if (o.optBoolean("over")) refreshAccounts()
         if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "Proton did not answer."))
         refreshList()
         refreshPinPlan()
-        val written = o.optInt("written")
-        val removed = o.optInt("removed")
         val lost = o.optInt("unresolved")
         Said(true, "${o.optInt("total")} servers in ${o.optInt("countries")} countries ready" +
-            (if (written > 0) ", $written new" else "") +
-            (if (removed > 0) "; $removed that are not among them were taken away" else "") +
+            changedSaid(o.optInt("kept"), o.optInt("written"), o.optInt("removed")) +
             (if (lost > 0) "; $lost could not be looked up from here" else "") + "." +
             (if (Accounts.isFree(o.optJSONObject("plan"))) " A free account opens only Proton's free servers." else ""))
+    }
+
+    // -- TunnelBear ----------------------------------------------------------------
+
+    /** The sign-in under way, between its steps. */
+    private var bear: relay.TunnelbearLogin? = null
+    private var bearLabel = ""
+    /** The sign-in under way is for a television, and is not kept here. */
+    private var bearForTv = false
+
+    /** What came of one step, and what TunnelBear wants next: "code" or nothing more. */
+    private suspend fun bearStep(coded: Boolean, ask: (relay.TunnelbearLogin) -> String): ProtonStep = withContext(io) {
+        val login = bear ?: return@withContext ProtonStep(Said.no("Start the sign-in again."))
+        val got = JSONObject(ask(login))
+        if (bear !== login) return@withContext ProtonStep(Said.no("")) // stopped meanwhile
+        if (!got.optBoolean("ok")) {
+            // A code that was not taken, or got no answer, can be typed again.
+            if (!coded) cancelBear()
+            return@withContext ProtonStep(Said.no(got.optString("error").ifEmpty { "TunnelBear said no." }),
+                if (coded) "code" else "")
+        }
+        if (got.optString("next") == "code") return@withContext ProtonStep(Said.OK, "code")
+        bear = null
+        val out = if (bearForTv) JSONObject(login.finishJSON(45000L)) else Providers.bearComplete(app, login, bearLabel)
+        if (!out.optBoolean("ok")) {
+            return@withContext ProtonStep(Said.no(out.optString("error").ifEmpty { "TunnelBear said no." }))
+        }
+        if (bearForTv) {
+            keepTvLogin(com.erelay.relay.link.LinkShare.TvLogin(Accounts.TUNNELBEAR, out.optString("session"),
+                out.optString("name"), out.optJSONObject("plan"), out.optString("token")))
+            return@withContext ProtonStep(Said(true, "Signed in for the TV."), "done")
+        }
+        forget()
+        refreshAccounts()
+        val limit = out.optJSONObject("plan")?.optString("limit").orEmpty()
+        ProtonStep(Said(true, "Signed in to TunnelBear." + (if (limit.isEmpty()) "" else " $limit")), "done")
+    }
+
+    /**
+     * Sign in to TunnelBear with an email and password: they are sent once,
+     * and the password is not kept. What comes back says whether a code is
+     * wanted. With [forTv] it is kept in [tvLogins].
+     */
+    suspend fun beginBear(label: String, user: String, password: String, forTv: Boolean = false): ProtonStep {
+        bearForTv = forTv
+        bear = Relay.newTunnelbearLogin(user.trim(), password)
+        bearLabel = label.trim()
+        return bearStep(coded = false) { it.submitJSON(45000L) }
+    }
+
+    suspend fun codeBear(code: String): ProtonStep =
+        bearStep(coded = true) { it.codeJSON(code.filterNot { c -> c.isWhitespace() }, 45000L) }
+
+    /** Lets a sign-in that is not finished go. */
+    fun cancelBear() { bear = null }
+
+    /** The files a fetch may not swap for others: the one connected to, the one chosen and the starred. */
+    private fun staying(): List<String> =
+        ((favouriteSet() + _picked.value).filter { it.startsWith("file:") }.map { it.removePrefix("file:") } +
+            RelayVpnService.exitFile.substringAfterLast('/')).filter { it.isNotEmpty() }
+
+    /** TunnelBear's servers for the account in use, four to a place, each written already pinned. */
+    suspend fun tunnelbearServers(): Said = withContext(io) {
+        val o = Providers.tunnelbear(app, staying())
+        refreshAccounts()
+        if (!o.optBoolean("ok")) return@withContext Said.no(o.optString("error", "TunnelBear did not answer."))
+        refreshList()
+        refreshPinPlan()
+        val missed = o.optInt("unasked")
+        Said(true, "${o.optInt("total")} servers in ${o.optInt("countries")} countries ready" +
+            changedSaid(o.optInt("kept"), o.optInt("written"), o.optInt("removed")) +
+            (if (missed > 0) "; $missed places did not answer and keep what they had" else "") + ".")
     }
 
     suspend fun useAccount(id: String): Said = withContext(io) {
@@ -2734,11 +3236,11 @@ class RelayCore(private val app: Application) {
         _notesSeen.value = 0
     }
 
-    /** Read when the tunnel is built, so from the next connect. True if one is up now. */
-    fun setWebrtcGuard(on: Boolean): Boolean {
+    /** Handed to the tunnel that is up with the rules; [rulesPending] says when it has to wait. */
+    fun setWebrtcGuard(on: Boolean) {
         prefs.edit().putBoolean("webrtcGuard", on).apply()
         _webrtcGuard.value = on
-        return RelayVpnService.exitAddress.isNotEmpty()
+        handRules()
     }
 
     /** Applied at once when connected: the service is told to follow, or to stop. */
@@ -2881,50 +3383,73 @@ class RelayCore(private val app: Application) {
         }
     }
 
-    // -- the split tunnel ----------------------------------------------------------
+    // -- the rules -------------------------------------------------------------------
     //
-    // A few prefs, read by the service when it builds the interface - which is
-    // the only moment they can mean anything, since which apps an interface
-    // admits is fixed when it is established. So, like the LAN switch, a
-    // change takes effect on the next connect, and [splitPending] says so
-    // while a tunnel built with the old one is still up.
+    // One pref the service reads when it builds the interface. Which apps an
+    // interface admits is fixed when it is established, so a change of that
+    // takes effect on the next connect and [rulesPending] says so. What the
+    // core decides by itself - the sites, the ads - it is told at once.
 
     private fun prefLines(key: String): List<String> =
         prefs.getString(key, "").orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
 
-    private fun readSplit() = SplitPlan(
-        mode = SplitMode.of(prefs.getString("splitMode", "off")),
-        iran = prefs.getBoolean("splitIran", true),
-        iranOff = prefLines("splitIranOff").distinct(),
-        iranOwn = prefLines("splitIranOwn").distinct(),
-        apps = prefLines("splitApps").toSet(),
-        domains = prefLines("splitDomains").distinct(),
-    )
-
-    /** Saved, and noted as waiting for a reconnect if a tunnel is up or on its way. */
-    private fun changedSplit(next: SplitPlan) {
-        _split.value = next
-        splitChanged()
+    private fun saveRules(next: RulePlan) {
+        if (next == _rules.value) return
+        prefs.edit().putString(RulePlan.PREF, next.toJson().toString())
+            .putString("splitIranOff", next.iranOff.joinToString("\n"))
+            .putString("splitIranOwn", next.iranOwn.joinToString("\n")).apply()
+        _rules.value = next
+        handRules()
     }
 
-    private fun splitChanged() {
+    private fun handRules() {
         val mode = _conn.value.mode
-        if (mode == Mode.ON || mode == Mode.BUSY) _splitPending.value = true
+        if (mode != Mode.ON && mode != Mode.BUSY) return
+        scope.launch(io) {
+            handing.lock()
+            try {
+                _rulesPending.value = !(mode == Mode.ON && RelayVpnService.takeRules())
+            } finally {
+                handing.unlock()
+            }
+        }
     }
 
-    fun setSplitMode(mode: SplitMode) {
-        if (mode == _split.value.mode) return
-        prefs.edit().putString("splitMode", mode.key).apply()
-        changedSplit(_split.value.copy(mode = mode))
-    }
+    fun setRest(act: Act) = saveRules(_rules.value.copy(rest = act))
+    fun setAds(on: Boolean) = saveRules(_rules.value.copy(ads = on))
+    fun setTorrents(act: Act) = saveRules(_rules.value.copy(torrents = act))
 
-    /** On takes leak protection with it; off leaves that as it is, and saved. */
-    fun setSplitIran(on: Boolean) {
-        val guard = on || _webrtcGuard.value
-        prefs.edit().putBoolean("splitIran", on).putBoolean("webrtcGuard", guard).apply()
+    /** Direct takes leak protection with it; anything else leaves that as it is, and saved. */
+    fun setIran(act: Act) {
+        val guard = act == Act.LINE || _webrtcGuard.value
+        prefs.edit().putBoolean("webrtcGuard", guard).apply()
         _webrtcGuard.value = guard
-        changedSplit(_split.value.copy(iran = on))
+        saveRules(_rules.value.copy(iran = act))
     }
+
+    /** An app's rule, or none. */
+    fun setApp(pkg: String, act: Act?) {
+        val was = _rules.value
+        saveRules(was.copy(apps = if (act == null) was.apps - pkg else was.apps + (pkg to act)))
+    }
+
+    /** A site's rule, or none. [at] is where in the list a new one goes: one put back goes where it was. */
+    fun setSite(entry: String, act: Act?, at: Int = -1) {
+        val was = _rules.value
+        saveRules(was.copy(sites = when {
+            act == null -> was.sites - entry
+            at < 0 || entry in was.sites -> was.sites + (entry to act)
+            else -> was.sites.toList().toMutableList().apply { add(at.coerceAtMost(size), entry to act) }.toMap()
+        }))
+    }
+
+    /** How many names the list of ads and trackers holds. */
+    suspend fun adsCount(): Int = withContext(io) {
+        try { Relay.adsCount().toInt() } catch (e: Exception) { 0 }
+    }
+
+    /** Lets something through that was blocked: it goes where the rest goes. */
+    fun allow(host: String) = setSite(host, _rules.value.rest)
 
     /** The Iranian preset as it is written: its domains, and its ranges. */
     suspend fun iranLists(): Pair<List<String>, List<String>> = withContext(io) {
@@ -2937,20 +3462,18 @@ class RelayCore(private val app: Application) {
     }
 
     private fun editIran(off: List<String>, own: List<String>) {
-        prefs.edit().putString("splitIranOff", off.joinToString("\n"))
-            .putString("splitIranOwn", own.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(iranOff = off, iranOwn = own))
+        saveRules(_rules.value.copy(iranOff = off, iranOwn = own))
     }
 
     /** A line of the preset taken out of it, or put back. */
     fun flipIran(line: String) {
-        val s = _split.value
+        val s = _rules.value
         editIran(if (line in s.iranOff) s.iranOff - line else s.iranOff + line, s.iranOwn)
     }
 
     /** A line of the person's own, removed. */
     fun removeIran(line: String) {
-        val s = _split.value
+        val s = _rules.value
         editIran(s.iranOff, s.iranOwn - line)
     }
 
@@ -2961,7 +3484,7 @@ class RelayCore(private val app: Application) {
      * line that covers it, and what is not a rule stays in the field.
      */
     suspend fun addIran(text: String): IranAdded = withContext(io) {
-        val s = _split.value
+        val s = _rules.value
         val got = try {
             JSONObject(Relay.splitIranCheckJSON(text, s.iranOff.joinToString("\n"), s.iranOwn.joinToString("\n")))
         } catch (e: Exception) {
@@ -2974,18 +3497,10 @@ class RelayCore(private val app: Application) {
         val added = iranAdded(list("add"), list("back"), covered, list("bad"))
         if (added.lines.isNotEmpty()) {
             // Read again: the list may have been edited while the core looked.
-            val was = _split.value
+            val was = _rules.value
             editIran(was.iranOff - list("back").toSet(), (was.iranOwn + list("add")).distinct())
         }
         added
-    }
-
-    fun setSplitApp(pkg: String, on: Boolean) {
-        val was = _split.value.apps
-        val next = if (on) was + pkg else was - pkg
-        if (next == was) return
-        prefs.edit().putString("splitApps", next.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(apps = next))
     }
 
     /**
@@ -2994,9 +3509,10 @@ class RelayCore(private val app: Application) {
      * split on spaces and commas - and then all or none, so a typo is fixed
      * in the field rather than hunted for in the list. The core says what is
      * acceptable and how it is written down, the same check the desktop's
-     * list goes through.
+     * list goes through. A new rule does [act], or what the rest does not:
+     * that is why it is being added.
      */
-    suspend fun addSplitDomain(text: String): Said = withContext(io) {
+    suspend fun addSites(text: String, act: Act? = null): Said = withContext(io) {
         val typed = text.split(Regex("[\\s,]+")).map { it.trim() }.filter { it.isNotEmpty() }
         if (typed.isEmpty()) return@withContext Said.no("Type a domain, an address or a range.")
         val got = mutableListOf<String>()
@@ -3012,22 +3528,16 @@ class RelayCore(private val app: Application) {
             }
             if (n !in got) got += n
         }
-        val had = _split.value.domains
+        val plan = _rules.value
+        val had = plan.sites
         val fresh = got.filter { it !in had }
         if (fresh.isEmpty()) {
             return@withContext Said(true,
                 if (got.size == 1) "${got[0]} is already on the list." else "Those are already on the list.")
         }
-        val next = had + fresh
-        prefs.edit().putString("splitDomains", next.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(domains = next))
+        val does = act ?: if (plan.rest == Act.RELAY) Act.LINE else Act.RELAY
+        saveRules(plan.copy(sites = had + fresh.associateWith { does }))
         Said(true, if (fresh.size == 1) "Added ${fresh[0]}." else "Added ${fresh.size}.")
-    }
-
-    fun removeSplitDomain(entry: String) {
-        val next = _split.value.domains.filter { it != entry }
-        prefs.edit().putString("splitDomains", next.joinToString("\n")).apply()
-        changedSplit(_split.value.copy(domains = next))
     }
 
     /**
@@ -3046,7 +3556,7 @@ class RelayCore(private val app: Application) {
     }
 
     /**
-     * The apps the split tunnel's picker offers: everything with an icon in
+     * The apps a rule can be about: everything with an icon in
      * the launcher, which is what a person thinks of as their apps - not the
      * hundreds of services and providers behind them - sorted by name, and
      * never this one, which the tunnel already leaves out of itself.
@@ -3054,6 +3564,11 @@ class RelayCore(private val app: Application) {
     suspend fun installedApps(): List<InstalledApp> = withContext(io) {
         val pm = app.packageManager
         val iran = iranSet()
+        val torrents = try {
+            Relay.torrentApps().lines().toSet()
+        } catch (e: Exception) {
+            emptySet()
+        }
         val launchable = try {
             // A television's apps have an icon in its own launcher and often
             // nowhere else.
@@ -3075,6 +3590,7 @@ class RelayCore(private val app: Application) {
                     pkg = info.packageName,
                     label = pm.getApplicationLabel(info).toString().ifBlank { info.packageName },
                     iranian = info.packageName in iran,
+                    torrent = info.packageName in torrents,
                     system = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
                 )
             }
@@ -3649,7 +4165,7 @@ class RelayCore(private val app: Application) {
     /** The log as a file to send, with what decides most questions at its top. */
     suspend fun logFile(kind: com.erelay.relay.LogKind): java.io.File = withContext(io) {
         val c = _conn.value
-        val s = _split.value
+        val s = _rules.value
         fun onOff(on: Boolean) = if (on) "on" else "off"
         val facts = listOf(
             "Written" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date()),
@@ -3661,8 +4177,11 @@ class RelayCore(private val app: Application) {
             "Exit" to if (c.exitAddress.isEmpty()) "" else "${c.exitProvider} ${c.exitName} ${c.exitAddress}".trim() +
                 RelayVpnService.exitFile.let { if (it.isEmpty()) "" else ", $it" } +
                 RelayVpnService.seenCountry.let { if (it.isEmpty()) "" else ", comes out in $it" },
-            "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
-                "apps ${s.apps.joinToString(" ").ifEmpty { "none" }}, sites ${s.domains.joinToString(" ").ifEmpty { "none" }}",
+            "Rules" to s.counts(),
+            "Rules for apps" to s.apps.map { (k, v) -> "$k ${v.key}" }.joinToString(", ").ifEmpty { "none" },
+            "Rules for sites" to s.sites.map { (k, v) -> "$k ${v.key}" }.joinToString(", ").ifEmpty { "none" },
+            "Own proxy" to _ownProxy.value.let { p -> if (!p.on) "off" else
+                "${p.label}, port ${p.port}, left out: ${com.erelay.relay.OwnProxy.carriers.value.joinToString(" ").ifEmpty { "nothing" }}" },
             "Leak protection" to onOff(_webrtcGuard.value),
             "Reach the local network" to onOff(_allowLan.value),
         ) + com.erelay.relay.Journal.networks(app)
@@ -3691,7 +4210,7 @@ class RelayCore(private val app: Application) {
     /** What "Report a problem" would put in the issue, to be read and changed first. */
     fun reportText(): String {
         val roster = _accounts.value
-        val s = _split.value
+        val s = _rules.value
         val names = roster.map { it.providerName.lowercase() }
         // A label is often just the provider's name, which is not a secret.
         val hide = com.erelay.relay.Report.secretsIn(prefs.all) +
@@ -3705,8 +4224,7 @@ class RelayCore(private val app: Application) {
                 if (com.erelay.relay.Device.tv) ", TV" else "",
             "Connection" to _conn.value.mode.name.lowercase(),
             "Accounts" to roster.map { it.providerName }.distinct().sorted().joinToString(", ").ifEmpty { "none" },
-            "Split tunnel" to "${s.mode.key}, Iranian sites ${onOff(s.iran)}, " +
-                "${s.apps.size} apps, ${s.domains.size} sites",
+            "Rules" to s.counts(),
             "Leak protection" to onOff(_webrtcGuard.value),
             "Geo spoof" to onOff(_geoSpoof.value),
             "Reach the local network" to onOff(_allowLan.value),

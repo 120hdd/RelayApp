@@ -2,6 +2,7 @@ package com.erelay.relay
 
 import com.erelay.relay.data.LISTED_PINNED
 import com.erelay.relay.data.PROVIDERS
+import com.erelay.relay.data.changedSaid
 import com.erelay.relay.data.exitPort
 import com.erelay.relay.data.protonCodeAgain
 import com.erelay.relay.data.providerOfFile
@@ -52,6 +53,14 @@ class ProtonTest {
         assertTrue(busy, "single device" in busy && "Update servers" in busy && "manual-setup" !in busy)
         val ended = failureSaid("proton-plan", "de", emptyMap())
         assertTrue(ended, "no paid plan" in ended && "free servers" in ended)
+    }
+
+    @Test fun anUpdateSaysWhatChanged() {
+        assertEquals(": 8 kept, 28 new", changedSaid(8, 28, 28))
+        assertEquals(", all of them new", changedSaid(0, 36, 36))
+        assertEquals("the first fetch", "", changedSaid(0, 36, 0))
+        assertEquals("; 12 over that number were taken away", changedSaid(24, 0, 12))
+        assertEquals(", the same ones as before", changedSaid(36, 0, 0))
     }
 
     @Test fun aReportNamesTheProviderAndNotTheServer() {

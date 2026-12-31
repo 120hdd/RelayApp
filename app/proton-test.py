@@ -511,6 +511,114 @@ def main():
         check('the setting, whatever it holds',
               [pv.clean_per_city(x) for x in (None, 'x', 0, -1, 1, '10', 999)]
               == [3, 3, 3, 3, 1, 10, pv.MAX_PER_CITY])
+
+        print('an update keeps what works and changes the rest')
+
+        def machines(n, ports=1):
+            return [logical('DE', 'Berlin', *(
+                server(f'node-de-{i:02d}', str(j), f'62.1.0.{i}')
+                for i in range(n) for j in range(ports)))]
+
+        def update(known=None, per=3):
+            out = pv.write_configs(dest, per, known)
+            return out, {pv.exit_key(n) for n in os.listdir(dest) if pv.is_proton(n)}
+
+        def fresh():
+            for n in os.listdir(dest):
+                if pv.is_proton(n):
+                    os.remove(os.path.join(dest, n))
+            if os.path.exists(pv.OFFERED_PATH):
+                os.remove(pv.OFFERED_PATH)
+
+        ip_of = lambda key: key.rpartition('_')[2]          # noqa: E731
+        api.logicals = machines(12)
+        fresh()
+        _, a = update()
+        check('with nothing known, the ones the hash says',
+              a == {pv.exit_key(pv.config_name(s)) for s in pv.pick(
+                  api.logicals, 2, 3, pv.load_session()['uid'])}, a)
+        _, b = update()
+        out, c = update()
+        _, d = update()
+        check('nothing tested: each update brings others, until the list is through',
+              len(a | b | c | d) == 12, (a, b, c, d))
+        check('...and says so', (out['kept'], out['written'], out['removed']) == (0, 3, 3), out)
+        check('then the ones that have been away longest', update()[1] == a)
+        os.remove(pv.OFFERED_PATH)
+        check('a folder from before this was kept changes at the first update',
+              not update()[1] & a)
+
+        fresh()
+        _, a = update()
+        good, bad, star = sorted(a)
+        name = lambda key: f'01.2s-de-ber.pv.{key}.ovpn'    # noqa: E731
+        now = time.time()
+        reach = {name(good): {'ok': True, 'ms': 90, 'at': now},
+                 name(bad): {'ok': False, 'why': 'timed out', 'at': now}}
+        out, b = update(pv.known(reach, [name(star), None]))
+        check('one that answered and a starred one stay, the blocked one goes',
+              {good, star} <= b and bad not in b and len(b) == 3
+              and (out['kept'], out['written'], out['removed']) == (2, 1, 1), (b, out))
+        check('an answer is believed for six hours',
+              pv.known({name(good): {'ok': True, 'ms': 9, 'at': now - 7 * 3600}}) == {})
+        check('...and not over a connect that reached nobody',
+              pv.known(reach, lost=[name(good)]) == {pv.exit_key(name(bad)): (4, 0)})
+        check('the newer of two results counts', pv.known({
+            **reach, 'de-ber.pv.' + bad + '.ovpn': {'ok': True, 'ms': 5, 'at': now + 1}})[bad]
+              == (1, 5))
+
+        api.logicals = machines(5, 4)
+        fresh()
+        _, a = update()
+        shut = {ip_of(k) for k in a}
+        _, b = update({k: (4, 0) for k in a})
+        check('another port of a blocked address is not a new server',
+              {ip_of(k) for k in b if ip_of(k) not in shut} == {
+                  f'62.1.0.{i}' for i in range(5)} - shut, (a, b))
+        check('...while there are others', len({ip_of(k) for k in b}) == 2, b)
+        fresh()
+        _, a = update()
+        kept = sorted(a)[0]
+        _, b = update({kept: (1, 50)})
+        check('the new ones are on other machines than the kept one',
+              kept in b and len({ip_of(k) for k in b}) == 3, b)
+
+        api.logicals = machines(2)
+        fresh()
+        _, a = update()
+        out, b = update({k: (4, 0) for k in a})
+        check('a city with no others keeps what it has',
+              a == b and (out['kept'], out['written'], out['removed']) == (2, 0, 0), out)
+
+        api.logicals = machines(12)
+        fresh()
+        _, a = update(per=6)
+        _, b = update({k: (0, 0) for k in a}, per=3)
+        check('starred ones stay over the number', b == a)
+        _, b = update({k: (1, i) for i, k in enumerate(sorted(a))}, per=3)
+        check('of too many that answer, the quickest', b == set(sorted(a)[:3]), b)
+
+        eng = types.SimpleNamespace(
+            exit_info=None, fresh_reach=lambda: reach,
+            failures=[(name(good), 'timed out')])
+        app = types.SimpleNamespace(
+            _engine=eng, _settings={'picked': 'file:' + name(star), 'favourites': ['de']})
+        app._servers_to_keep = lambda: window.Api._servers_to_keep(app)
+        app._hop_on = lambda: False
+        says = lambda: window.Api._exits_known(app, pv)        # noqa: E731
+        check('the app hands over the pick, the tests and a connect that failed',
+              says() == {star: (0, 0), bad: (4, 0)}, says())
+        for why in ('no proxy for this account', '[WinError 10051] unreachable'):
+            eng.failures = [(name(good), why)]
+            reach[name(bad)]['why'] = why
+            check(f'not held against a server: {why}',
+                  says() == {star: (0, 0), good: (1, 90)}, says())
+        eng.failures = []
+        eng.exit_info = {'file': name(bad)}
+        check('connected: that one stays',
+              says() == {star: (0, 0), bad: (0, 0), good: (1, 90)}, says())
+        fresh()
+
         real = pv.resolve
         api.logicals = [logical('NL', 'Amsterdam', server('node-nl-01', ip=''),
                                 server('node-nl-02', ip=''))]

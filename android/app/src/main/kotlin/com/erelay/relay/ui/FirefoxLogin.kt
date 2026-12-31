@@ -82,7 +82,7 @@ fun FirefoxLoginWindow(
     // Everything that follows lives inside the sheet's content, so it is set
     // up when the sheet opens and torn down when it closes - the lend, the
     // watch and the WebView all come and go with it.
-    Sheet(open, "Accounts", "Sign in to Firefox", onClose, scroll = false) {
+    Sheet(open, "Accounts", "Sign in to Firefox", onClose, scroll = false, holds = true) {
         var error by remember { mutableStateOf<String?>(null) }
         // "starting" taking the line, "page" the sheet is up, "finishing"
         // trading the session, "done" closing on success.

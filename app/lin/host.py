@@ -87,7 +87,7 @@ NOT_OFFERED = re.compile(
     r'^(bash|sh|dash|zsh|fish|systemd|dbus-.*|gnome-(?!chess|sudoku).*|gvfs.*|'
     r'gsd-.*|ibus.*|pipewire.*|wireplumber|pulseaudio|xwayland|xdg-.*|'
     r'at-spi.*|goa-.*|evolution-.*|tracker-.*|localsearch.*|mutter.*|gjs.*|'
-    r'relay-.*|sing-box|webkit.*|bwrap|snap.*|sleep|cat|ssh-agent|'
+    r'relay-.*|sing-box|first-hop|webkit.*|bwrap|snap.*|sleep|cat|ssh-agent|'
     r'gcr-.*|dconf-.*|xdg|gdm-.*|nautilus|update-notifier|speech-.*)$', re.I)
 
 
@@ -479,8 +479,13 @@ def install():
         return n
     guard.set_firefox = set_firefox
 
+    import signtest
     import sweep
     sweep.LIBRARY = 'resolve-ovpn-remote.sh'
+    # Windows connects each server with openvpn to time it; here they are
+    # signed in to, the way Relay reaches them on Linux.
+    sweep.Sweep = signtest.SignTest
+    sweep.look_up_owners = signtest.look_up_owners
     from lin import gproxy
     import pin
     pin.RUNS_HERE = True

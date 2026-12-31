@@ -29,6 +29,7 @@ on:
       - 'android/**'
       - 'mobile/**'
       - 'tunnel/install-server.sh'
+      - 'tunnel/first_hop.py'
       - '.github/workflows/android.yml'
   # And on every pull request into main that touches the phone, so a merge
   # is never the first time the merged result is built.
@@ -38,6 +39,7 @@ on:
       - 'android/**'
       - 'mobile/**'
       - 'tunnel/install-server.sh'
+      - 'tunnel/first_hop.py'
       - '.github/workflows/android.yml'
   workflow_dispatch:
     inputs:
@@ -123,6 +125,11 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           mobile/build-android.sh
 
+      # Checked against its digest, and kept out of the repo. Its source goes
+      # beside the APK on the release page (release.yml).
+      - name: the program for Through Cloudflare
+        run: python3 tunnel/first_hop.py android
+
       # Gradle's own -Xmx8G is written for a desktop with room to spare. A
       # runner has 16 GB for everything at once, so the daemon is told to want
       # less here - the user-home file wins over the project's.
@@ -175,6 +182,15 @@ jobs:
           else
             echo "path=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Through Cloudflare is in it, as published
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk" && cd "$RUNNER_TEMP/apk"
+          unzip -q "$GITHUB_WORKSPACE/${{ steps.apk.outputs.path }}" 'lib/*/libfirsthop.so' 'assets/licences/*'
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cmp "lib/$abi/libfirsthop.so" "$GITHUB_WORKSPACE/android/app/first-hop/lib/$abi/libfirsthop.so"
+          done
+          test -s assets/licences/first-hop-LICENSE.txt
 
       - uses: actions/upload-artifact@v4
         with:

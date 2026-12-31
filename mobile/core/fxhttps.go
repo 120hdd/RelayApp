@@ -48,8 +48,30 @@ func fxFetch(ctx context.Context, host, url, method string, headers map[string]s
 		return Fetch(ctx, host, url, method, headers, body, timeout)
 	}
 
+	w := LiveWay()
+	if w != nil {
+		status, got, err := fxAskBy(ctx, do, w, host, method, url, headers, body, timeout)
+		if err != nil {
+			err = errors.New("through the connection that is up: " + err.Error())
+		}
+		return status, got, err
+	}
+	wakeHop()
+	// The person's own proxy first, and the line if it does not carry it.
+	if up := UpstreamWay(); up != nil {
+		if status, got, err := fxAskBy(ctx, do, up, host, method, url, headers, body, timeout); err == nil {
+			return status, got, nil
+		}
+	}
+	return fxAskBy(ctx, do, nil, host, method, url, headers, body, timeout)
+}
+
+// fxAskBy is that call sent by one way: w, or the line when it is nil.
+func fxAskBy(ctx context.Context, do FxHTTPS, w Way, host, method, url string,
+	headers map[string]string, body []byte, timeout time.Duration) (int, []byte, error) {
+
 	proxy := ""
-	if w := LiveWay(); w != nil {
+	if w != nil {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			return 0, nil, err
@@ -62,12 +84,8 @@ func fxFetch(ctx context.Context, host, url, method string, headers map[string]s
 		defer p.Close()
 		proxy = ln.Addr().String()
 	}
-
 	status, got, err := do(ctx, method, url, headers, body, proxy, timeout)
 	if err != nil {
-		if proxy != "" {
-			return 0, nil, errors.New("through the connection that is up: " + err.Error())
-		}
 		return 0, nil, err
 	}
 	if !looksJSON(got) {
@@ -84,7 +102,7 @@ func (b wayBackend) Open(target string, timeout time.Duration) (net.Conn, []byte
 	return b.w.Open(target, timeout)
 }
 
-func (wayBackend) Straight(string) bool { return false }
+func (wayBackend) Decide(string) (Act, string) { return ToExit, "" }
 
 func (wayBackend) DialStraight(context.Context, string, time.Duration) (net.Conn, error) {
 	return nil, errors.New("nothing goes around the way out here")

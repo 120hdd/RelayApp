@@ -210,7 +210,7 @@ def test_a_dead_proxy_is_its_own_failure():
     events = []
     stubbed_connect(a, events)
     a._upstream_via = lambda: ('127.0.0.1', 1)
-    main.pin.proxy_answer = lambda port, host=None: 'none'
+    main.pin.proxy_answer = lambda port, host=None, **k: 'none'
     a._engine.connect = lambda *x, **k: {'country': 'Germany'}
     a.connect('de')
     wait(a)
@@ -427,7 +427,9 @@ def test_a_relayed_switch_in_tunnel_mode_keeps_the_adapter():
             return True
 
         def same_config(self, port, **want):
-            calls.append(('same', want['keep'], want['carriers']))
+            # The first hop is let out beside whatever carries this one.
+            calls.append(('same', want['keep'], [
+                c for c in want['carriers'] if c != main.paths.first_hop_exe()]))
             return True
 
         def rewatch(self, pid):

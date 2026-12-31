@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/ERelay/ovpn-pin/mobile/core"
@@ -65,33 +66,19 @@ func (c *Client) TestReach(code string, timeoutMs, width int, check string, p Re
 		return refused("no-servers")
 	}
 
-	stop := make(chan struct{})
-	reachMu.Lock()
-	if reachStop != nil {
-		reachMu.Unlock()
+	stop, leave := takeReach()
+	if stop == nil {
 		return refused("busy")
 	}
-	reachStop = stop
-	reachMu.Unlock()
-	defer func() {
-		reachMu.Lock()
-		reachStop = nil
-		reachMu.Unlock()
-	}()
+	defer leave()
 
 	var progress core.ReachProgress
 	if p != nil {
 		progress = reachSaid{p.OnReach}
 	}
 
-	// From the relay: the server first, once. Without it a server that is
-	// down marks every exit in the list dead in the relay's store, for a
-	// fault that is not theirs.
-	if cfg, _ := relayVantage(); cfg != nil {
-		if _, err := TestServer(cfg, 15000); err != nil {
-			return refused("Your relay did not answer, so nothing could be tested through it: " +
-				err.Error())
-		}
+	if why := wayOut(); why != "" {
+		return refused(why)
 	}
 
 	tested, total, ok, refusedBy, cancelled, err := core.TestReach(
@@ -108,11 +95,53 @@ func (c *Client) TestReach(code string, timeoutMs, width int, check string, p Re
 		Refused   int  `json:"refused"`
 		Cancelled bool `json:"cancelled"`
 		Relay     bool `json:"relay"`
-	}{true, tested, total, ok, refusedBy, cancelled, core.VantageName() != ""})
+	}{true, tested, total, ok, refusedBy, cancelled, core.FromServer()})
 	if mErr != nil {
 		return refused(mErr.Error())
 	}
 	return string(b)
+}
+
+// takeReach is the one test's turn: what stops it, and what ends it. Nil when
+// there is one already.
+func takeReach() (stop chan struct{}, leave func()) {
+	reachMu.Lock()
+	defer reachMu.Unlock()
+	if reachStop != nil {
+		return nil, nil
+	}
+	stop = make(chan struct{})
+	reachStop = stop
+	return stop, func() {
+		reachMu.Lock()
+		// Another may have its turn since this one was cancelled.
+		if reachStop == stop {
+			reachStop = nil
+		}
+		reachMu.Unlock()
+	}
+}
+
+// wayOut is what is wrong with the way the exits are reached, or "".
+//
+// From the relay: the server first, once. Without it a server that is
+// down marks every exit in the list dead in the relay's store, for a
+// fault that is not theirs.
+func wayOut() string {
+	if cfg, _ := relayVantage(); cfg != nil {
+		if _, err := TestServer(cfg, 15000); err != nil {
+			return "Your relay did not answer, so nothing could be tested through it: " +
+				err.Error()
+		}
+	} else if err := core.NeedHop(); err != nil {
+		// The window has its own sentence for each of these.
+		return err.Error()
+	} else if err := CheckUpstream(5000); err != nil {
+		// The person's own proxy, the same: closed, it is not the servers.
+		return "Your proxy could not be used, so nothing was tested: " +
+			strings.TrimPrefix(err.Error(), "upstream-proxy: ") + "."
+	}
+	return ""
 }
 
 // CancelReach stops a run in flight. Safe when none is going.

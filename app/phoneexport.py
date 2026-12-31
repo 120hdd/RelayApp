@@ -61,16 +61,30 @@ def tag_for(name, ip):
     return name.split('.')[0] + '-' + ip
 
 
-def build(exits, interval='30m'):
+# The servers that answer with their name in the handshake and without it.
+# Which one carries depends on the line (NAMED_EXITS in core/ovpn-proxy.py).
+EITHER_WAY = ('.totallyacdn.com',)
+
+
+def either_way(name):
+    return (name or '').lower().rstrip('.').endswith(EITHER_WAY)
+
+
+def build(exits, interval='30m', named=False):
     """The config. `exits` is a list of dicts with ip, name (the exit's host
     name, which its certificate is checked against) and user/password: the
     phone dials each exit itself.
 
     The same file core/ovpn-mobile.py's build() writes without a tunnel: an
-    http-over-TLS outbound per exit with the name verified and never sent
+    http-over-TLS outbound per exit with the name verified and not sent
     (disable_sni), a urltest group over them, DoH to an address detoured
     through the group, a tun inbound, and UDP refused so QUIC falls back to
     TCP at once instead of timing out. See that file for why each is there.
+
+    `named` is whether Windscribe's servers are called by their name. Some
+    lines carry hardly any upload without it, others cut the handshake with
+    it, and a file has no second try in it, so the person chooses. Everybody
+    else's names are cut, and stay out whatever was chosen.
     """
     if not exits:
         raise Invalid('Choose at least one server.')
@@ -90,7 +104,7 @@ def build(exits, interval='30m'):
             'username': e['user'],
             'password': e['password'],
             'tls': {'enabled': True, 'server_name': e['name'],
-                    'disable_sni': True},
+                    'disable_sni': not (named and either_way(e['name']))},
         })
     return _profile(outs, tags, interval)
 

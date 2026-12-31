@@ -64,6 +64,9 @@ def test_version_file():
             assert build.version_string() == '1.4.0'
             os.environ['RELAY_VERSION'] = 'v1.5.0'
             assert build.version_string() == '1.5.0'
+            # Built by hand, the version is the one written in the checkout.
+            os.environ.pop('RELAY_VERSION')
+            assert build.version_string() == build.repo_version() != '0.0.0-dev'
     finally:
         build.WORK = old_work
         if old is None:

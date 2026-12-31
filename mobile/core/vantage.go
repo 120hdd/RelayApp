@@ -81,7 +81,20 @@ func ReachHerePath() string { return filepath.Join(StateDir(), "reach.json") }
 // LoadReachHere is this line's records, whatever the vantage.
 func LoadReachHere() map[string]ReachRec { return loadReachAt(ReachHerePath()) }
 
-// helloThrough is the ping, through the server: the time to the exit's TLS
+// ProxyVantage is the vantage while the person's own proxy is what the exits
+// are reached through (upstream.go): a store of its own, because an exit this
+// line blocks may answer there. It has no way to go with it, as every exit is
+// dialled through the proxy already.
+const ProxyVantage = "own-proxy"
+
+// HopVantage is the same for the first hop: a store the desktop's
+// engine.FIRST_HOP has the name of.
+const HopVantage = "first-hop"
+
+// FromServer is whether the vantage is the user's server.
+func FromServer() bool { return reachVia() != nil }
+
+// helloThrough is the ping, through the server or the person's own proxy: the time to the exit's TLS
 // answer. A tunnel's own opening says nothing - Shadowsocks has no answer at
 // all, and a CONNECT's 200 comes from the proxy before the exit is reached -
 // so the first thing that can only have come from the exit is its hello. As
@@ -89,7 +102,7 @@ func LoadReachHere() map[string]ReachRec { return loadReachAt(ReachHerePath()) }
 func helloThrough(via Way, at, name string, timeout time.Duration) error {
 	conn, early, err := via.Open(at, timeout)
 	if err != nil {
-		return fmt.Errorf("your relay did not open the way: %w", err)
+		return fmt.Errorf("the way to it did not open: %w", err)
 	}
 	if len(early) > 0 {
 		conn = &earlyConn{Conn: conn, early: early}
@@ -98,7 +111,7 @@ func helloThrough(via Way, at, name string, timeout time.Duration) error {
 	_ = c.SetDeadline(time.Now().Add(timeout))
 	err = c.Handshake()
 	c.Close()
-	return atServer(err)
+	return err
 }
 
 // atServer words what failed past the server as the server's: an exit that

@@ -52,6 +52,9 @@ object AppFiles {
     /** Proton VPN's proxy login, which is replaced every ten minutes. */
     fun protonAuth(ctx: Context) = File(root(ctx), "auth-proton")
 
+    /** What TunnelBear's servers take: one token, on both lines. */
+    fun tunnelbearAuth(ctx: Context) = File(root(ctx), "auth-tunnelbear")
+
     /**
      * Tell the core where everything is, and make the folders.
      *

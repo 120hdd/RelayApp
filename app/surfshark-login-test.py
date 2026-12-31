@@ -122,8 +122,10 @@ def main_():
           pending['url'] == 'https://surfshark.com/login-code?login-code=AB12CD')
     check('the hash that collects the sign-in is not in the address',
           pending['hash'] not in pending['url'])
+    # Read twice in one tick of the clock, (now + 300) - now can come out a hair
+    # over 300: Windows ticks every 15 ms, and this failed there now and then.
     check('and it knows when the code runs out',
-          290 < pending['expires'] - time.monotonic() <= 300)
+          290 < pending['expires'] - time.monotonic() < 300.01)
     for name, answer, want in (
             ('404 is not yet', (404, {}), None),
             ('200 is a token', (200, {'token': 't'}), {'token': 't', 'otp': False}),

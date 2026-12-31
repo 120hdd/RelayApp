@@ -4,7 +4,7 @@
 
 [English](README.md) · [فارسی](README.fa.md)
 
-Relay gets your Surfshark, Windscribe, NordVPN, Proton VPN or Firefox VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
+Relay gets your Surfshark, Windscribe, NordVPN, Proton VPN, TunnelBear or Firefox VPN account connected on a censored internet line, where the provider's own app fails. It does not sell VPN service: you bring the account.
 
 **[Download the newest version](https://github.com/120hdd/RelayApp/releases/latest)** for Windows, Android, Android TV or Ubuntu. All of them are on that one page.
 
@@ -43,6 +43,7 @@ Any one of these is enough.
 - **Windscribe:** your username (not your email) and password. It may show a small puzzle to prove you are human, and asks for your two-factor code if you have one. Free accounts work too, with fewer servers and a monthly data limit.
 - **NordVPN:** a window opens with NordVPN's own login page, and you sign in there.
 - **Proton VPN:** your Proton username or email, and its password. Proton asks you to solve a captcha, inside the app, and for your two-factor code if you have one. A free account gets Proton's free servers, in a handful of countries; a paid one gets all the others.
+- **TunnelBear:** your email and password, and your two-step code if you have one. Free accounts work too, with a monthly data limit.
 - **Firefox VPN:** your Firefox account, on Mozilla's own page. It is free, with 50 GB a month, and carries web pages only.
 
 On a TV you don't type any of this: the accounts [come from your phone](#on-a-tv).
@@ -100,11 +101,13 @@ To point Telegram Desktop at Relay by hand, choose **SOCKS5**, address `127.0.0.
 
 - **Block internet if it drops**, the kill switch (under Routing, on by default): if the connection drops, your internet is blocked so your real address doesn't leak.
 - **Internet only through Relay** (off by default): a stricter version. With it on, you have no internet at all unless Relay is connected, even after a restart. If you are not sure you need it, you don't.
-- **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Turning it on also turns on Leak protection, so your internet provider is not asked about the sites you open.
+- **Iranian sites direct** (on by default, under **Settings → Routing**): Iranian sites use your normal connection and everything else uses the VPN. Setting it to **Direct** also turns on Leak protection, so your internet provider is not asked about the sites you open.
+- **A rule for each program or site** (**Settings → Routing**): each one is set to **Relay**, **Direct** (your own connection) or **Blocked**. **Everything else** says where the rest goes. Torrent programs have a rule of their own: set to Direct, the other people in a torrent see your real address.
+- **Block ads and trackers** (off by default, under **Settings → Routing**): blocks known ad and tracker addresses. Ads inside YouTube and Instagram stay, because they come from the same place as the videos. If a page breaks, open **What went where → Blocked** and press **Allow** next to the address it needs.
 - **Share this connection:** lets a phone or laptop on the same Wi-Fi use your computer's connection. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Multi connection:** several servers at once, each on its own port. For example, one browser in Germany and another in the Netherlands.
 - **Connect when Relay opens** (off by default, in **Settings**, also on Android): Relay connects to the last place you picked as soon as you open it.
-- **Desktop widget** (off by default, in **Settings → Window**): a small card with the country's flag that stays over your other windows. Press the flag to connect or disconnect.
+- **Desktop widget** (off by default, in **Settings → Window**): a small card with the country's flag that sits on your desktop, under your windows. Press the flag to connect or disconnect.
 - **Leak protection** stops your browser from quietly revealing your real address. **Geo spoof** sets Windows' time zone to match the country you are connected to.
 
 When a new version is out, an **Update** button appears at the top of the window.
@@ -117,7 +120,9 @@ On an Android phone there is a log as well: the pulse icon at the top, then **Lo
 
 - Try another country.
 - With Surfshark, if you pasted the login, make sure it was the Service credentials and not your email.
-- If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), enter its port under **Settings → Proxy → Your own proxy**.
+- If signing in or downloading the server list fails, check that your other VPN is on. If it is one that only provides a proxy (v2rayN, for example), choose **Proxy** under **Settings → Proxy → Your own proxy**, pick its type (HTTP or SOCKS5) and enter its port.
+- If the servers themselves are blocked but your other proxy works, set **Use it for** to **Servers too** in the same place. Relay then reaches the servers through it.
+- No other proxy? Turn on **Settings → Proxy → Through Cloudflare**. Relay then reaches the servers through Cloudflare's WARP, and your line sees only Cloudflare. It also helps some lines that connect but upload nothing. Relay offers it by itself when a network seems to block the servers. The first time, it registers your PC with Cloudflare, so if your line blocks that too, connect with it once while another VPN is on. Leave it off where connecting already works: it adds a second tunnel.
 
 ### If your whole internet is stuck off
 
@@ -145,10 +150,14 @@ Tap **Change** to pick another country.
 
 ### Useful settings
 
-- **Iranian apps direct:** under **Settings → Routing**, set Split tunnel to **Except these** and turn on **Iranian sites and apps**. Banking, ride-hailing and similar apps dislike VPNs, and this lets them use your normal connection. You can add any other app by hand.
+- **Iranian apps direct:** under **Settings → Routing**, set **Iranian sites and apps** to **Direct**. Banking, ride-hailing and similar apps dislike VPNs, and this lets them use your normal connection.
+- **A rule for each app or site**, in the same place: **Relay**, **Direct** or **Blocked**. Blocking an app takes Android 10 or newer.
+- **Block ads and trackers** (off by default), in the same place. It covers what goes through Relay, not an app set to Direct. Ads inside YouTube and Instagram stay. If a page breaks, open **What went where → Blocked** and press **Allow**.
 - **If the connection drops:** under **Routing**, the **If it drops** section takes you to Android's own VPN settings. Turn on **Always-on VPN** and **Block connections without VPN**, so the phone never goes online without Relay.
 - **Share this connection:** other devices can use your phone's VPN over Wi-Fi or hotspot. [What to type on the other device](#borrow-the-connection-over-wi-fi).
 - **Geo spoof:** moves your phone's location to the country you are connected to. You have to select Relay once as the mock location app in Developer options; the app walks you there.
+- **Your own proxy:** if your line blocks the servers but another app gets through (PattNG or v2rayNG, for example), Relay can go through that app. Set it to proxy only, not VPN. Then in **Settings → Your own proxy** pick its type (SOCKS5 or HTTP), enter its port, press **Test** and turn it on. Relay finds that app and keeps it out of its own tunnel by itself. It does not work together with Android's **Block connections without VPN**.
+- **Through Cloudflare** (off by default): if your line blocks the servers, Relay can reach them through Cloudflare's WARP, with no other app. Relay offers it by itself when a network seems to block the servers, or connects but uploads nothing. The first time, it registers your phone with Cloudflare. It is not there on a TV.
 - **Widget:** add Relay's widget to your home screen and press the flag to connect or disconnect.
 
 When a new version is out, an **Update** button appears on the home screen.
@@ -159,7 +168,7 @@ The same APK runs on Android TV, Google TV, TV boxes and Fire TV, from Android 7
 
 1. Put the `.apk` on the TV: with a USB stick and a file manager, or with an app such as **Downloader** or **Send Files to TV**. The TV asks once to allow installing from that app.
 2. Set up Relay on your phone first. Then open Relay on the TV; it shows a code.
-3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send. Proton VPN asks you to sign in once more on the phone, for the TV.
+3. On the same Wi-Fi, point the phone's camera at the code and open the link. Relay on the phone asks which accounts to send. Proton VPN and TunnelBear ask you to sign in once more on the phone, for the TV.
 4. Not on the same Wi-Fi? Press **Not on the same Wi-Fi** on the TV, then on the phone open **Settings → Link a TV** and scan. The phone joins the TV's own Wi-Fi for a moment. Before Android 10 you join it by hand, with the name and password the TV shows.
 5. Press **See the servers**. **OK** on a country, a city or a server connects to it. **Right** opens a country's cities, then a city's servers.
 
@@ -193,7 +202,7 @@ The first run and connecting are the same as [on Windows](#first-run).
 
 - **Proxy** sets Ubuntu's own proxy setting. On Xfce, Chrome and its relatives do not look at it, and KDE keeps its proxy somewhere else: use **Tunnel** there.
 - **Tunnel** asks for your password when it connects.
-- **Internet only through Relay** and **Time the servers properly** are not there yet.
+- **Internet only through Relay** is not there yet.
 - Without a graphics card, in a virtual machine for one, the moving parts of the window are drawn more simply.
 
 ### From the terminal
@@ -326,5 +335,7 @@ From the Linux terminal, see [the proxy and your own tunnel](linux/README.md#the
 - [Desktop app internals and building it](app/README.md)
 - [Linux from the terminal](linux/README.md)
 - [Privacy](PRIVACY.md)
+- **Through Cloudflare** runs [Aether](https://github.com/CluvexStudio/Aether), a separate program by CluvexStudio under the AGPL-3.0, unmodified. Its licence comes with Relay, and its source is attached to each release.
+- The list of ads and trackers is [HaGeZi's Multi Light](https://github.com/hagezi/dns-blocklists), under the [GPL 3.0](lists/ads-LICENSE.txt)
 - [Cloudflare / Patt diagnostic](docs/patt-diagnostic.md), an isolated Xray experiment
 - [PattN reference A/B diagnostic](docs/patt-reference-ab.md), which compares the PattN Xray engine with official Xray

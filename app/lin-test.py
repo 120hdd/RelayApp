@@ -118,8 +118,11 @@ class Config(unittest.TestCase):
     def test_linuxify(self):
         made = tun.build_config(8877, ['1.2.3.4'], ['/usr/lib/relay/bin/relay-python'],
                                 ['/usr/bin/xray'],
-                                split_rules={'mode': 'bypass', 'apps': ['telegram'],
-                                             'guardUdp': ['firefox']})
+                                split_rules=dict(split.rules({
+                                    'iran': 'relay', 'torrents': 'block',
+                                    'apps': {'telegram': 'line', 'curl': 'relay'},
+                                    'sites': {'a.example': 'block', 'b.a.example': 'line'}}),
+                                    guardUdp=['firefox']))
         same = json.dumps(made)
         out = tunnel.linuxify(made)
         self.assertEqual(json.dumps(made), same)     # the one given is not touched
@@ -181,6 +184,30 @@ class Hold(unittest.TestCase):
                 self.assertIn(n, root_helper.RULES)
                 self.assertLess(n, tunnel.FIRST_RULE)
 
+    def test_first_hop_goes_round(self):
+        rules = root_helper.hop_rules()
+        for r in rules:
+            n = int(r[r.index('priority') + 1])
+            self.assertIn(n, root_helper.RULES)
+            self.assertLess(n, tunnel.FIRST_RULE)
+        # Where sites are too, no port a site or a lookup answers on.
+        self.assertEqual([r[r.index('dport') + 1] for r in rules
+                          if root_helper.WARP_AMONG_SITES in r],
+                         ['54-442', '444-65534'])
+
+    def test_either_key_means_the_hop(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(tunnel.paths, 'STATE_DIR', d), \
+                mock.patch.object(tunnel.paths, 'first_hop_exe', lambda: 'x'), \
+                mock.patch.object(tun, 'Tun', tunnel.Tun):   # as installed
+            os.makedirs(os.path.join(d, 'first-hop'))
+            self.assertFalse(tunnel.hop_used())
+            before = tunnel.Tun.fingerprint(8877)
+            open(os.path.join(d, 'first-hop', 'key-masque.toml'), 'w').close()
+            self.assertTrue(tunnel.hop_used())
+            self.assertNotEqual(before, tunnel.Tun.fingerprint(8877))
+            self.assertEqual(before + '+hop', tunnel.Tun.fingerprint(8877))
+
     def test_rules(self):
         text = root_helper.hold_rules(['8.8.4.4', '8.8.4.4', '10.0.0.9', 'x; flush',
                                        '::1'])
@@ -190,6 +217,14 @@ class Hold(unittest.TestCase):
         self.assertLess(text.index('dport 53 drop'), text.index('192.168.0.0/16'))
         self.assertIn('policy drop', text)
         self.assertNotIn('tcp accept', root_helper.hold_rules([]))
+        # The first hop's way back, and only where it is used: WARP's range,
+        # still without DNS, and never one the request names.
+        self.assertNotIn('162.159.', text)
+        hop = root_helper.hold_rules(['8.8.4.4'], True)
+        self.assertIn('ip daddr 162.159.192.0/21 meta l4proto { tcp, udp } accept',
+                      hop)
+        self.assertIn('ip daddr 188.114.96.0/22 udp dport != 443 accept', hop)
+        self.assertLess(hop.index('udp dport 53 drop'), hop.index('162.159.'))
 
 
 class Watching(unittest.TestCase):
@@ -219,7 +254,7 @@ class Watching(unittest.TestCase):
         real = os.path.exists
         fakes = dict(start_box=lambda *a: 4242, run=lambda *a, **k: (0, ''),
                      alive=lambda pid: self.life.get(pid),
-                     hold=lambda e: self.held.append(e) or '', release=lambda: '',
+                     hold=lambda e, hop: self.held.append(e) or '', release=lambda: '',
                      Root=lambda a: mock.MagicMock())
         with mock.patch.multiple(root_helper, **fakes), \
                 mock.patch.object(root_helper.time, 'sleep', sleep), \

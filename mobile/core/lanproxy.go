@@ -38,7 +38,7 @@ import (
 // plain net.Dial from here would leave by the bare line, to the very place
 // the sharing was turned on to avoid, and it would work, which is the
 // dangerous part: nothing would look wrong. The only exception is the one
-// split tunnelling makes for the phone itself, taken by the same rules and
+// the rules make for the phone itself, taken by the same ones and
 // dialled the same way (protected, see dialControl) so a shared device
 // behaves like the phone it borrows.
 //
@@ -54,9 +54,10 @@ type LANBackend interface {
 	// Open is one connection through the way out that is carrying now, with
 	// whatever arrived behind the answer. Counted towards that way's health.
 	Open(target string, timeout time.Duration) (net.Conn, []byte, error)
-	// Straight is whether split tunnelling sends this destination around the
-	// way out, on the phone's own line. host is a name or an address.
-	Straight(host string) bool
+	// Decide is what the rules say of this destination: through the way out,
+	// around it on the phone's own line, or nowhere. host is a name or an
+	// address.
+	Decide(host string) (act Act, why string)
 	// DialStraight is one connection on the phone's own line.
 	DialStraight(ctx context.Context, target string, timeout time.Duration) (net.Conn, error)
 	// Hosts is where connections are counted; nil is allowed.
@@ -90,6 +91,9 @@ type LANProxy struct {
 
 	live atomic.Int32
 	wg   sync.WaitGroup
+
+	// What its clients have sent and been sent since it started.
+	up, down atomic.Int64
 }
 
 // NewLANProxy builds one that is not listening yet. Without guests it cannot
@@ -156,6 +160,10 @@ func (p *LANProxy) Port() int {
 
 // Clients is how many connections are being carried right now.
 func (p *LANProxy) Clients() int { return int(p.live.Load()) }
+
+// Moved is how many bytes its clients have sent and been sent since it
+// started, the few of the proxy's own handshake with them included.
+func (p *LANProxy) Moved() (up, down int64) { return p.up.Load(), p.down.Load() }
 
 // Close stops listening and closes every connection in flight. Safe to call
 // twice. Waits for the goroutines to finish, which they do promptly: every
@@ -316,21 +324,27 @@ func LocalAddrs() []string {
 type idleConn struct {
 	net.Conn
 	d atomic.Int64
+
+	in, out *atomic.Int64 // bytes read and written are added here
 }
 
 func (c *idleConn) Read(b []byte) (int, error) {
 	_ = c.Conn.SetDeadline(time.Now().Add(time.Duration(c.d.Load())))
-	return c.Conn.Read(b)
+	n, err := c.Conn.Read(b)
+	c.in.Add(int64(n))
+	return n, err
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.Conn.SetDeadline(time.Now().Add(time.Duration(c.d.Load())))
-	return c.Conn.Write(b)
+	n, err := c.Conn.Write(b)
+	c.out.Add(int64(n))
+	return n, err
 }
 
 // serve is one client, start to finish.
 func (p *LANProxy) serve(raw net.Conn, clientIP string) {
-	conn := &idleConn{Conn: raw}
+	conn := &idleConn{Conn: raw, in: &p.up, out: &p.down}
 	conn.d.Store(int64(lanHandshake))
 	if !p.track(conn) {
 		raw.Close()
@@ -374,7 +388,7 @@ func (p *LANProxy) admit(conn *idleConn, kind string) bool {
 
 // dial opens the far side of one client connection, the way the phone's own
 // apps' connections are opened: through the way out, or around it when
-// split tunnelling says so. Counted before the dial, for the reason carry
+// the rules say so. Counted before the dial, for the reason carry
 // gives: a destination that refuses should still appear in the list.
 func (p *LANProxy) dial(target, clientIP string) (net.Conn, []byte, *hostRow, error) {
 	host, _, err := net.SplitHostPort(target)
@@ -382,12 +396,17 @@ func (p *LANProxy) dial(target, clientIP string) (net.Conn, []byte, *hostRow, er
 		return nil, nil, nil, err
 	}
 	hosts := p.be.Hosts()
+	act, why := p.be.Decide(host)
+	if act == Blocked {
+		hosts.block(host, "LAN "+clientIP, false)
+		return nil, nil, nil, errors.New(why)
+	}
 	row := hosts.opened(target, "", "LAN "+clientIP)
 	var (
 		up    net.Conn
 		spare []byte
 	)
-	if p.be.Straight(host) {
+	if act == ToLine {
 		up, err = p.be.DialStraight(context.Background(), target, lanDialTimeout)
 		if err == nil {
 			hosts.straight(row)

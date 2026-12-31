@@ -299,7 +299,7 @@ def config_address(folder, name):
     return m.group(1) if m else None
 
 
-def landlords(folder):
+def landlords(folder, only=None):
     """Who the configs in a folder are rented from, biggest first.
 
     Returns the groups and how many could not be traced. The untraced number
@@ -310,6 +310,8 @@ def landlords(folder):
     cache = owner_cache()
     groups, unknown = {}, 0
     for name in configs_in(folder):
+        if only is not None and name not in only:
+            continue
         found = cache.get(config_address(folder, name) or '')
         if not found:
             unknown += 1
@@ -328,7 +330,7 @@ def landlords(folder):
     return ordered, unknown
 
 
-def selected_names(folder, scope='all', chosen=None, first=0):
+def selected_names(folder, scope='all', chosen=None, first=0, only=None):
     """Which servers a given set of choices actually comes to.
 
     The same grouping the sweep does. It used to count the groups and throw
@@ -337,7 +339,7 @@ def selected_names(folder, scope='all', chosen=None, first=0):
     the moment a route arrived that measures the exits from in here.
 
     The first of each group in name order, so two runs of the same choices
-    cover the same servers.
+    cover the same servers. `only` leaves out what is not in it.
     """
     if scope not in SCOPES:
         scope = 'all'
@@ -345,6 +347,8 @@ def selected_names(folder, scope='all', chosen=None, first=0):
     wanted = set(chosen or [])
     seen, picked = set(), []
     for name in configs_in(folder):
+        if only is not None and name not in only:
+            continue
         owner = format_owner(cache.get(config_address(folder, name) or ''))
         if wanted and owner not in wanted:
             continue
@@ -367,7 +371,7 @@ def selected_names(folder, scope='all', chosen=None, first=0):
     return picked[:first] if first else picked
 
 
-def selection(folder, scope='all', chosen=None, first=0):
+def selection(folder, scope='all', chosen=None, first=0, only=None):
     """How many that comes to.
 
     The whole reason the choices are worth making. "Two hundred and
@@ -375,7 +379,7 @@ def selection(folder, scope='all', chosen=None, first=0):
     the difference has to be visible before the UAC prompt rather than after
     it.
     """
-    return len(selected_names(folder, scope, chosen, first))
+    return len(selected_names(folder, scope, chosen, first, only))
 
 
 def site_folders():
@@ -621,6 +625,10 @@ def _ps_array(values):
 class Sweep:
     """One sweep at a time, and always able to say what it is doing."""
 
+    # Whether it signs in to the servers itself (signtest.py) rather than
+    # connecting each one for real, which takes this PC's connection with it.
+    signs_in = False
+
     def __init__(self):
         self.lock = threading.Lock()
         self.thread = None
@@ -630,6 +638,17 @@ class Sweep:
         self.error = None
         self.into = None
         self.sites = []
+        self.engine = None
+        self.places = {}             # file -> its country and city, to show
+
+    def offered(self, engine):
+        """The servers there are to choose from, or None for every one in
+        the folder: openvpn needs no proxy, so it times them all."""
+        return None
+
+    def minutes(self, engine, names, sites):
+        """What timing those servers would take."""
+        return estimate_minutes(len(names), sites)
 
     #-- before it starts --------------------------------------------------
 
@@ -690,22 +709,27 @@ class Sweep:
              first=0, ask_windows=True, through='provider'):
         folder = folder or engine.folder
         named = clean_sites(sites)
-        companies, untraced = landlords(folder)
+        only = self.offered(engine)
+        companies, untraced = landlords(folder, only)
         # Only the ones still in this folder: a company chosen last week whose
         # addresses are all gone would otherwise sit selected and silently
         # narrow the sweep to nothing.
         known = {c['name'] for c in companies}
         chosen = [c for c in (chosen or []) if c in known]
-        count = selection(folder, scope, chosen, first)
+        scope = scope if scope in SCOPES else 'all'
+        names = {s: selected_names(folder, s, chosen, first, only)
+                 for s in SCOPES}
+        count = len(names[scope])
         return {'folder': folder,
                 'into': engine.folder,
-                'total': len(configs_in(folder)),
+                'total': len(configs_in(folder) if only is None else only),
                 'count': count,
                 # Each named site is another request per exit, on a connection
                 # that has just come up. Measured against the sweep's own
                 # quarter-minute, that is roughly a fifth of one each.
-                'minutes': estimate_minutes(count, len(named), through),
+                'minutes': self.minutes(engine, names[scope], len(named)),
                 'sites': named,
+                'drops': not self.signs_in,
                 'route': through if through in ROUTES else 'provider',
                 # What each route would cost, for the same reason the scope
                 # counts are here: the price of the other choice belongs next
@@ -714,12 +738,15 @@ class Sweep:
                                  for r in ROUTES},
                 'siteTestDir': sitetest_dir(),
                 'siteFolders': site_folders(),
-                'scope': scope if scope in SCOPES else 'all',
+                'scope': scope,
                 # What each of the other choices would come to, so the cost of
                 # changing your mind is on screen next to the choice rather
                 # than one click away behind it.
-                'scopeCounts': {s: selection(folder, s, chosen, first)
-                                for s in SCOPES},
+                'scopeCounts': {s: len(names[s]) for s in SCOPES},
+                'scopeMinutes': {s: self.minutes(engine, names[s], len(named))
+                                 for s in SCOPES},
+                # Of the companies chosen, how many there are in all.
+                'pool': len(names['all']),
                 'companies': companies,
                 'chosen': chosen,
                 'untraced': untraced,
@@ -744,7 +771,9 @@ class Sweep:
 
             named = clean_sites(sites)
             chosen = list(chosen or [])
-            total = selection(folder, scope, chosen, first)
+            names = selected_names(folder, scope, chosen, first,
+                                   self.offered(engine))
+            total = len(names)
             if not total:
                 return {'ok': False,
                         'error': 'Those choices leave no servers to test.'}
@@ -755,6 +784,11 @@ class Sweep:
             self.error = None
             self.into = engine.folder
             self.sites = named
+            self.engine = engine
+            try:
+                self.places = engine.places(folder)
+            except Exception:
+                self.places = {}
             # The stop file is how the elevated run is asked to stop and it
             # Left behind by a cancelled
             # run, it would stop the next one before its first row.
@@ -769,7 +803,7 @@ class Sweep:
                 daemon=True)
             self.thread.start()
         return {'ok': True, 'count': total, 'sites': named, 'route': through,
-                'minutes': estimate_minutes(total, len(named), through)}
+                'minutes': self.minutes(engine, names, len(named))}
 
     def cancel(self):
         if self.state != 'running':
@@ -1023,7 +1057,7 @@ class Sweep:
                 detail=None):
         row = {'name': name, 'outcome': outcome, 'seconds': seconds,
                'kept': kept, 'detail': detail, 'verdict': None, 'exit': None,
-               'sites': []}
+               'sites': [], **self.places.get(name, {})}
         self.results.append(row)
         emit({'phase': 'result', **row})
 

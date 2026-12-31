@@ -57,12 +57,6 @@ def install(Api, Tray, WidgetApi, webview):
                 names.append(name)
         return {'apps': names}
 
-    def runningApps(self):
-        try:
-            return {'apps': host.running_apps()}
-        except OSError as e:
-            return {'apps': [], 'error': str(e)[:200]}
-
     def clipboard():
         from gi.repository import Gdk, Gtk
         return Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
@@ -106,8 +100,7 @@ def install(Api, Tray, WidgetApi, webview):
     def startWindowDrag(self):
         gtkwin.start_drag(self._hwnd())
 
-    Api.resetNetwork, Api.pickApps, Api.runningApps = (
-        resetNetwork, pickApps, runningApps)
+    Api.resetNetwork, Api.pickApps = resetNetwork, pickApps
     Api.copy, Api.paste = copy, paste
     Api.showExport, Api.openPlace = showExport, openPlace
     Api.startWindowDrag = startWindowDrag

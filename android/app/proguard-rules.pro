@@ -12,6 +12,7 @@
 -keep class * implements relay.PinProgress { *; }
 -keep class * implements relay.FirefoxHTTPS { *; }
 -keep class * implements relay.HelperLogins { *; }
+-keep class * implements relay.HopRunner { *; }
 
 # Stack traces that still say where they came from.
 -keepattributes SourceFile,LineNumberTable

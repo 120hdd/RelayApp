@@ -1,0 +1,20 @@
+# Android package names of BitTorrent clients, for the Torrent apps rule. By
+# app rather than by looking for the protocol: most clients encrypt what they
+# say to each other, and what is not recognised would go the other way.
+#
+# Written by hand, each from the app's own page on Google Play or F-Droid
+# (2026-12-30). A name that is not installed costs nothing; a name that
+# belongs to something else would, so nothing goes in on a guess.
+
+com.bittorrent.client
+com.bittorrent.client.pro
+com.utorrent.client
+com.utorrent.client.pro
+com.delphicoder.flud
+com.delphicoder.flud.paid
+org.proninyaroslav.libretorrent
+com.biglybt.android.client
+hu.tagsoft.ttorrent.lite
+hu.tagsoft.ttorrent.noads
+in.gopalakrishnareddy.torrent
+intelligems.torrdroid

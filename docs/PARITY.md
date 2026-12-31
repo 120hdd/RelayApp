@@ -20,8 +20,9 @@ changes a feature updates its row.
 | Own server set up from one pasted key (relay://…) | yes | yes | printed by install-server.sh, kept in /etc/relay/key; carries the pin, both passwords, Shadowsocks and the TLS port when it is not 443 (--port) |
 | Shadowsocks straight to your own server's address | yes | yes | the server's port exits there, the next port goes through the exit-chain (server + exit); Windows via gost, Android in the Go core |
 | Way out chosen from a dropdown, not a three-way strip | yes | yes | three labels side by side did not fit narrow phones |
-| Split tunnel: all except a list, or only a list | yes | yes | sites, addresses and ranges; Windows: sing-box rules with the adapter, the worker with the proxy setting; Android: the Go core, UDP included for what goes around |
-| Per-app routing | yes | yes | Windows by exe name (with the proxy setting, only programs that use it); Android by package, through VpnService |
+| A rule for each site: Relay, Direct, Blocked, Off | yes | yes | sites, addresses and ranges; Windows: sing-box rules with the adapter, the worker with the proxy setting; Android: the Go core, UDP included for what goes around; lists/rule-cases.json is what all of them answer alike |
+| A rule for each app, and one for torrent apps | yes | yes | Windows by exe name (with the proxy setting, only programs that use it); Android by package, through VpnService, blocking from Android 10 on; on Android a blocked site stays open in an app set to Direct |
+| Ads and trackers blocked | yes | yes | HaGeZi's Multi Light (lists/ads.py), off by default; blocked rows with Allow in What went where |
 | Iran preset: sites, address ranges, apps | yes | yes | lists/ - ranges from RIPE NCC via lists/update.py, the rest by hand; apps on Android only |
 | Configs for other devices (VLESS / VMess links, QR, several locations) | yes | yes | your own server only, installer from this version (--slots); each location pinned to the exit that uploads best, saved on the server |
 | Share this connection on Wi-Fi / hotspot (HTTP + SOCKS5 proxy for other devices) | yes | yes | private addresses only; Windows adds a Private-profile firewall rule (UAC), Android serves it from the Go core while connected |

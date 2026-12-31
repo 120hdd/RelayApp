@@ -214,6 +214,17 @@ def add_vendor(tree, cache):
                          t.extractfile(f'{SING_BOX_DIR}/LICENSE').read())
 
 
+def add_first_hop(tree, cache):
+    """The first hop's program (app/hop.py), with its licence: AGPL, and not
+    ours."""
+    sys.path.insert(0, os.path.join(ROOT, 'tunnel'))
+    import first_hop
+    program, licence, notices = first_hop.parts('linux', cache)
+    tree.add(f'{LIB}/first-hop', program, 0o755)
+    tree.add(f'usr/share/doc/relay-vpn/{first_hop.LICENCE}', licence)
+    tree.add(f'usr/share/doc/relay-vpn/{first_hop.NOTICES}', notices)
+
+
 def add_client(tree):
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, 'relay-tunnel')
@@ -281,13 +292,15 @@ def main():
     cache = (sys.argv[sys.argv.index('--cache') + 1] if '--cache' in sys.argv
              else os.path.join(ROOT, 'build', 'deb-cache'))
     version = newest_version()
-    package = f'{version}-{REVISION}'
+    # A ~ sorts before the release itself: 0.6.0 is then newer than its beta.
+    package = f'{version.replace("-", "~", 1)}-{REVISION}'
     when = int(os.environ.get('SOURCE_DATE_EPOCH') or time.time())
 
     tree = Tree()
     add_app(tree, version)
     add_vendor(tree, cache)
     add_client(tree)
+    add_first_hop(tree, cache)
     add_desktop(tree)
     for path, (data, _) in tree.files.items():
         if path.endswith('.py'):

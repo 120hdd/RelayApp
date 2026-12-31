@@ -2,16 +2,10 @@ package com.erelay.relay.ui
 
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -58,6 +51,7 @@ import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -133,7 +127,12 @@ fun RelayChip(state: RelayState, enabled: Boolean, host: String, onClick: () -> 
     Box(
         Modifier
             .height(34.dp)
-            .press(enabled, shape, sink = true, onClick = onClick)
+            // Switched, and not when it opens the panel that asks for a key.
+            .press(enabled, shape, sink = true, feel = when (state) {
+                RelayState.NOKEY -> null
+                RelayState.OFF -> HapticFeedbackType.ToggleOn
+                RelayState.ON -> HapticFeedbackType.ToggleOff
+            }, onClick = onClick)
             .clip(shape)
             .background(lerp(Color.Black.copy(alpha = 0.45f), Tone.mint.copy(alpha = 0.12f), fill))
             .drawWithContent {
@@ -222,51 +221,38 @@ private fun lerp(a: Color, b: Color, f: Float) = androidx.compose.ui.graphics.le
 @Composable
 fun RelayKeySheet(open: Boolean, core: RelayCore, onClose: () -> Unit, onSaved: (String) -> Unit,
                   onSetup: () -> Unit) {
-    AnimatedVisibility(open, enter = fadeIn(tween(200)), exit = fadeOut(tween(180))) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (Tone.light) 0.25f else 0.5f))
-            .tap(onClick = onClose))
-    }
-    AnimatedVisibility(
-        open,
-        enter = slideInVertically(tween(380, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f))) { it },
-        exit = slideOutVertically(tween(180)) { it },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        BackHandler(onBack = onClose)
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            val third = LocalConfiguration.current.screenHeightDp.dp / 3
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = third)
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(Tone.surface)
-                    .border(1.dp, Tone.wash.copy(alpha = 0.08f), RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .tap { }
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp),
-            ) {
-                Box(Modifier.align(Alignment.CenterHorizontally).size(36.dp, 4.dp).clip(CircleShape)
-                    .background(Tone.wash.copy(alpha = 0.16f)))
-                Spacer(Modifier.height(16.dp))
-                Text("Add your relay key", style = Type.title.copy(fontSize = 19.sp))
-                Spacer(Modifier.height(4.dp))
-                Text("Paste the key your relay server printed when it was set up.",
-                    style = Type.small.copy(color = Tone.textMuted))
-                Spacer(Modifier.height(14.dp))
-                KeyField(core, onSaved)
-                Spacer(Modifier.weight(1f, fill = false).heightIn(min = 16.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Tone.line))
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Don't have one? ", style = Type.small.copy(color = Tone.textMuted))
-                    Row(Modifier.tap(onClick = onSetup).padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("Set up a relay server", style = Type.small.copy(color = Tone.mint,
-                            fontWeight = FontWeight.W600))
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Glyph.chevRight, null, Modifier.size(13.dp), tint = Tone.mint)
-                    }
+    Tray(open, onClose, Color.Black.copy(alpha = if (Tone.light) 0.25f else 0.5f), Modifier.fillMaxWidth()) {
+        val third = LocalConfiguration.current.screenHeightDp.dp / 3
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = third)
+                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .background(Tone.surface)
+                .border(1.dp, Tone.wash.copy(alpha = 0.08f), RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp),
+        ) {
+            Box(Modifier.align(Alignment.CenterHorizontally).size(36.dp, 4.dp).clip(CircleShape)
+                .background(Tone.wash.copy(alpha = 0.16f)))
+            Spacer(Modifier.height(16.dp))
+            Text("Add your relay key", style = Type.title.copy(fontSize = 19.sp))
+            Spacer(Modifier.height(4.dp))
+            Text("Paste the key your relay server printed when it was set up.",
+                style = Type.small.copy(color = Tone.textMuted))
+            Spacer(Modifier.height(14.dp))
+            KeyField(core, onSaved)
+            Spacer(Modifier.weight(1f, fill = false).heightIn(min = 16.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Tone.line))
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Don't have one? ", style = Type.small.copy(color = Tone.textMuted))
+                Row(Modifier.tap(onClick = onSetup).padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Set up a relay server", style = Type.small.copy(color = Tone.mint,
+                        fontWeight = FontWeight.W600))
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Glyph.chevRight, null, Modifier.size(13.dp), tint = Tone.mint)
                 }
             }
         }
@@ -333,7 +319,7 @@ private fun KeyField(core: RelayCore, onSaved: (String) -> Unit) {
                 fontWeight = FontWeight.W700, color = if (can) Tone.tealInk else Tone.textOff))
         }
     }
-    said?.let { SaidLine(it.text, bad = !it.ok) }
+    SaidLine(said)
 }
 
 /**
@@ -351,7 +337,7 @@ fun RelayScreen(core: RelayCore, tunnel: TunnelPlan) {
     val on = way == Way.SERVER_EXIT
 
     SetCap("Your relay")
-    if (!tunnel.ready || replacing) {
+    Unfold(!tunnel.ready || replacing) {
         Pane {
             if (!tunnel.ready) {
                 Text("With a relay, Relay reaches the exit you pick through your own server. Uploads " +
@@ -381,7 +367,7 @@ fun RelayScreen(core: RelayCore, tunnel: TunnelPlan) {
                         style = Type.rowNote)
                 }
             }
-            said?.let { SaidLine(it.text, bad = !it.ok) }
+            SaidLine(said)
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 LinkButton(if (busy) "Testing…" else "Test now", Tone.mint, enabled = !busy) {
@@ -449,8 +435,9 @@ fun RelayScreen(core: RelayCore, tunnel: TunnelPlan) {
 }
 
 @Composable
-private fun LinkButton(text: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
-    Text(text, style = Type.small.copy(color = if (enabled) color else color.copy(alpha = 0.5f),
-        fontWeight = FontWeight.W600),
-        modifier = Modifier.tap(enabled, onClick).padding(vertical = 6.dp))
+internal fun LinkButton(text: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
+    Reworded(text, Modifier.tap(enabled, onClick).padding(vertical = 6.dp)) {
+        Text(it, style = Type.small.copy(color = if (enabled) color else color.copy(alpha = 0.5f),
+            fontWeight = FontWeight.W600))
+    }
 }

@@ -446,6 +446,8 @@ def test_race_says_why_and_learns():
                 raise OSError('timed out')
             e.ask_exit = one
             e.find_exit('tr', lambda p: None)
+            check('a race somebody won keeps nothing against the ones that failed in it',
+                  e.failures == [], str(e.failures))
             rec = e.reach().get(names[2], {})
             check('the winner is kept as answering, its old reason gone',
                   rec.get('ok') is True and not rec.get('why'), str(rec))

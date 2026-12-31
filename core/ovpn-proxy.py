@@ -54,9 +54,11 @@ import collections
 import concurrent.futures as cf
 import difflib
 import glob
+import gzip
 import ipaddress
 import json
 import os
+import queue
 import re
 import select
 import shutil
@@ -363,7 +365,8 @@ def read_auth(path):
 #------------------------------------------------------------------- upstream
 
 # A proxy of the person's own that every exit is reached through, as
-# (host, port), or None to dial exits straight from this line.
+# (host, port) for an HTTP one, (host, port, 'socks5') for the other kind, or
+# None to dial exits straight from this line.
 #
 # For a line that blocks the exits' addresses outright but leaves a tool
 # like v2rayN working: this one then asks that one to open the road, and
@@ -372,9 +375,51 @@ def read_auth(path):
 # without it. The proxy in between sees a TCP stream to an address and
 # nothing more.
 #
-# HTTP CONNECT only, because that is the port every one of those tools
-# serves without a password and the one the window's port check asks.
+# HTTP CONNECT or SOCKS5, without a password: the two ports those tools serve.
 VIA = None
+
+
+def _exactly(sock, n):
+    got = b''
+    while len(got) < n:
+        chunk = sock.recv(n - len(got))
+        if not chunk:
+            raise OSError('hung up')
+        got += chunk
+    return got
+
+
+def socks5_open(sock, host, port, where):
+    """Asks the SOCKS5 proxy on the other end of `sock` for host:port. Past
+    this the socket is a byte pipe to it. A name is sent as a name, for the
+    proxy to look up. Also what app/socksbridge.py goes by."""
+    try:
+        sock.sendall(b'\x05\x01\x00')
+        version, method = _exactly(sock, 2)
+        if version != 5:
+            raise OSError(f'the proxy {where} does not speak SOCKS5')
+        if method != 0:
+            raise OSError(f'the proxy {where} wants a password')
+        try:
+            to = b'\x01' + socket.inet_aton(host) if host.count('.') == 3 \
+                else b'\x04' + socket.inet_pton(socket.AF_INET6, host)
+        except OSError:
+            name = host.encode('idna')
+            to = b'\x03' + bytes([len(name)]) + name
+        sock.sendall(b'\x05\x01\x00' + to + port.to_bytes(2, 'big'))
+        _, reply, _, kind = _exactly(sock, 4)
+        if reply != 0:
+            raise OSError(f'the proxy {where} would not open the way '
+                          f'(SOCKS5 answer {reply})')
+        # The address it left from, which is nothing to us, but is in the way.
+        size = {1: 4, 4: 16}.get(kind)
+        _exactly(sock, (size if size else _exactly(sock, 1)[0]) + 2)
+    except OSError as e:
+        said = str(e)
+        if said.startswith('the proxy '):
+            raise
+        raise OSError(f'the proxy {where} did not finish SOCKS5 '
+                      f'({said})') from None
 
 
 def dial(ip, port, timeout=20, bind=None):
@@ -390,11 +435,14 @@ def dial(ip, port, timeout=20, bind=None):
             source_address=(bind, 0) if bind else None)
     where = f'{VIA[0]}:{VIA[1]}'
     try:
-        sock = socket.create_connection(VIA, timeout=timeout)
+        sock = socket.create_connection(VIA[:2], timeout=timeout)
     except OSError as e:
         raise OSError(f'the proxy {where} is not answering ({e})') from None
     try:
         sock.settimeout(timeout)
+        if VIA[2:] == ('socks5',):
+            socks5_open(sock, ip, port, where)
+            return sock
         sock.sendall(f'CONNECT {ip}:{port} HTTP/1.1\r\n'
                      f'Host: {ip}:{port}\r\n\r\n'.encode())
         head = b''
@@ -564,22 +612,168 @@ ISRG_ROOTS = (
 #     server's place ("HTTP/1.1 302 found", 10.10.34.35). With no SNI six
 #     servers out of six took a 128-512 KB upload in 0.4-0.7 s.
 #
-# So neither can be left out, and connect() does both. A file for a phone has
-# no second try in it, and a cut name there is no connection at all, so those
-# go on leaving it out (app/phoneexport.py).
+# So neither can be left out, and connect() does both, the name first: a line
+# that cuts it shows that at once, and one that needs it shows nothing until an
+# upload hangs. A file for a phone has no second try in it, so there the person
+# chooses, starting from what got through here last (app/phoneexport.py).
+# mobile/core/sayname.go does the same as this: change both together.
 NAMED_EXITS = ('.totallyacdn.com',)
-# How long a line that cut a name is dialled on without it before the name is
-# tried again, and how long a name may go unanswered before that counts as cut.
-UNNAMED_FOR = 300
+# How long a name may go unanswered before that counts as cut. Nobody waits
+# that long: after a few round trips the same exit is asked without its name
+# too, on a second connection, and the first of the two is used.
 NAMED_WAIT = 5
-# When that ends, by line: (local address, VIA). It is the line that cuts, so
-# what one exit found out holds for the next - Testing servers builds one Exit
-# per server, and each would otherwise walk into the same wall first.
-_unnamed_until = {}
+SECOND_ASK = (0.6, 1.5)
+# How long a line that cut a name is dialled without it before the name is
+# tried again, on a connection of its own that nobody waits for.
+NAME_AGAIN = (300, 900, 3600)
+
+
+class LineNames:
+    """What each line did with a name: (local address, VIA) -> what it said.
+
+    It is the line that cuts, so what one exit found out holds for the next -
+    Testing servers builds one Exit per server, and each would otherwise walk
+    into the same wall first.
+    """
+
+    CARRIES, CUTS = 'carries', 'cuts'
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.lines = {}
+        self._kept = (None, 0.0)
+
+    def ask(self, line):
+        """(what is known, whether the name is due another try there). The
+        second is true for one caller: the others go on meanwhile."""
+        with self.lock:
+            rec = self.lines.get(line)
+            if rec is None:
+                return None, False
+            due = rec['says'] == self.CUTS and time.monotonic() >= rec['again']
+            if due:
+                rec['again'] = time.monotonic() + 2 * NAMED_WAIT
+            return rec['says'], due
+
+    def carried(self, line):
+        with self.lock:
+            self.lines[line] = {'says': self.CARRIES, 'missed': 0}
+
+    def cut(self, line, host, why):
+        with self.lock:
+            rec = self.lines.get(line)
+            if rec and rec['says'] == self.CARRIES:
+                # It has carried names until now, so one that failed may be
+                # that one server's doing. Two in a row are the line's.
+                rec['missed'] += 1
+                if rec['missed'] < 2:
+                    return
+            fresh = not rec or rec['says'] != self.CUTS
+            step = 0 if fresh else min(rec['step'] + 1, len(NAME_AGAIN) - 1)
+            self.lines[line] = {'says': self.CUTS, 'step': step,
+                                'again': time.monotonic() + NAME_AGAIN[step]}
+        if fresh:
+            log('WARN', f'{host} is cut here when it is named ({why})'
+                        f' - going on without the name')
+
+    def used(self, line):
+        """Keeps how a connection was opened, for the phone file to start on.
+
+        Read again before it is written, because the window and the worker
+        both dial, and no more than once a minute while nothing changes."""
+        with self.lock:
+            rec = self.lines.get(line)
+            if rec is None:
+                return
+            sent = rec['says'] == self.CARRIES
+            kept, at = self._kept
+            if kept == sent and time.monotonic() - at < 60:
+                return
+            self._kept = (sent, time.monotonic())
+        if last_name_sent() == sent:
+            return
+        path = last_name_path()
+        tmp = f'{path}.{os.getpid()}'
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'sent': sent}, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+
+line_names = LineNames()
+
+
+def last_name_path():
+    return os.path.join(os.path.dirname(STATE_PATH), 'windscribe-name.json')
+
+
+def last_name_sent():
+    """Whether the last straight connection to one of NAMED_EXITS said its
+    name; None when there has not been one."""
+    try:
+        with open(last_name_path(), encoding='utf-8') as f:
+            sent = json.load(f).get('sent')
+        return sent if isinstance(sent, bool) else None
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 class Unanswered(OSError):
     """TCP was taken and the TLS handshake got nothing back."""
+
+
+FILTERED_HERE = 'filtered here - TCP answers, TLS gets nothing back'
+
+
+def raw_close(sock):
+    try:
+        if sock is not None:
+            sock.close()
+    except OSError:
+        pass
+
+
+# TunnelBear's proxies (app/tunnelbear.py). Their certificates end at Sectigo
+# Root R46, seen 2026-12-31, carried for the same reason as the two above. They
+# answer with a name in the handshake and without one, so none is sent.
+TUNNELBEAR_SUFFIX = '.lazerpenguin.com'
+SECTIGO_R46 = (
+    '-----BEGIN CERTIFICATE-----\n'
+    'MIIFijCCA3KgAwIBAgIQdY39i658BwD6qSWn4cetFDANBgkqhkiG9w0BAQwFADBf\n'
+    'MQswCQYDVQQGEwJHQjEYMBYGA1UEChMPU2VjdGlnbyBMaW1pdGVkMTYwNAYDVQQD\n'
+    'Ey1TZWN0aWdvIFB1YmxpYyBTZXJ2ZXIgQXV0aGVudGljYXRpb24gUm9vdCBSNDYw\n'
+    'HhcNMjEwMzIyMDAwMDAwWhcNNDYwMzIxMjM1OTU5WjBfMQswCQYDVQQGEwJHQjEY\n'
+    'MBYGA1UEChMPU2VjdGlnbyBMaW1pdGVkMTYwNAYDVQQDEy1TZWN0aWdvIFB1Ymxp\n'
+    'YyBTZXJ2ZXIgQXV0aGVudGljYXRpb24gUm9vdCBSNDYwggIiMA0GCSqGSIb3DQEB\n'
+    'AQUAA4ICDwAwggIKAoICAQCTvtU2UnXYASOgHEdCSe5jtrch/cSV1UgrJnwUUxDa\n'
+    'ef0rty2k1Cz66jLdScK5vQ9IPXtamFSvnl0xdE8H/FAh3aTPaE8bEmNtJZlMKpnz\n'
+    'SDBh+oF8HqcIStw+KxwfGExxqjWMrfhu6DtK2eWUAtaJhBOqbchPM8xQljeSM9xf\n'
+    'iOefVNlI8JhD1mb9nxc4Q8UBUQvX4yMPFF1bFOdLvt30yNoDN9HWOaEhUTCDsG3X\n'
+    'ME6WW5HwcCSrv0WBZEMNvSE6Lzzpng3LILVCJ8zab5vuZDCQOc2TZYEhMbUjUDM3\n'
+    'IuM47fgxMMxF/mL50V0yeUKH32rMVhlATc6qu/m1dkmU8Sf4kaWD5QazYw6A3OAS\n'
+    'VYCmO2a0OYctyPDQ0RTp5A1NDvZdV3LFOxxHVp3i1fuBYYzMTYCQNFu31xR13NgE\n'
+    'SJ/AwSiItOkcyqex8Va3e0lMWeUgFaiEAin6OJRpmkkGj80feRQXEgyDet4fsZfu\n'
+    '+Zd4KKTIRJLpfSYFplhym3kT2BFfrsU4YjRosoYwjviQYZ4ybPUHNs2iTG7sijbt\n'
+    '8uaZFURww3y8nDnAtOFr94MlI1fZEoDlSfB1D++N6xybVCi0ITz8fAr/73trdf+L\n'
+    'HaAZBav6+CuBQug4urv7qv094PPK306Xlynt8xhW6aWWrL3DkJiy4Pmi1KZHQ3xt\n'
+    'zwIDAQABo0IwQDAdBgNVHQ4EFgQUVnNYZJX5khqwEioEYnmhQBWIIUkwDgYDVR0P\n'
+    'AQH/BAQDAgGGMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEMBQADggIBAC9c\n'
+    'mTz8Bl6MlC5w6tIyMY208FHVvArzZJ8HXtXBc2hkeqK5Duj5XYUtqDdFqij0lgVQ\n'
+    'YKlJfp/imTYpE0RHap1VIDzYm/EDMrraQKFz6oOht0SmDpkBm+S8f74TlH7Kph52\n'
+    'gDY9hAaLMyZlbcp+nv4fjFg4exqDsQ+8FxG75gbMY/qB8oFM2gsQa6H61SilzwZA\n'
+    'Fv97fRheORKkU55+MkIQpiGRqRxOF3yEvJ+M0ejf5lG5Nkc/kLnHvALcWxxPDkjB\n'
+    'JYOcCj+esQMzEhonrPcibCTRAUH4WAP+JWgiH5paPHxsnnVI84HxZmduTILA7rpX\n'
+    'DhjvLpr3Etiga+kFpaHpaPi8TD8SHkXoUsCjvxInebnMMTzD9joiFgOgyY9mpFui\n'
+    'TdaBJQbpdqQACj7LzTWb4OE4y2BThihCQRxEV+ioratF4yUQvNs+ZUH7G6aXD+u5\n'
+    'dHn5HrwdVw1Hr8Mvn4dGp+smWg9WY7ViYG4A++MnESLn/pmPNPW56MORcr3Ywx65\n'
+    'LvKRRFHQV80MNNVIIb/bE/FmJUNS0nAiNs2fxBx1IK1jcmMGDw4nztJqDby1ORrp\n'
+    '0XZ60Vzk50lJLVU3aPAaOpg+VBeHVOmmJ1CJeyAvP/+/oYtKR5j/K3tJPsMpRmAY\n'
+    'QqszKbrAKbkTidOIijlBO8n9pu0f9GBj39ItVQGL\n'
+    '-----END CERTIFICATE-----\n')
+
 
 # What Exit takes as its "user" to mean the password is a bearer pass.
 BEARER_USER = 'bearer'
@@ -611,7 +805,8 @@ class Exit:
         proton = name.endswith(PROTON_SUFFIX)
         self._needs_name = needs_name(host)
         self.sni = self._needs_name or name.endswith(NAMED_EXITS)
-        self.renewed = user == BEARER_USER or proton
+        bear = name.endswith(TUNNELBEAR_SUFFIX)
+        self.renewed = user == BEARER_USER or proton or bear
         # And they take CONNECT and nothing else: a plain request handed on
         # as it is ("GET http://example.com/") is answered 405 method not
         # allowed. Measured 2026-12-16 on muc139; CONNECT example.com:80 to
@@ -626,6 +821,8 @@ class Exit:
             self.ctx.set_alpn_protocols(['http/1.1'])
         if proton:
             self.ctx.load_verify_locations(cadata=ISRG_ROOTS)
+        if bear:
+            self.ctx.load_verify_locations(cadata=SECTIGO_R46)
         # The chain is still verified - only the name check is taken over
         # below, because doing it in OpenSSL would mean sending the name.
         self.ctx.check_hostname = False
@@ -672,34 +869,181 @@ class Exit:
             return self._handshake(timeout, None)
         if self._needs_name:
             return self._handshake(timeout, self.host)
-        line = (self.bind, VIA)
+        tls = self._by_line(timeout)
+        tls.settimeout(timeout)     # each step below had one of its own
+        return tls
+
+    # The ways a line cuts a name: it hangs up, or it answers in the server's
+    # place (a page in plain text, which TLS reports as a wrong version
+    # number). The third is to say nothing at all: Unanswered.
+    CUT = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+           ssl.SSLError)
+
+    def _by_line(self, timeout):
+        """connect() for an exit that answers with its name and without."""
         began = time.monotonic()
-        if began < _unnamed_until.get(line, 0.0):
-            return self._handshake(timeout, None)
+        deadline = began + timeout
+        raw = dial(self.ip, self.port, timeout, self.bind)
+        trip = time.monotonic() - began
+        line = self._line(raw)
+        says, due = line_names.ask(line)
+        if says == LineNames.CUTS:
+            if due:
+                threading.Thread(target=self._say_again, daemon=True).start()
+            tls = self._shake(raw, max(0.1, deadline - time.monotonic()), None)
+            self._used(line)
+            return tls
+
+        named_by = time.monotonic() + NAMED_WAIT
+        wait = SECOND_ASK[1] if says else min(max(4 * trip, SECOND_ASK[0]),
+                                              SECOND_ASK[1])
+        left = deadline - time.monotonic()
         try:
-            return self._handshake(min(timeout, NAMED_WAIT), self.host)
+            tls = self._begin(raw, self.host)
+            self._finish(tls, max(0.1, min(wait, left)))
         except ssl.SSLCertVerificationError:
             # Somebody answered, and it is not them. Not asked again.
             raise
-        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
-                ssl.SSLError, Unanswered) as e:
-            # The three ways a line cuts a name: it hangs up, it answers in
-            # the server's place (a page in plain text, which TLS reports as
-            # a wrong version number), or it says nothing at all.
-            left = max(1.0, timeout - (time.monotonic() - began))
-            tls = self._handshake(left, None)
-            if time.monotonic() >= _unnamed_until.get(line, 0.0):
-                log('WARN', f'{self.host} is cut here when it is named ({e})'
-                            f' - going on without the name')
-            _unnamed_until[line] = time.monotonic() + UNNAMED_FOR
-            return tls
+        except self.CUT as e:
+            left = max(1.0, deadline - time.monotonic())
+            bare = self._handshake(left, None)
+            line_names.cut(line, self.host, e)
+            self._used(line)
+            return bare
+        except (socket.timeout, TimeoutError):
+            if left <= wait:
+                raw_close(tls)
+                raise Unanswered(FILTERED_HERE) from None
+            return self._both(tls, line, deadline, named_by)
+        line_names.carried(line)
+        self._used(line)
+        return tls
+
+    def _both(self, named, line, deadline, named_by):
+        """The named handshake has not been answered yet. It goes on, a second
+        one without the name starts beside it, and the first to finish is the
+        connection. What the line does with a name is settled by the named one
+        alone, after the caller has gone if need be: slow is not cut."""
+        got = queue.Queue()
+
+        def run(which, work):
+            try:
+                got.put((which, work(), None))
+            except Exception as e:
+                got.put((which, None, e))
+
+        def go_on():
+            try:
+                self._finish(named, max(0.1, named_by - time.monotonic()))
+                return named
+            except BaseException:
+                raw_close(named)
+                raise
+
+        threading.Thread(target=run, args=('named', go_on), daemon=True).start()
+        threading.Thread(target=run, args=('bare', lambda: self._handshake(
+            max(1.0, deadline - time.monotonic()), None)), daemon=True).start()
+
+        done, winner = {}, None
+        while len(done) < 2 and winner is None:
+            try:
+                which, tls, err = got.get(
+                    timeout=max(0.05, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            done[which] = err
+            if tls is not None:
+                winner = (which, tls)
+            elif which == 'named' and isinstance(
+                    err, ssl.SSLCertVerificationError):
+                break
+
+        def settle():
+            """What the ones nobody waited for still have to say."""
+            while len(done) < 2:
+                which, tls, err = got.get()
+                done[which] = err
+                raw_close(tls)
+            if done['named'] is None:
+                line_names.carried(line)
+            elif done['bare'] is None and not isinstance(
+                    done['named'], ssl.SSLCertVerificationError):
+                line_names.cut(line, self.host, done['named'])
+
+        if len(done) == 2:
+            settle()
+        else:
+            threading.Thread(target=settle, daemon=True).start()
+        if winner:
+            self._used(line)
+            return winner[1]
+        if isinstance(done.get('named'), ssl.SSLCertVerificationError):
+            raise done['named']
+        raise done.get('bare') or Unanswered(FILTERED_HERE)
+
+    def _say_again(self):
+        """The name once more on a line that cut it, on a connection of its
+        own. It stops at the handshake, so the account is not signed in to."""
+        try:
+            raw = dial(self.ip, self.port, NAMED_WAIT, self.bind)
+        except OSError:
+            return
+        line = self._line(raw)
+        try:
+            self._shake(raw, NAMED_WAIT, self.host).close()
+        except ssl.SSLCertVerificationError:
+            return
+        except OSError as e:
+            line_names.cut(line, self.host, e)
+            return
+        line_names.carried(line)
+
+    def _line(self, raw):
+        """Which line a connection went out on: the address it left from, so
+        that Wi-Fi and a cable are two, and what it went through."""
+        try:
+            return raw.getsockname()[0], VIA
+        except (OSError, AttributeError, IndexError, TypeError):
+            return self.bind, VIA
+
+    def _used(self, line):
+        if not VIA:
+            line_names.used(line)
 
     def _handshake(self, timeout, name):
-        raw = dial(self.ip, self.port, timeout, self.bind)
+        return self._shake(dial(self.ip, self.port, timeout, self.bind),
+                           timeout, name)
+
+    def _begin(self, raw, name):
+        """TLS over raw, not spoken yet. No server_hostname - no SNI - unless
+        this exit is called by it."""
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            # No server_hostname - no SNI - unless this exit is called by it.
-            tls = self.ctx.wrap_socket(raw, server_hostname=name)
+            return self.ctx.wrap_socket(raw, server_hostname=name,
+                                        do_handshake_on_connect=False)
+        except OSError:
+            raw.close()
+            raise
+
+    def _finish(self, tls, timeout):
+        """The handshake, and whether the certificate is this exit's. One that
+        ran out of time is left open, and can be gone on with."""
+        tls.settimeout(timeout)
+        try:
+            tls.do_handshake()
+            if not name_matches(tls.getpeercert(), self.host):
+                raise ssl.SSLCertVerificationError(
+                    f'the certificate at {self.ip} does not serve {self.host}')
+        except (socket.timeout, TimeoutError):
+            raise
+        except OSError:
+            tls.close()
+            raise
+
+    def _shake(self, raw, timeout, name):
+        tls = self._begin(raw, name)
+        try:
+            self._finish(tls, timeout)
         except (socket.timeout, TimeoutError):
             # A third thing, and worth telling apart from the other two: the
             # TCP handshake completes at the normal round trip and then the
@@ -709,16 +1053,8 @@ class Exit:
             # then swallows the payload, so this address is filtered on this
             # line and no amount of retrying will change it. Re-pin the exit
             # and take a different address for it.
-            raw.close()
-            raise Unanswered(
-                'filtered here - TCP answers, TLS gets nothing back')
-        except OSError:
-            raw.close()
-            raise
-        if not name_matches(tls.getpeercert(), self.host):
-            tls.close()
-            raise ssl.SSLCertVerificationError(
-                f'the certificate at {self.ip} does not serve {self.host}')
+            raw_close(tls)
+            raise Unanswered(FILTERED_HERE)
         return tls
 
     # ---- connections opened before anyone asked ----------------------------
@@ -967,7 +1303,14 @@ def fetch(exit_, host, path='/', timeout=20, cap=65536):
         body = b''
         ttfb = None
         while len(body) < cap:
-            chunk = inner.recv(16384)
+            try:
+                chunk = inner.recv(16384)
+            except ssl.SSLEOFError:
+                # Hung up without saying goodbye, as many sites do once the
+                # page is sent. What came is the answer.
+                if not body:
+                    raise
+                break
             if not chunk:
                 break
             if ttfb is None:
@@ -1426,9 +1769,36 @@ class Ledger:
     # that a machine talking to a different name every second cannot grow
     # this without limit. Over the line, the quietest and oldest rows go.
     LIMIT = 500
+    # What was blocked has rows of its own: an app that asks for an ad every
+    # few seconds would otherwise push out the ones somebody opened the list
+    # for. mobile/core/hosts.go does the same.
+    BLOCKED = 200
 
     def __init__(self):
         self.rows = {}
+        self.stopped = {}
+        self.blocks = 0       # times, whatever is left of the rows
+
+    def block(self, what, app=None, pid=0):
+        """Something was not let out: a name, or the address of a connection
+        that had none."""
+        what = (what or '').strip('[]').rstrip('.').lower()
+        if not what:
+            return
+        now = time.time()
+        with METER_LOCK:
+            self.blocks += 1
+            row = self.stopped.get(what)
+            if row is None:
+                if len(self.stopped) >= self.BLOCKED:
+                    del self.stopped[min(self.stopped, key=lambda k:
+                                         self.stopped[k]['last'])]
+                row = self.stopped[what] = {
+                    'host': what, 'app': app, 'pid': pid, 'up': 0, 'down': 0,
+                    'hits': 0, 'live': 0, 'first': now, 'blocked': True}
+            row['app'] = row['app'] or app
+            row['hits'] += 1
+            row['last'] = now
 
     def find(self, host, app, pid):
         """The row for this pair, opening one if it is new. Called under
@@ -1462,9 +1832,11 @@ class Ledger:
         writer mutate them halfway through being serialised."""
         with METER_LOCK:
             rows = [dict(r) for r in self.rows.values()]
-            total = len(self.rows)
+            stopped = [dict(r) for r in self.stopped.values()]
         rows.sort(key=lambda r: r['up'] + r['down'], reverse=True)
-        return rows[:top], total
+        # The blocked ones by when, not by how much: none of them moved a byte.
+        stopped.sort(key=lambda r: r['last'], reverse=True)
+        return rows[:top] + stopped[:top], len(rows) + len(stopped)
 
 
 LEDGER = Ledger()
@@ -1548,7 +1920,7 @@ class Carried:
     def __init__(self, app=None, pid=0):
         self.app, self.pid = app, pid
         self.host, self.row = None, None
-        # Set once split tunnelling takes this connection around the exit.
+        # Set once the rules take this connection around the exit.
         # Its bytes are then the line's, not the exit's: the host list still
         # shows them (on a row marked `direct`), the meter does not add them.
         self.around = False
@@ -1603,8 +1975,12 @@ class Carried:
         self.row = None
 
 
+    def blocked(self, host):
+        """And this one went nowhere, by the rules."""
+        LEDGER.block(host, self.app, self.pid)
+
     def straight(self):
-        """This connection went around the exit, by split tunnelling. Said on
+        """This connection went around the exit, by the rules. Said on
         the row, so the list can show which destinations never touched it."""
         # The connection, before the row: a straight connection with no row
         # yet (no name to file it under) is still not the exit's traffic.
@@ -1615,34 +1991,36 @@ class Carried:
             self.row['direct'] = True
 
 
-#------------------------------------------------------------ split tunnelling
+#------------------------------------------------------------------- the rules
 
 class SplitRules:
-    """Which connections go straight out instead of through the exit.
+    """What happens to a connection: 'relay', through the exit; 'line',
+    straight out; 'block', nowhere.
 
-    Written by the window (app/split.py) as one JSON file and read again
-    here whenever it changes, at most once a second - so a change in the
-    window applies to the next connection, with no restart and nothing
-    dropped. The window writes {"mode": "off"} when the network adapter is
-    the one deciding, so nothing is decided twice.
+    Written by the window (app/split.py, which says what the rules are and
+    in what order they are asked) as one JSON file and read again here
+    whenever it changes, at most once a second - so a change in the window
+    applies to the next connection, with no restart and nothing dropped. An
+    empty file means everything through the exit.
 
-        bypass  what is listed goes straight out, the rest through the exit
-        only    what is listed goes through the exit, the rest straight out
+    When the network adapter is the one deciding, the file says `shared`:
+    this machine's own connections have been decided already and are not
+    decided again. What comes from another device never went by the adapter,
+    so for those what is blocked is blocked here.
 
-    Listed means: the program that opened the connection, a name or any
-    domain above it, or an address in a listed range.
-
-    With the Iran switch on (`smart` in the file), a name the list does not
-    know is also looked up on this line - here, with no adapter up, that is
+    With Iranian sites going straight (`smart` in the file), a name no rule
+    knows is also looked up on this line - here, with no adapter up, that is
     Windows' own resolver, the line's - and goes straight when the answer
     is an Iranian address. That is how an Iranian site on a foreign CDN is
     found: asked through the exit its answer is foreign, asked here it is
     Iran's. It hands the names of sites visited to the line's resolver,
-    which the person chose knowingly; without the switch nothing is looked
-    up. Answers are kept for five minutes, a lookup that takes longer than
+    which the person chose knowingly; without it nothing is looked up.
+    Answers are kept for five minutes, a lookup that takes longer than
     LOOKUP_WAIT goes through the exit, and Iran's filtering address
     (10.10.34.x) is private, so it never counts.
     """
+
+    ACTS = ('relay', 'line', 'block')
 
     LOOKUP_WAIT = 1.5
     KEEP = 300.0          # an answer, either way
@@ -1661,20 +2039,32 @@ class SplitRules:
         self.pool = None
         self.misses = 0                          # timeouts in a row
         self.quiet_until = 0.0                   # the breaker, while tripped
-        self._set({'mode': 'off'})
+        self._set({})
 
     def _set(self, data):
-        mode = data.get('mode')
-        spans = []
-        for text in data.get('nets') or ():
+        acts = lambda found: {str(k).lower(): v for k, v in (found or {}).items()
+                              if v in self.ACTS}
+        self.names, self.apps = acts(data.get('names')), acts(data.get('apps'))
+        self.nets = []
+        for text, act in data.get('nets') or ():
             try:
                 net = ipaddress.IPv4Network(text, strict=False)
             except ValueError:
                 continue
-            spans.append((int(net.network_address), int(net.broadcast_address)))
-        spans.sort()
-        self.mode = mode if mode in ('bypass', 'only') else 'off'
-        self.smart = bool(data.get('smart')) and self.mode == 'bypass'
+            if act in self.ACTS:
+                self.nets.append((int(net.network_address),
+                                  int(net.broadcast_address), act))
+        # The smaller range first: the closer rule wins.
+        self.nets.sort(key=lambda n: n[1] - n[0])
+        self.rest = 'line' if data.get('rest') == 'line' else 'relay'
+        self.iran = data.get('iran') if data.get('iran') in self.ACTS else None
+        self.iran_names = frozenset(
+            n.lower() for n in data.get('iranNames') or ())
+        self.shared = bool(data.get('shared'))
+        self.ads = self._read_ads(data.get('adsFile')) if data.get('ads') else ()
+        self.active = bool(data)
+        self.smart = (bool(data.get('smart')) and self.iran == 'line'
+                      and self.rest == 'relay')
         # New rules (and so, often, a new network): nothing the line said
         # before is taken on trust.
         self.seen.clear()
@@ -1690,10 +2080,17 @@ class SplitRules:
         iran.sort()
         self.iran_lo = [a for a, _ in iran]
         self.iran_hi = [b for _, b in iran]
-        self.names = frozenset(n.lower() for n in data.get('names') or ())
-        self.apps = frozenset(a.lower() for a in data.get('apps') or ())
-        self.lo = [a for a, _ in spans]
-        self.hi = [b for _, b in spans]
+
+    @staticmethod
+    def _read_ads(path):
+        """The names of ads and trackers, from the file app/adlist.py keeps."""
+        try:
+            with gzip.open(path or '', 'rt', encoding='ascii') as f:
+                return frozenset(line.strip() for line in f
+                                 if not line.startswith('#'))
+        except (OSError, EOFError, ValueError) as e:
+            log('WARN', f'the list of ads was not read: {e}')
+            return ()
 
     def _fresh(self):
         if not self.path:
@@ -1713,7 +2110,7 @@ class SplitRules:
             if stamp == self.stamp:
                 return
             self.stamp = stamp
-            data = {'mode': 'off'}
+            data = {}
             if stamp is not None:
                 try:
                     with open(self.path, encoding='utf-8') as f:
@@ -1721,26 +2118,44 @@ class SplitRules:
                 except (OSError, ValueError) as e:
                     # Half-written, or not ours. Keep carrying everything
                     # through the exit rather than guess, and say so once.
-                    log('WARN', f'split rules not read: {e}')
-                    data = {'mode': 'off'}
-            self._set(data if isinstance(data, dict) else {'mode': 'off'})
+                    log('WARN', f'the rules were not read: {e}')
+                    data = {}
+            self._set(data if isinstance(data, dict) else {})
 
-    def listed(self, host, app=None):
-        if app and app.lower() in self.apps:
-            return True
+    @staticmethod
+    def _closest(host, found):
+        """The first of a name and the domains above it that is in `found`."""
+        while host and found:
+            if host in found:
+                return host
+            host = host.partition('.')[2]
+        return None
+
+    def verdict(self, host, app=None):
+        """What the rules say by themselves, None where none of them does."""
+        prog = self.apps.get((app or '').lower())
+        if prog == 'block':
+            return 'block'
         host = (host or '').strip('[]').rstrip('.').lower()
         try:
             v = int(ipaddress.IPv4Address(host))
         except ValueError:
             v = None
-        if v is not None:
-            i = bisect.bisect_right(self.lo, v)
-            return i > 0 and self.hi[i - 1] >= v
-        while host:
-            if host in self.names:
-                return True
-            host = host.partition('.')[2]
-        return False
+        if v is None:
+            site = self.names.get(self._closest(host, self.names))
+            if not site and self._closest(host, self.ads):
+                site = 'block'
+        else:
+            site = next((act for lo, hi, act in self.nets if lo <= v <= hi),
+                        None)
+        if site == 'block':
+            return 'block'
+        if prog or site:
+            return prog or site
+        if self.iran and (self._closest(host, self.iran_names) if v is None
+                          else self._iranian(host)):
+            return self.iran
+        return None
 
     def _iranian(self, value):
         try:
@@ -1820,14 +2235,18 @@ class SplitRules:
             self.misses = 0
         return any(self._iranian(info[4][0]) for info in infos)
 
-    def straight(self, host, app=None):
+    def decide(self, host, app=None):
         self._fresh()
-        if self.mode == 'off':
-            return False
-        listed = self.listed(host, app)
-        if self.mode == 'bypass':
-            return listed or (self.smart and self._line_says_iran(host or ''))
-        return not listed
+        if not self.active:
+            return 'relay'
+        if self.shared and not getattr(_CALLER, 'lan', False):
+            return 'relay'
+        said = self.verdict(host, app)
+        if self.shared:
+            return 'block' if said == 'block' else 'relay'
+        if said is None and self.smart and self._line_says_iran(host or ''):
+            return 'line'
+        return said or self.rest
 
 
 SPLIT = SplitRules()
@@ -2266,6 +2685,7 @@ class Requests:
         self.state = 'head'
         self.left = 0           # bytes of body, or of chunk-and-its-CRLF
         self.last = False       # the zero chunk has gone past
+        self.first = True       # the one request whoever called has decided
 
     def _send(self, data):
         self.up.sendall(data)
@@ -2283,7 +2703,14 @@ class Requests:
                 head, _, self.buf = self.buf.partition(HEAD_END)
                 # Each request names its own host on a kept-alive connection,
                 # so where this is going is asked again rather than remembered.
-                self.note.going_to(head_host(head))
+                # One the rules send elsewhere ends the connection: the client
+                # asks again on a new one, and that one is decided.
+                host = head_host(head)
+                if not self.first and SPLIT.decide(
+                        split_target(host or '', 80)[0], self.note.app) != 'relay':
+                    return False
+                self.first = False
+                self.note.going_to(host)
                 size = body_size(head)
                 if size is CANNOT_TELL:
                     log('WARN', 'refusing a request whose framing does not parse')
@@ -2573,9 +3000,15 @@ def serve_socks(client, exit_, quiet, note):
         socks_refuse(client, 2)
         client.close()
         return
+    act = SPLIT.decide(host, note.app)
+    if act == 'block':
+        note.blocked(host)
+        socks_refuse(client, 2)          # not allowed by the ruleset
+        client.close()
+        return
     note.going_to(target)
 
-    if SPLIT.straight(host, note.app):
+    if act == 'line':
         try:
             upstream = straight_to(host, port)
         except OSError as e:
@@ -2657,8 +3090,12 @@ def serve_http(client, exit_, quiet, first, note):
                 pass
             client.close()
             return
+        act = 'relay' if is_own_check(head) else SPLIT.decide(host, note.app)
+        if act == 'block':
+            refuse_blocked(client, note, host)
+            return
         note.going_to(target)
-        if not is_own_check(head) and SPLIT.straight(host, note.app):
+        if act == 'line':
             serve_straight(client, note, host, port, quiet, target,
                            b'HTTP/1.1 200 Connection established\r\n\r\n',
                            rest)
@@ -2745,7 +3182,11 @@ def serve_http(client, exit_, quiet, first, note):
             pass
         client.close()
         return
-    if host and SPLIT.straight(host, note.app):
+    act = SPLIT.decide(host, note.app) if host else 'relay'
+    if act == 'block':
+        refuse_blocked(client, note, host)
+        return
+    if act == 'line':
         note.going_to(host)
         serve_straight(client, note, host, port, quiet, f'{verb} {host}',
                        origin_form(head), rest, to_site=True)
@@ -2867,6 +3308,17 @@ def serve_plain_via_connect(client, exit_, note, host, port, quiet, verb,
         shut(client, upstream)
         return
     relay(client, upstream, note)
+
+
+def refuse_blocked(client, note, host):
+    """The answer to a request the rules block."""
+    note.blocked(host)
+    try:
+        client.sendall(b'HTTP/1.1 403 Forbidden\r\n'
+                       b'Connection: close\r\nContent-Length: 0\r\n\r\n')
+    except OSError:
+        pass
+    client.close()
 
 
 def serve_straight(client, note, host, port, quiet, what, said, rest,
@@ -3099,7 +3551,8 @@ def read_traffic(port):
         return None
 
 
-def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None):
+def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None,
+                  blocks=0):
     """To one side and then moved into place, like the state file - a reader
     that catches this half-written gets a JSON error rather than a number.
 
@@ -3111,7 +3564,7 @@ def write_traffic(port, up, down, up_bps, down_bps, since, exit_health=None):
     reading = {'pid': os.getpid(), 'port': int(port),
                'up': up, 'down': down,
                'up_bps': round(up_bps, 1),
-               'down_bps': round(down_bps, 1),
+               'down_bps': round(down_bps, 1), 'blocks': blocks,
                'since': since, 'at': time.time()}
     if exit_health is not None:
         reading['exit'] = exit_health
@@ -3157,14 +3610,15 @@ def read_hosts(port):
         return None
 
 
-def write_hosts(port, rows, total, since):
+def write_hosts(port, rows, total, since, blocks=0):
     path = hosts_path(port)
     tmp = f'{path}.{os.getpid()}'
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump({'pid': os.getpid(), 'port': int(port), 'rows': rows,
-                       'total': total, 'since': since, 'at': time.time()},
+                       'total': total, 'blocks': blocks, 'since': since,
+                       'at': time.time()},
                       f, ensure_ascii=False)
         os.replace(tmp, path)
     except (OSError, ValueError):
@@ -3210,14 +3664,55 @@ def meter_writer(port, stop):
         span = max(now - was_at, 1e-3)
         write_traffic(port, up, down,
                       (up - was_up) / span, (down - was_down) / span, since,
-                      EXIT_HEALTH.reading())
+                      EXIT_HEALTH.reading(), LEDGER.blocks)
         was_up, was_down, was_at = up, down, now
         if now - listed >= LEDGER_EVERY:
             listed = now
             rows, total = LEDGER.snapshot(LEDGER_ROWS)
-            write_hosts(port, rows, total, since)
+            write_hosts(port, rows, total, since, LEDGER.blocks)
         if GUESTS:
             GUESTS.tick()
+
+
+class BlockedNames(threading.Thread):
+    """Answers every lookup that there is no such name, on this proxy's own
+    port over UDP. With the adapter up sing-box sends the names it blocks
+    here (app/tun.py): it could answer by itself, but it does not say what it
+    blocked, and the window's list is where somebody finds the site a list of
+    ads broke for them."""
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(('127.0.0.1', port))
+
+    @staticmethod
+    def answer(query):
+        """(the name asked for, NXDOMAIN), or None for what is no question."""
+        if len(query) < 12 or query[2] & 0x80 or query[4:6] != b'\0\1':
+            return None
+        labels, at = [], 12
+        while at < len(query) and 0 < query[at] < 64:
+            labels.append(query[at + 1:at + 1 + query[at]])
+            at += 1 + query[at]
+        if at + 5 > len(query) or query[at]:
+            return None
+        return (b'.'.join(labels).decode('ascii', 'replace'),
+                query[:2] + bytes([0x80 | query[2] & 0x79, 0x83]) + b'\0\1'
+                + bytes(6) + query[12:at + 5])
+
+    def run(self):
+        while True:
+            try:
+                query, asker = self.sock.recvfrom(4096)
+                got = self.answer(query)
+                if got:
+                    LEDGER.block(got[0])
+                    self.sock.sendto(got[1], asker)
+            except ConnectionResetError:
+                continue        # Windows says so when an asker has gone
+            except OSError:
+                return
 
 
 def alive(pid):
@@ -4533,6 +5028,11 @@ def serve(listen_host, listen_port, exit_, quiet, guests=None):
     metering = threading.Event()
     threading.Thread(target=meter_writer, args=(listen_port, metering),
                      daemon=True).start()
+    try:
+        BlockedNames(listen_port).start()
+    except OSError as e:
+        # Blocked names then get no answer rather than a no.
+        log('WARN', f'blocked names cannot be answered: {e}')
 
     # `ovpn proxy stop` sends a TERM, which would otherwise take the process
     # down without running any of the tidying below - no line in the log, and
@@ -5976,10 +6476,11 @@ def main():
                         'machine - the local end of a tunnel to your own server -\n'
                         'instead of dialling an exit. No certificate check and no\n'
                         'credentials: that hop does not leave the machine.')
-    p.add_argument('--via', metavar='HOST:PORT',
-                   help='reach the exit through an HTTP proxy of your own - '
+    p.add_argument('--via', metavar='[socks5://]HOST:PORT',
+                   help='reach the exit through a proxy of your own - '
                         'v2rayN, Clash, Nekoray - for a line that blocks the '
-                        "exits' addresses. TLS to the exit stays end to end")
+                        "exits' addresses. HTTP unless it says socks5://. "
+                        'TLS to the exit stays end to end')
     p.add_argument('--auth', default=os.path.join(ROOT, '.ovpn-auth'),
                    help='file holding username and password, one per line')
     # OVPN_OUT_DIR is how the rest of the repo is told which folder to act on
@@ -6002,7 +6503,7 @@ def main():
                                   'and this would otherwise go through it')
     p.add_argument('--listen', default='127.0.0.1',
                    help='address to listen on (127.0.0.1)')
-    p.add_argument('--split', help='split-tunnelling rules, as the window '
+    p.add_argument('--split', help='what goes where, as the window '
                    'writes them (JSON). Read again whenever the file changes.')
     p.add_argument('--guests', help='which devices on the network have been '
                    'let in, as the window writes them (JSON). Needed to '
@@ -6088,12 +6589,14 @@ def main():
 
     if args.via:
         global VIA
-        vhost, _, vport = args.via.rpartition(':')
-        if not vport.isdigit():
+        kind, _, vaddr = args.via.rpartition('://')
+        vhost, _, vport = vaddr.rpartition(':')
+        if not vport.isdigit() or kind not in ('', 'http', 'socks5'):
             die(f'{args.via!r} is not a host and port',
                 'It looks like  --via 127.0.0.1:10809  - the HTTP port of '
-                'your own proxy.')
-        VIA = (vhost or '127.0.0.1', int(vport))
+                'your own proxy - or  --via socks5://127.0.0.1:10808')
+        VIA = (vhost or '127.0.0.1', int(vport)) + (
+            ('socks5',) if kind == 'socks5' else ())
 
     # A tunnel is already up and already abroad; there is no exit to choose,
     # no certificate to pin and no account to authenticate. Everything the

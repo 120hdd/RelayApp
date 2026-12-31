@@ -194,7 +194,8 @@ def _install_engine(engine, px):
         b[0] += int(up * dt)
         b[1] += int(down * dt)
         return {'live': True, 'up': b[0], 'down': b[1], 'upRate': up,
-                'downRate': down, 'since': rec['since'], 'stale': False}
+                'downRate': down, 'since': rec['since'], 'stale': False,
+                'blocks': int(now - rec['since']) if (self.split or {}).get('ads') else 0}
 
     def hosts(self):
         rec = self.running()
@@ -208,6 +209,11 @@ def _install_engine(engine, px):
                  'down': 90_000 * (i + 1), 'hits': 3 + i, 'live': i % 2,
                  'first': rec['since'], 'last': now - i}
                 for i, (h, a) in enumerate(names)]
+        rows += [{'host': h, 'app': None, 'pid': 0, 'up': 0, 'down': 0,
+                  'hits': 9 - i, 'live': 0, 'blocked': True,
+                  'first': rec['since'], 'last': now - i}
+                 for i, h in enumerate(('cdn.yektanet.com', 'app-measurement.com'))
+                 if (self.split or {}).get('ads')]
         return {'live': True, 'rows': rows, 'total': len(rows),
                 'since': rec['since'], 'at': now, 'every': px.LEDGER_EVERY}
 
@@ -302,6 +308,15 @@ def _install_sharing(engine):
 # ---------------------------------------------------------- the providers
 
 def _install_providers(surfshark, windscribe):
+    import quickpin
+
+    def resolve(names, per_host=1, **k):
+        found = {h: [fake_ip(h if not i else f'{h}/{i}')
+                     for i in range(per_host)] for h in names}
+        return found, {h: dict.fromkeys(ips, 'demo')
+                       for h, ips in found.items()}
+    quickpin.resolve = resolve
+
     def ss_servers(timeout=None, wait=True):
         if wait:
             time.sleep(0.8)
@@ -381,7 +396,7 @@ def _install_firefox(firefox):
 def _install_proton(proton):
     """Proton VPN without Proton: a sign-in that is over at once, and a
     made-up list. Not seeded - it is there to be added."""
-    def servers(per_city=None):
+    def servers(per_city=None, known=None, offered=None):
         return [{'country': code, 'city': city, 'code': short, 'port': 4443 + i % 3,
                  'host': f'node-{code}-{i:02d}.protonvpn.net',
                  'name': f'{code.upper()}#{i}', 'exit': '',
@@ -399,6 +414,29 @@ def _install_proton(proton):
     proton.plan_of = lambda uid=None: {'tier': proton.PAID, 'title': 'Demo'}
     proton.check_plan = proton.plan_of
     proton.touch = lambda: None
+
+
+def _install_tunnelbear(tunnelbear):
+    """TunnelBear without TunnelBear, there to be added."""
+    def servers():
+        return [{'country': code, 'city': name, 'code': short,
+                 'exits': [(f'ip-{fake_ip(code + str(i)).replace(".", "-")}'
+                            '.lazerpenguin.com', fake_ip(code + str(i)))
+                           for i in range(4)]}
+                for code, name, _city, short in FIREFOX]
+
+    def _fresh(force=False):
+        tunnelbear.proton._write_private(tunnelbear.AUTH_FILE, 'demo\ndemo\n')
+        return {'uid': 'demo', 'at': time.time()}
+
+    tunnelbear.servers = servers
+    tunnelbear.activate = lambda uid: _fresh()
+    tunnelbear.ensure_pass = _fresh
+    tunnelbear.sign_out = lambda uid: None
+    tunnelbear.plan_of = lambda uid=None: {
+        'tier': tunnelbear.FREE, 'max': 2097152000, 'used': 340 * 1024 ** 2,
+        'at': int(time.time())}
+    tunnelbear.touch = lambda: None
 
 
 def _seed_firefox(firefox, accounts, pin):
@@ -461,7 +499,7 @@ def pin_file(folder, name, out):
 def _install_pin(pin, sweep):
 
     class DemoPin(pin.Pin):
-        def blockers(self, folder, out, route, port, quick=False):
+        def blockers(self, folder, out, route, port, quick=False, kind='http'):
             if not sweep.configs_in(folder):
                 return [{'say': f'Nothing waiting in {folder}.'}]
             return []
@@ -489,10 +527,37 @@ def _install_pin(pin, sweep):
     pin.Pin = DemoPin
 
     class DemoSweep(sweep.Sweep):
-        def start(self, *a, **k):
-            return {'ok': False, 'error': 'Timing every exit through the '
-                    'full test is not part of the demo. Test reach on the '
-                    'Servers screen works.'}
+        """The run with made-up answers, one every so often."""
+        stopping = False
+        pace = 0.35
+
+        def blockers(self, engine, folder=None, *a, **k):
+            return [] if sweep.configs_in(folder or engine.folder) else [
+                {'kind': 'no-configs', 'say': 'There are no servers yet.'}]
+
+        def cancel(self):
+            self.stopping = True
+            return {'ok': True}
+
+        def _run(self, folder, into, total, sites, scope, chosen, first, emit):
+            self.stopping = False
+            emit({'phase': 'starting', 'total': total})
+            names = sweep.selected_names(folder, scope, chosen, first)
+            for i, name in enumerate(names, 1):
+                time.sleep(self.pace)
+                if self.stopping:
+                    break
+                self.progress = {'done': i, 'total': total, 'name': name}
+                emit({'phase': 'testing', **self.progress})
+                r = random.Random(name)
+                if r.random() < 0.17:
+                    self._result(emit, name, 'noconnect')
+                else:
+                    self._result(emit, name, 'up',
+                                 seconds=round(2 + 9 * r.random() ** 2.4, 1))
+                    for site in sites:
+                        self._site(emit, name, site, r.random() < 0.7)
+            self._finish(emit, cancelled=self.stopping)
 
     sweep.Sweep = DemoSweep
 
@@ -520,6 +585,12 @@ def install_api(Api, accounts):
                                 'email': username or 'demo-proton@example.test'},
                                label)
 
+    def tunnelbearSignIn(self, label='', username='', password=''):
+        time.sleep(0.8)
+        return self._tb_finish({'uid': 'demo', 'plan': None,
+                                'email': username or 'demo-bear@example.test'},
+                               label)
+
     def surfsharkSignIn(self, label=''):
         # The same: Surfshark's page has nothing to show in the demo.
         time.sleep(0.8)
@@ -529,6 +600,7 @@ def install_api(Api, accounts):
     Api.firefoxSignIn = firefoxSignIn
     Api.surfsharkSignIn = surfsharkSignIn
     Api.protonSignIn = protonSignIn
+    Api.tunnelbearSignIn = tunnelbearSignIn
     Api.fixLanShareFirewall = fixLanShareFirewall
     Api.demoAccounts = demoAccounts
 
@@ -545,6 +617,7 @@ def install():
     import surfshark
     import sweep
     import tun
+    import tunnelbear
     import windscribe
     import winproxy
     px = engine.px
@@ -562,6 +635,7 @@ def install():
     _install_multi()
     _install_firefox(firefox)
     _install_proton(proton)
+    _install_tunnelbear(tunnelbear)
     os.makedirs(paths.STATE_DIR, exist_ok=True)
     _seed(surfshark, windscribe, pin, sweep)
     _seed_firefox(firefox, accounts, pin)
@@ -573,7 +647,7 @@ def _install_multi():
     import multi
     live = {}
 
-    def _launch(self, ip, host, port, auth):
+    def _launch(self, ip, host, port, auth, via=None, exit_at=None):
         time.sleep(0.4)
         child = FakeChild()
         live[int(port)] = {'pid': -int(port), 'host': paths.LOOPBACK_HOST,
@@ -630,19 +704,17 @@ def _seed(surfshark, windscribe, pin, sweep):
     os.makedirs(out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix='relay-demo-')
     try:
-        ss_dir = os.path.join(tmp, 'ss')
         ws_dir = os.path.join(tmp, 'ws')
         real_ss, real_ws = surfshark.servers, windscribe.servers
         surfshark.servers = lambda *a, **k: real_ss(wait=False)
         windscribe.servers = lambda *a, **k: real_ws(wait=False)
         try:
-            surfshark.write_configs(dest=ss_dir)
+            surfshark.write_configs(dest=out)
             windscribe.write_configs(dest=ws_dir)
         finally:
             surfshark.servers, windscribe.servers = real_ss, real_ws
-        for folder in (ss_dir, ws_dir):
-            for name in sweep.configs_in(folder):
-                pin_file(folder, name, out)
+        for name in sweep.configs_in(ws_dir):
+            pin_file(ws_dir, name, out)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     with open(mark, 'w', encoding='utf-8') as f:

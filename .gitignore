@@ -53,6 +53,8 @@ windscribe.md
 .firefox-account
 .proton-auth
 .proton-account
+.tunnelbear-auth
+.tunnelbear-account
 # Cloudflare API token and account id, for deploying worker/relay.js.
 cl_api.txt
 
@@ -79,6 +81,10 @@ tunnel/relay-tunnel
 tunnel/sing-box.exe
 tunnel/sing-box
 tunnel/sing-box-LICENSE.txt
+# The first hop (app/hop.py): Aether's release binary, under our name for it.
+tunnel/first-hop.exe
+tunnel/first-hop
+tunnel/first-hop-*.txt
 tunnel/xray.exe
 tunnel/patt-xray.exe
 tunnel/xray

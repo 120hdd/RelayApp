@@ -68,7 +68,7 @@ fun NordLoginWindow(
 ) {
     // All of it lives inside the sheet's content, so it comes up when the sheet
     // opens and is torn down when it closes - the lend, the page and the catch.
-    Sheet(open, "Accounts", "Sign in to NordVPN", onClose, scroll = false) {
+    Sheet(open, "Accounts", "Sign in to NordVPN", onClose, scroll = false, holds = true) {
         val scope = rememberCoroutineScope()
         var login by remember { mutableStateOf<NordLogin?>(null) }
         var error by remember { mutableStateOf<String?>(null) }

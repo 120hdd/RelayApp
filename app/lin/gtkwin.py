@@ -415,15 +415,16 @@ def menus(dark):
     """The tray's menu is drawn by the desktop, in the desktop's theme."""
 
 
-def _small(win, kind, width, height):
-    """What the speed window and the widget share: above everything, on every
-    workspace, no taskbar entry, and never the focus."""
+def _small(win, kind, width, height, above=True):
+    """What the speed window and the widget share: on every workspace, no
+    taskbar entry, and never the focus. Above everything, or under it."""
     win.set_type_hint(kind)
     win.set_skip_taskbar_hint(True)
     win.set_skip_pager_hint(True)
     win.set_accept_focus(False)
     win.set_focus_on_map(False)
-    win.set_keep_above(True)
+    win.set_keep_above(above)
+    win.set_keep_below(not above)
     win.stick()
     win.set_size_request(width, height)
 
@@ -445,16 +446,28 @@ def overlay(h, width, height, alpha=236, gap=8):
 
 
 def card(h, width, height, at=None, gap=16):
-    """The desktop widget: like the speed window, but it can be pressed and
-    moved. `at` is where seat() last found it."""
+    """The desktop widget: like the speed window, but under the other windows,
+    and it can be pressed and moved. `at` is where seat() last found it."""
     def dress():
         from gi.repository import Gdk
-        _small(h.window, Gdk.WindowTypeHint.UTILITY, width, height)
+        # Not UTILITY: a window manager keeps one of those over the windows
+        # of its own program, and it lay on Relay's.
+        _small(h.window, Gdk.WindowTypeHint.NORMAL, width, height,
+               above=False)
         spot = corner(at, (width, height), _work, gap)
         if spot:
             _spot[h.uid] = spot
         return True
     return bool(alive(h) and on_main(dress))
+
+
+def keep_on_desktop(h):
+    """The window manager keeps it under the others by itself (card)."""
+    return alive(h)
+
+
+def let_go():
+    """Nothing was held: see keep_on_desktop."""
 
 
 def carry(h, x, y):

@@ -21,8 +21,9 @@
 //	    -> UDP :53    the query, re-asked as DoH through the same exit
 //	    -> UDP other  dropped, and said out loud below
 //
-// Unless split tunnelling says a connection goes around the exit, in which
-// case tunnel_split.go carries it on the phone's own line - UDP included.
+// Unless a rule says a connection goes around the exit, in which case
+// tunnel_rules.go carries it on the phone's own line - UDP included - or that
+// it does not go at all.
 package core
 
 import (
@@ -71,8 +72,9 @@ type Tunnel struct {
 	// What is open now, for the log. See flow.go.
 	live flows
 
-	// Which connections go around the exit; nil for none. See split.go.
-	split atomic.Pointer[Split]
+	// What goes around the exit and what goes nowhere; nil for neither. See
+	// rules.go.
+	rules atomic.Pointer[Rules]
 
 	closeOnce sync.Once
 }
@@ -284,22 +286,28 @@ type handler Tunnel
 // almost everything copes - QUIC falls back to TCP when it gets nothing, and
 // that fallback is what makes the web work here at all.
 //
-// Split tunnelling is the one way a UDP flow is let through: one that goes
-// around the exit has nothing stopping it, and NewPacketConnectionEx carries
-// it on the phone's own line.
+// A rule is the one way a UDP flow is let through: one that goes around the
+// exit has nothing stopping it, and NewPacketConnectionEx carries it on the
+// phone's own line.
 func (h *handler) JudgeFlow(network uint8, source netip.AddrPort, destination netip.AddrPort, _ []byte) tun.FlowVerdict {
 	if destination.Port() == 53 {
 		return tun.FlowVerdict{Action: tun.ActionHijackDNS}
 	}
 	if network == ipProtoUDP {
-		if s := (*Tunnel)(h).Split(); s != nil && h.udpGoesStraight(s, source, destination) {
-			// WebRTC leak protection: a browser's UDP straight out is how a
-			// page's STUN server learns this line's own address.
-			if s.GuardsAll() || (s.Guards() && s.Guarded(ownerOf(ipProtoUDP, source.String(), destination.String()))) {
-				h.droppedUDP(destination, "leak protection")
+		if r := (*Tunnel)(h).Rules(); r != nil {
+			switch act, why := h.decideUDP(r, source, destination); act {
+			case Blocked:
+				h.droppedUDP(destination, why)
 				return tun.FlowVerdict{Action: tun.ActionDrop}
+			case ToLine:
+				// WebRTC leak protection: a browser's UDP straight out is how
+				// a page's STUN server learns this line's own address.
+				if r.GuardsAll() || (r.Guards() && r.Guarded(ownerOf(ipProtoUDP, source.String(), destination.String()))) {
+					h.droppedUDP(destination, "leak protection")
+					return tun.FlowVerdict{Action: tun.ActionDrop}
+				}
+				return tun.FlowVerdict{Action: tun.ActionAccept}
 			}
-			return tun.FlowVerdict{Action: tun.ActionAccept}
 		}
 		h.droppedUDP(destination, "an exit carries no UDP")
 		return tun.FlowVerdict{Action: tun.ActionDrop}
@@ -382,34 +390,44 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 	// under is a constant, and it is named rather than written as 6.
 	label := h.label(destination)
 	app := whoOpened(ipProtoTCP, source.String(), destination.String())
-	row := h.hosts.opened(destination.String(), label, app)
-	seen := newFlow(destination.String(), label, app)
 
-	// Around the exit or through it, decided before either is dialled. The
-	// decision may have read the client's first message to find a name;
-	// if so, that message is held here and sent on below instead of being
-	// read again.
+	// Through the exit, around it or nowhere, decided before anything is
+	// dialled. The decision may have read the client's first message to find
+	// a name; if so, that message is held here and sent on below instead of
+	// being read again.
 	var (
 		straight bool
 		held     []byte
 		peeked   bool
 	)
-	if s := (*Tunnel)(h).Split(); s != nil {
-		var sni string
+	if r := (*Tunnel)(h).Rules(); r != nil {
 		name := ""
 		if destination.IsIP() {
 			name = h.names.Name(destination.Addr.Unmap())
 		} else {
 			name = destination.AddrString()
 		}
-		straight, held, sni = h.goesStraight(conn, s, source, destination, name)
-		peeked = held != nil
+		act, why, first, sni := h.decide(conn, r, source, destination, name)
+		if act == Blocked {
+			// Before it is a row or a flow of its own: it never left.
+			what := name
+			if what == "" {
+				what = sni
+			}
+			if what == "" {
+				what = destination.AddrString()
+			}
+			h.hosts.block(what, app, why == WhyApp)
+			Note(LogDetail, "conn", true, "%s:%d blocked, %s", what, destination.Port, why)
+			return nil
+		}
+		straight, held, peeked = act == ToLine, first, first != nil
 		if sni != "" {
-			sni = net.JoinHostPort(sni, strconv.Itoa(int(destination.Port)))
-			h.hosts.rename(destination.String(), sni)
-			seen.called(sni)
+			label = net.JoinHostPort(sni, strconv.Itoa(int(destination.Port)))
 		}
 	}
+	row := h.hosts.opened(destination.String(), label, app)
+	seen := newFlow(destination.String(), label, app)
 	if straight {
 		seen.way = "line"
 	}
@@ -468,7 +486,7 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 		// Only the client-to-exit direction, and only the first message.
 		// Everything else goes straight through io.Copy as before.
 		//
-		// Already read, when split tunnelling needed the name to decide:
+		// Already read, when a rule needed the name to decide:
 		// sent on as it is, and not looked for twice.
 		if peeked {
 			if _, werr := toExit.Write(held); werr != nil {
@@ -511,11 +529,11 @@ func (h *handler) carry(ctx context.Context, conn net.Conn, source, destination 
 }
 
 // NewPacketConnectionEx is UDP that got past JudgeFlow: only ever a flow
-// split tunnelling sends around the exit, carried on the phone's own line.
+// a rule sends around the exit, carried on the phone's own line.
 // Anything else - which JudgeFlow should not have let by - is closed rather
 // than left hanging, so an app that tries gets an answer.
 func (h *handler) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, _ M.Socksaddr, _ M.Socksaddr, onClose N.CloseHandlerFunc) {
-	if (*Tunnel)(h).Split() == nil {
+	if (*Tunnel)(h).Rules() == nil {
 		conn.Close()
 		if onClose != nil {
 			onClose(errors.New("this exit is an HTTPS proxy, and CONNECT carries no UDP"))
@@ -542,7 +560,22 @@ func (h *handler) NewDNSPacket(payload []byte, _ M.Socksaddr, destination M.Sock
 
 	go func() {
 		began := time.Now()
-		asked := fmt.Sprintf("%s (type %d)", questionName(query), questionType(query))
+		name := questionName(query)
+		asked := fmt.Sprintf("%s (type %d)", name, questionType(query))
+		if act, why := (*Tunnel)(h).Rules().Lookup(name); act == Blocked {
+			if answer := noSuchName(query); answer != nil {
+				// A browser asks for each name three ways at once: one row, and
+				// one block, for the address it wanted.
+				if questionType(query) == 1 {
+					h.hosts.block(name, "", false)
+					Note(LogDetail, "dns", true, "%s blocked, %s", name, why)
+				}
+				if err := writePacket(writer, answer, destination); err != nil {
+					Note(LogWarn, "dns", true, "%s: the answer did not reach the app: %v", asked, err)
+				}
+				return
+			}
+		}
 		answer, err := h.askDNSFor(query)
 		if err != nil || len(answer) == 0 {
 			// Nothing written. The phone's resolver retries and then gives

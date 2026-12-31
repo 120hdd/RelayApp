@@ -46,9 +46,15 @@ object Accounts {
     // proxyUser/proxyPass slot: that one lasts ten minutes and is bought anew.
     const val PROTON = "proton"
 
+    // Signed in to with an email and password in the app's own form, which
+    // goes to TunnelBear once and is not kept. What is kept is the session, in
+    // the `session` slot, and the one token its servers take, twice over in
+    // the proxyUser/proxyPass slot. The app asks for it again now and then.
+    const val TUNNELBEAR = "tunnelbear"
+
     private val LABELS = mapOf(
         SURFSHARK to "Surfshark", WINDSCRIBE to "Windscribe", NORDVPN to "NordVPN",
-        FIREFOX to "Firefox VPN", PROTON to "Proton VPN",
+        FIREFOX to "Firefox VPN", PROTON to "Proton VPN", TUNNELBEAR to "TunnelBear",
     )
 
     /** "Surfshark", "Windscribe", "NordVPN". */
@@ -190,7 +196,7 @@ object Accounts {
                     (isActive && AppFiles.windscribeAuth(ctx).isFile)
                 NORDVPN -> Secrets.get(ctx, "proxyUser:$id") != null ||
                     (isActive && AppFiles.nordvpnAuth(ctx).isFile)
-                FIREFOX, PROTON -> Secrets.get(ctx, "session:$id") != null
+                FIREFOX, PROTON, TUNNELBEAR -> Secrets.get(ctx, "session:$id") != null
                 else -> hasPassword || (isActive && AppFiles.auth(ctx).isFile)
             }
             out.add(JSONObject().apply {
@@ -279,6 +285,12 @@ object Accounts {
                 // Proton's as long as its session; a pass is bought when it is
                 // needed.
                 FIREFOX, PROTON -> !Secrets.get(ctx, "session:$id").isNullOrEmpty()
+                // TunnelBear does not say when a free account gets more data,
+                // so one that had none left a day ago is worth another try.
+                TUNNELBEAR -> !Secrets.get(ctx, "proxyPass:$id").isNullOrEmpty() &&
+                    a.optJSONObject("plan").let {
+                        liveLimit(it).isEmpty() || System.currentTimeMillis() / 1000 - (it?.optLong("at") ?: 0) > 86_400
+                    }
                 else ->
                     a.optBoolean("hasPassword") && !Secrets.get(ctx, "pw:$id").isNullOrEmpty()
             }
@@ -408,6 +420,7 @@ object Accounts {
         NORDVPN -> AppFiles.nordvpnAuth(ctx)
         FIREFOX -> AppFiles.firefoxAuth(ctx)
         PROTON -> AppFiles.protonAuth(ctx)
+        TUNNELBEAR -> AppFiles.tunnelbearAuth(ctx)
         else -> AppFiles.auth(ctx)
     }
 
@@ -438,6 +451,8 @@ object Accounts {
         } catch (e: Exception) {
             Log.w(RelayVpnService.TAG, "credential not written: ${e.message}")
         }
+        // Its exits read theirs at each connection, a tunnel's own included.
+        if (provider == TUNNELBEAR) relay.Relay.setTunnelbearLogin(pair.second)
     }
 
     /** The credential in use for a provider, read from the file it lives in. */

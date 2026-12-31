@@ -61,6 +61,7 @@ jobs:
         with:
           sparse-checkout: |
             tunnel/install-server.sh
+            tunnel/first_hop.py
             whatsnew.json
             .github/release-notes.py
           sparse-checkout-cone-mode: false
@@ -80,6 +81,11 @@ jobs:
           # Windows writes its checksum file with a carriage return at the end.
           for f in *.sha256; do tr -d '\r' < "$f" | sha256sum --check -; done
           test "$(ls *.sha256 | wc -l)" = 2
+
+      # The apps carry the first hop's program, which is AGPL: whoever gets it
+      # here gets what it was built from here too.
+      - name: Add the first hop's source
+        run: python3 tunnel/first_hop.py source --dest files
 
       - name: Publish
         run: |

@@ -7,12 +7,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -313,16 +316,16 @@ func TestProtonFleetIsWritten(t *testing.T) {
 	f := &fakeProton{t: t, list: protonList}
 	f.install()
 	s := ProtonSession{UID: "u1", Access: "a", Refresh: "r", Tier: 2}
-	fleet, err := ProtonServers(ctx, s, 10, time.Second)
+	fleet, err := ProtonServers(ctx, s, 10, time.Second, ProtonMemory{})
 	if err != nil || len(fleet) != 3 {
 		t.Fatalf("%d exits, %v", len(fleet), err)
 	}
 	// Two machines before a second exit of one.
-	if two, _ := ProtonServers(ctx, s, 2, time.Second); len(two) != 2 || two[0].Host == two[1].Host {
+	if two, _ := ProtonServers(ctx, s, 2, time.Second, ProtonMemory{}); len(two) != 2 || two[0].Host == two[1].Host {
 		t.Errorf("two a city: %+v", two)
 	}
 	// A free account gets the free servers, which no paid one was given above.
-	free, err := ProtonServers(ctx, ProtonSession{UID: "u1"}, 10, time.Second)
+	free, err := ProtonServers(ctx, ProtonSession{UID: "u1"}, 10, time.Second, ProtonMemory{})
 	if err != nil || len(free) != 1 || free[0].Host != "node-uk-01.protonvpn.net" {
 		t.Fatalf("free: %+v %v", free, err)
 	}
@@ -509,5 +512,188 @@ func TestProtonBlockedSaysWhatToDo(t *testing.T) {
 	_, err := NewProtonLogin("a@proton.me", "x").Submit(context.Background(), "", time.Second)
 	if err == nil || !strings.Contains(err.Error(), "Firefox VPN account first") {
 		t.Fatalf("said %v", err)
+	}
+}
+
+// The desktop's cases (app/proton-test.py, "an update keeps what works").
+func TestProtonUpdateKeepsWhatWorks(t *testing.T) {
+	SetDataDir(t.TempDir())
+	forgetFailures()
+	dest := t.TempDir()
+	list := func(machines, ports int) []protonLogical {
+		var b strings.Builder
+		for i := 0; i < machines; i++ {
+			for j := 0; j < ports; j++ {
+				fmt.Fprintf(&b, `,{"Domain":"node-de-%02d.protonvpn.net","EntryIP":"62.1.0.%d","Label":"%d","Status":1}`, i, i, j)
+			}
+		}
+		var out []protonLogical
+		if err := json.Unmarshal([]byte(`[{"Name":"DE#1","City":"Berlin","ExitCountry":"DE","Tier":0,"Servers":[`+
+			b.String()[1:]+`]}]`), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	var did ProtonWritten
+	update := func(l []protonLogical, per int, known map[string]ProtonRank) map[string]bool {
+		t.Helper()
+		mem := ProtonRemembers(dest, nil)
+		mem.Known = known
+		var err error
+		if did, err = WriteProtonConfigs(context.Background(), dest, protonPick(l, 0, per, "me", mem), nil); err != nil {
+			t.Fatal(err)
+		}
+		NoteProtonOffered(mem, dest)
+		out := map[string]bool{}
+		entries, _ := os.ReadDir(dest)
+		for _, e := range entries {
+			out[protonExitKey(e.Name())] = true
+		}
+		return out
+	}
+	fresh := func() {
+		entries, _ := os.ReadDir(dest)
+		for _, e := range entries {
+			os.Remove(filepath.Join(dest, e.Name()))
+		}
+		os.Remove(protonOfferedPath())
+	}
+	keys := func(m map[string]bool) []string {
+		var out []string
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	addrs := func(m map[string]bool) map[string]bool {
+		out := map[string]bool{}
+		for k := range m {
+			out[k[strings.LastIndex(k, "_")+1:]] = true
+		}
+		return out
+	}
+
+	twelve := list(12, 1)
+	seen := map[string]bool{}
+	first := update(twelve, 3, nil)
+	for k := range first {
+		seen[k] = true
+	}
+	for i := 0; i < 3; i++ {
+		for k := range update(twelve, 3, nil) {
+			seen[k] = true
+		}
+		if did.Kept != 0 || did.Written != 3 || did.Removed != 3 {
+			t.Errorf("update %d: %+v", i, did)
+		}
+	}
+	if len(seen) != 12 {
+		t.Errorf("four updates went through %d of 12", len(seen))
+	}
+	if again := update(twelve, 3, nil); !reflect.DeepEqual(again, first) {
+		t.Errorf("after all of them: %v, not the ones away longest %v", again, first)
+	}
+	os.Remove(protonOfferedPath())
+	for k := range update(twelve, 3, nil) {
+		if first[k] {
+			t.Error("a folder from before this was kept did not change")
+		}
+	}
+
+	fresh()
+	a := keys(update(twelve, 3, nil))
+	name := func(key string) string { return "01.2s-de-ber.pv." + key + ".ovpn" }
+	now := time.Now()
+	yes, no, ms := true, false, 90
+	reach := map[string]ReachRec{
+		name(a[0]): {OK: &yes, Ms: &ms, At: now.Unix()},
+		name(a[1]): {OK: &no, Why: "timed out", At: now.Unix()},
+	}
+	b := update(twelve, 3, protonKnown(reach, []string{"", name(a[2])}, nil, now))
+	if !b[a[0]] || b[a[1]] || !b[a[2]] || len(b) != 3 || did.Kept != 2 || did.Written != 1 || did.Removed != 1 {
+		t.Errorf("of %v, first answered, second blocked, third starred: %v %+v", a, b, did)
+	}
+	if got := protonKnown(reach, nil, nil, now.Add(7*time.Hour)); len(got) != 1 || got[a[1]].Level != protonFailed {
+		t.Errorf("seven hours later: %v", got)
+	}
+	if got := protonKnown(reach, nil, nil, now.Add(8*24*time.Hour)); len(got) != 0 {
+		t.Errorf("eight days later: %v", got)
+	}
+	keepLost([]string{name(a[0])})
+	if got := protonKnown(reach, nil, lostExits(), now); len(got) != 1 {
+		t.Errorf("after a connect that reached nobody: %v", got)
+	}
+	forgetFailures()
+	for _, why := range []string{REFUSED, "dial tcp 1.2.3.4:4443: connect: network is unreachable"} {
+		reach[name(a[1])] = ReachRec{OK: &no, Why: why, At: now.Unix()}
+		if got := protonKnown(reach, nil, nil, now); len(got) != 1 {
+			t.Errorf("%q was held against the server: %v", why, got)
+		}
+	}
+
+	fresh()
+	five := list(5, 4)
+	was := update(five, 3, nil)
+	blocked := map[string]ProtonRank{}
+	for k := range was {
+		blocked[k] = ProtonRank{Level: protonFailed}
+	}
+	shut, open := addrs(was), 0
+	for ip := range addrs(update(five, 3, blocked)) {
+		if !shut[ip] {
+			open++
+		}
+	}
+	if open != 2 {
+		t.Errorf("%d of the two addresses that are not blocked were taken", open)
+	}
+	fresh()
+	kept := keys(update(five, 3, nil))[0]
+	if b := update(five, 3, map[string]ProtonRank{kept: {protonAnswered, 50}}); !b[kept] || len(addrs(b)) != 3 {
+		t.Errorf("beside %s: %v", kept, b)
+	}
+
+	fresh()
+	was = update(list(2, 1), 3, nil)
+	blocked = map[string]ProtonRank{}
+	for k := range was {
+		blocked[k] = ProtonRank{Level: protonFailed}
+	}
+	if b := update(list(2, 1), 3, blocked); !reflect.DeepEqual(b, was) || did.Kept != 2 || did.Removed != 0 {
+		t.Errorf("a city with no others: %v %+v", b, did)
+	}
+
+	fresh()
+	six := keys(update(twelve, 6, nil))
+	stars, quick := map[string]ProtonRank{}, map[string]ProtonRank{}
+	for i, k := range six {
+		stars[k], quick[k] = ProtonRank{}, ProtonRank{protonAnswered, i + 1}
+	}
+	if b := keys(update(twelve, 3, stars)); !reflect.DeepEqual(b, six) {
+		t.Errorf("starred ones over the number: %v", b)
+	}
+	if b := keys(update(twelve, 3, quick)); !reflect.DeepEqual(b, six[:3]) {
+		t.Errorf("of six that answer, the three quickest: %v", b)
+	}
+}
+
+// Only a race that nobody won says anything against an exit that failed in it.
+func TestRaceRemembersWhoFailedOnlyWhenAllDid(t *testing.T) {
+	real := askExit
+	defer func() { askExit = real; forgetFailures() }()
+	pool := []Server{{File: "a.ovpn", Provider: "surfshark"}, {File: "b.ovpn", Provider: "surfshark"}}
+	logins := Logins{"surfshark": {User: "u", Password: "p"}}
+	for _, wins := range []bool{false, true} {
+		askExit = func(s Server, _ Login, _ time.Duration) (time.Duration, error) {
+			if wins && s.File == "b.ovpn" {
+				return time.Millisecond, nil
+			}
+			return 0, errors.New("timed out")
+		}
+		_, err := Race(context.Background(), pool, logins, time.Second, 1, nil)
+		if n := len(lostExits()); (err == nil) != wins || (n == 0) != wins {
+			t.Errorf("won %v: %v, %d lost", wins, err, n)
+		}
 	}
 }

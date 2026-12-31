@@ -129,11 +129,15 @@ data class Conn(
     val total: Int = 0,
     val exitAddress: String = "",
     val exitName: String = "",
+    /** The exit's config, which is what says the country it is sold as. */
+    val exitFile: String = "",
     val exitProvider: String = "",
     val since: Long = 0,
     /** The core's own word for why, when it failed: all-refused, no-servers... */
     val failure: String? = null,
-)
+) {
+    val exitCountry: String get() = countryOfExit(exitFile, exitName)
+}
 
 data class Traffic(
     val live: Boolean = false,
@@ -142,6 +146,8 @@ data class Traffic(
     val upRate: Long = 0,
     val downRate: Long = 0,
     val open: Int = 0,
+    /** Ads, trackers and whatever else a rule stopped, since the tunnel came up. */
+    val blocks: Int = 0,
 )
 
 data class City(
@@ -200,8 +206,30 @@ data class PoolServer(val country: String, val countryName: String, val exit: Ex
 /** One Multi connection row: its port, its server, and whether it is reached through the relay. */
 data class MultiSlot(val port: Int, val file: String, val relay: Boolean = false)
 
-/** How one Multi connection port stands: `off`, `on` or `failed`, and who is using it. */
-data class MultiLive(val state: String = "off", val clients: Int = 0, val error: String = "")
+/** How one Multi connection port stands: `off`, `on` or `failed`, who is using it, and the bytes a second it moves. */
+data class MultiLive(val state: String = "off", val clients: Int = 0, val error: String = "", val down: Long = 0, val up: Long = 0)
+
+/** What each Multi connection port is moving, out of the bytes it has moved since it was opened. */
+class PortMeter {
+    private class Seen(val at: Long, val up: Long, val down: Long, val upRate: Long, val downRate: Long)
+    private val seen = HashMap<Int, Seen>()
+
+    /** Bytes a second, up and down, at [now] in milliseconds. Asked twice within a moment, the answer is the same. */
+    @Synchronized
+    fun read(port: Int, up: Long, down: Long, now: Long): Pair<Long, Long> {
+        val was = seen[port]
+        if (was != null && now - was.at in 0 until 700) return was.upRate to was.downRate
+        // Fewer bytes than before: closed and opened again since.
+        val same = was != null && now > was.at && up >= was.up && down >= was.down
+        val upRate = if (same) (up - was!!.up) * 1000 / (now - was.at) else 0
+        val downRate = if (same) (down - was!!.down) * 1000 / (now - was.at) else 0
+        seen[port] = Seen(now, up, down, upRate, downRate)
+        return upRate to downRate
+    }
+
+    @Synchronized
+    fun keep(open: Set<Int>) { seen.keys.retainAll(open) }
+}
 
 /** One row of what the log sheet lists: a destination, and who went there. */
 data class HostRow(
@@ -213,8 +241,12 @@ data class HostRow(
     val hits: Int,
     val live: Int,
     val last: Long,
-    /** Went around the exit by split tunnelling: listed, but not the exit's traffic. */
+    /** Went around the exit by a rule: listed, but not the exit's traffic. */
     val direct: Boolean = false,
+    /** Stopped by a rule or by the list of ads: it went nowhere. */
+    val blocked: Boolean = false,
+    /** Because the app itself is blocked, every time: allowing the site would change nothing. */
+    val byApp: Boolean = false,
 )
 
 data class Account(
@@ -264,51 +296,51 @@ data class TunnelPlan(
     val isAddress get() = domain.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
 }
 
+/** Settings → Through Cloudflare, as it is kept (Hop.kt). */
+data class HopPlan(
+    /** Whether this copy, on this device, can do it at all. */
+    val available: Boolean = false,
+    val on: Boolean = false,
+    /** "auto", "udp" or "tcp". */
+    val mode: String = "auto",
+    /** This phone has a key already, so the terms have been said yes to. */
+    val registered: Boolean = false,
+)
+
 /**
- * Split tunnelling: what the tunnel carries, and what it leaves to the line
- * the phone already has.
- *
- * The keys are what the prefs hold and what the core is told, so a grep for
- * "bypass" finds the setting, the interface and the Go that acts on it.
+ * Whether a failed connect is one that going through Cloudflare may get past:
+ * the line kept the servers from answering. An account or an exit that said no
+ * is not the line's doing. The desktop's _hop_offer.
  */
-enum class SplitMode(val key: String, val label: String) {
-    /** Everything through Relay, as before there was a choice. */
-    OFF("off", "Off"),
-    /** Everything through Relay but the list, which goes straight out. */
-    BYPASS("bypass", "Except these"),
-    /** The list through Relay, and everything else straight out. */
-    ONLY("only", "Only these");
+fun lineShut(why: String): Boolean {
+    if (!why.startsWith("all-refused")) return false
+    val counted = Regex("(\\d+) ([a-z][a-z ]*)").findAll(why.substringAfter(':', ""))
+        .associate { it.groupValues[2].trim() to it.groupValues[1].toInt() }
+    val shut = listOf("filtered", "timed out", "hung up").sumOf { counted[it] ?: 0 }
+    return ((counted["filtered"] ?: 0) > 0 || shut >= 3) && shut * 2 >= counted.values.sum()
+}
+
+/** Settings → Your own proxy, as it is kept (OwnProxy.kt). Its password is in Secrets. */
+data class ProxyPlan(
+    val on: Boolean = false,
+    val kind: String = SOCKS,
+    val host: String = "127.0.0.1",
+    val port: Int = 10808,
+    val user: String = "",
+) {
+    val label get() = if (kind == HTTP) "HTTP" else "SOCKS5"
 
     companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: OFF
+        const val SOCKS = "socks5"
+        const val HTTP = "http"
     }
 }
 
-/** Settings → Split tunnel, as the prefs hold it. */
-data class SplitPlan(
-    val mode: SplitMode = SplitMode.OFF,
-    /** The Iranian preset: the core's domains and ranges, and its list of Iranian apps. */
-    val iran: Boolean = true,
-    /** Lines of that preset taken out of it, as they are written there. */
-    val iranOff: List<String> = emptyList(),
-    /** Lines of the person's own put into it, each as the core normalised it. */
-    val iranOwn: List<String> = emptyList(),
-    /** Package names the user picked. */
-    val apps: Set<String> = emptySet(),
-    /** Domains, addresses and ranges, each as the core normalised it. */
-    val domains: List<String> = emptyList(),
-) {
-    /** Something is listed by where it goes rather than by which app sends it. */
-    val hasDestinations get() = iran || domains.isNotEmpty()
-
-    /** Nothing listed at all: Only these would then carry nothing, so it carries everything. */
-    val empty get() = !iran && apps.isEmpty() && domains.isEmpty()
-}
-
 /**
- * Leak protection as saved, and where nobody has ever set it, on whenever
- * Iranian sites is: that preset starts on, and what goes straight to an
- * Iranian address over UDP shows it this phone's own. main.py's guard_wanted.
+ * Leak protection as saved, and where nobody has ever set it, on whenever the
+ * switch for Iranian sites of before 0.5.1 is, which started on: what goes
+ * straight to an Iranian address over UDP shows it this phone's own. Whoever
+ * has moved that rule since has had this saved with it (RelayCore.setIran).
  */
 fun guardWanted(saved: Boolean?, iran: Boolean): Boolean = saved ?: iran
 
@@ -342,17 +374,30 @@ fun iranAdded(
     return IranAdded(Said(bad.isEmpty() && !nothing, words.joinToString(" ")), add + back, bad.joinToString(" "))
 }
 
-/** Whether a line of the split's lists is an address or a range rather than a name. */
+/** Whether a line of the lists of sites is an address or a range rather than a name. */
 fun isRange(line: String) = Regex("""\d+(\.\d+){3}(/\d+)?""").matches(line)
 
-/** An app the split tunnel's picker offers: one with an icon in the launcher. */
+/** An app a rule can be about: one with an icon in the launcher. */
 data class InstalledApp(
     val pkg: String,
     val label: String,
     /** On the core's list of Iranian apps, so the preset covers it while it is on. */
     val iranian: Boolean,
     val system: Boolean,
-)
+    /** Likewise the list of torrent apps. */
+    val torrent: Boolean = false,
+) {
+    /** What a rule for a whole list says of this app while it has none of its own; "" for none. */
+    fun preset(plan: RulePlan): String {
+        val own = plan.apps[pkg]
+        return when {
+            own != null && own != Act.OFF -> ""
+            torrent && plan.torrents != Act.OFF -> "with the torrent apps: ${plan.torrents.label.lowercase()}"
+            iranian && plan.iran != Act.OFF -> "with the Iranian apps: ${plan.iran.label}"
+            else -> ""
+        }
+    }
+}
 
 /*
  * Settings → Share with other devices.
@@ -553,6 +598,98 @@ data class ReachRun(
     val landedMs: Map<String, Int> = emptyMap(),
 )
 
+// -- timing the servers (Settings, Servers) ---------------------------------
+
+/** One place on the ruler: a way of choosing, how many servers it comes to, and how long those take. */
+data class TimeStop(val scope: String, val count: Int, val minutes: Int)
+
+/** One that rents addresses out, and how many of the servers are at its. */
+data class Company(val name: String, val owner: String, val count: Int)
+
+/** What the core lays out before a run (core/timing.go). */
+data class TimePlan(
+    /** Read at least once. */
+    val read: Boolean = false,
+    val total: Int = 0,
+    /** Of those, the ones at the chosen companies. */
+    val pool: Int = 0,
+    val scope: String = "",
+    val stops: List<TimeStop> = emptyList(),
+    val companies: List<Company> = emptyList(),
+    val chosen: Set<String> = emptySet(),
+    /** Addresses nobody has said the company of. */
+    val untraced: Int = 0,
+    val sites: List<String> = emptyList(),
+    /** Sites earlier runs opened, and how many servers opened each. */
+    val opened: List<Pair<String, Int>> = emptyList(),
+) {
+    val at get() = stops.indexOfFirst { it.scope == scope }.coerceAtLeast(0)
+}
+
+/** One server of a run, and what came of it. */
+data class TimedRow(
+    val file: String, val country: String, val place: String, val up: Boolean, val seconds: Float,
+    /** Something was at the address, but it did not take us. */
+    val answered: Boolean,
+    /** The sites asked for from there, and whether each opened. */
+    val sites: List<Pair<String, Boolean>> = emptyList(),
+)
+
+/** A run, and after it what it found until that is put away. */
+data class TimeRun(
+    val running: Boolean = false,
+    val stopping: Boolean = false,
+    val total: Int = 0,
+    /** What the plan reckoned. */
+    val minutes: Int = 1,
+    val startedAt: Long = 0L,
+    /** The newest last. */
+    val rows: List<TimedRow> = emptyList(),
+    /** Over, with something to show. */
+    val done: Boolean = false,
+    val error: String = "",
+) {
+    val up get() = rows.count { it.up }
+    val quickest get() = rows.filter { it.up }.minByOrNull { it.seconds }
+
+    /**
+     * Measured once there is anything to measure from, and the plan's own
+     * reckoning before that: how long one takes is mostly the line's doing.
+     */
+    fun minutesLeft(now: Long): Int {
+        val each = if (rows.size >= 3) (now - startedAt) / 60_000f / rows.size
+            else minutes / total.coerceAtLeast(1).toFloat()
+        return kotlin.math.ceil((total - rows.size) * each).toInt().coerceAtLeast(1)
+    }
+}
+
+fun parseTimePlan(o: JSONObject) = TimePlan(
+    read = true,
+    total = o.optInt("total"),
+    pool = o.optInt("pool"),
+    scope = o.optString("scope"),
+    stops = o.optJSONArray("stops").objects().map {
+        TimeStop(it.optString("scope"), it.optInt("count"), it.optInt("minutes", 1))
+    },
+    companies = o.optJSONArray("companies").objects().map {
+        Company(it.optString("name"), it.optString("owner"), it.optInt("count"))
+    },
+    chosen = o.optJSONArray("chosen")?.let { a -> List(a.length()) { a.optString(it) }.toSet() }.orEmpty(),
+    untraced = o.optInt("untraced"),
+    sites = o.optJSONArray("sites")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty(),
+    opened = o.optJSONArray("opened").objects().map { it.optString("host") to it.optInt("count") },
+)
+
+fun parseTimedRow(o: JSONObject) = TimedRow(
+    file = o.optString("file"),
+    country = o.optString("country"),
+    place = o.optString("place"),
+    up = o.optBoolean("up"),
+    seconds = o.optDouble("seconds", 0.0).toFloat(),
+    answered = o.optBoolean("answered"),
+    sites = o.optJSONArray("sites").objects().map { it.optString("host") to it.optBoolean("served") },
+)
+
 // -- parsing ---------------------------------------------------------------
 
 internal fun JSONObject.intOrNull(key: String): Int? =
@@ -615,6 +752,14 @@ fun parseCountries(json: String): List<Country> = try {
     emptyList()
 }
 
+/** What a fetch of Proton's list did to the servers there were, after how many there are now. */
+fun changedSaid(kept: Int, new: Int, gone: Int): String = when {
+    kept > 0 && new > 0 -> ": $kept kept, $new new"
+    new > 0 -> if (gone > 0) ", all of them new" else ""
+    gone > 0 -> "; $gone over that number were taken away"
+    else -> ", the same ones as before"
+}
+
 /**
  * What to take when the chosen server's file is gone from [exits], its
  * country's: the same server at its new address, or else the quickest of the
@@ -666,6 +811,8 @@ fun parseHosts(json: String): List<HostRow> = try {
             live = r.optInt("live"),
             last = r.optLong("last"),
             direct = r.optBoolean("direct", false),
+            blocked = r.optBoolean("blocked", false),
+            byApp = r.optBoolean("byApp", false),
         )
     }
 } catch (e: Exception) {

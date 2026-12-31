@@ -37,6 +37,7 @@ import threading
 import urllib.request
 
 import paths
+import socksbridge
 import sweep
 
 # The two answers, and the port the one that needs a number defaults to -
@@ -140,37 +141,78 @@ PROXY_PORTS = (10808, 10809, 7890, 7891, 2080, 2081, 1080, 1081, 8889, 8080,
                20171, 12334)
 
 
-def proxy_answer(port, host='127.0.0.1', timeout=5.0):
+def proxy_answer(port, host='127.0.0.1', timeout=5.0, kind='http'):
     """What a CONNECT to the DoH host through that port gets back.
 
     'none' nothing is listening; 'ok' it opened the tunnel; 'auth' it wants a
     password (407), which is a proxy that is there and will refuse every
-    lookup; 'refused' any other answer, including a SOCKS-only port closing
-    on an HTTP request; 'slow' no answer in time, which a proxy on a slow
-    tunnel can be and is not held against it.
+    lookup; 'is-socks5' or 'is-http' it is the other kind from the one asked
+    for; 'refused' any other answer; 'slow' no answer in time, which a proxy
+    on a slow tunnel can be and is not held against it.
 
     The question Test-HttpProxy in the script asks, asked here too, because
     listening is not the same as carrying: Happ listens on 10808 and answers
     407 to everything, and a run through it was 142 "could not resolve"s.
     """
+    other = 'http' if kind == 'socks5' else 'socks5'
+    answer = _asked_as(kind, port, host, timeout)
+    # Many of these tools answer both on one port, so the other kind is only
+    # looked for where this one was not spoken at all.
+    if answer == 'foreign':
+        return f'is-{other}' if _speaks(other, port, host) else 'refused'
+    return answer
+
+
+def _speaks(kind, port, host):
+    """Whether the port answers in that kind's own words, whatever it says."""
+    hello = (b'\x05\x01\x00' if kind == 'socks5'
+             else b'CONNECT cloudflare-dns.com:443 HTTP/1.1\r\n\r\n')
+    try:
+        with socket.create_connection((host, int(port)), 1.0) as sock:
+            sock.settimeout(3.0)
+            sock.sendall(hello)
+            got = sock.recv(16)
+    except (OSError, ValueError, OverflowError):
+        return False
+    return got.startswith(b'\x05' if kind == 'socks5' else b'HTTP/1.')
+
+
+def _asked_as(kind, port, host, timeout):
+    """proxy_answer's words for one kind, and 'foreign' for a port that does
+    not speak it."""
     try:
         sock = socket.create_connection((host, int(port)), 1.0)
     except (OSError, ValueError, OverflowError):
         return 'none'
     try:
         sock.settimeout(timeout)
+        if kind == 'socks5':
+            sock.sendall(b'\x05\x01\x00')
+            try:
+                head = sock.recv(2)
+            except socket.timeout:       # an HTTP one, waiting for the line
+                return 'foreign'
+            if head[:1] != b'\x05':
+                return 'foreign'
+            if head[1:] != b'\x00':
+                return 'auth'
+            name = b'cloudflare-dns.com'
+            sock.sendall(b'\x05\x01\x00\x03' + bytes([len(name)]) + name
+                         + (443).to_bytes(2, 'big'))
+            head = sock.recv(2)
+            return 'ok' if head == b'\x05\x00' else 'refused'
         sock.sendall(b'CONNECT cloudflare-dns.com:443 HTTP/1.1\r\n'
                      b'Host: cloudflare-dns.com:443\r\n\r\n')
         head = sock.recv(256)
     except socket.timeout:
         return 'slow'
     except OSError:
-        return 'refused'
+        return 'foreign'
     finally:
         sock.close()
     m = re.match(rb'HTTP/1\.[01] (\d{3})', head)
     if not m:
-        return 'refused'
+        return 'foreign'
     code = int(m.group(1))
     return 'ok' if code == 200 else 'auth' if code == 407 else 'refused'
 
@@ -228,6 +270,10 @@ def auto_route(port_hint=DEFAULT_PORT):
     return None, None
 
 
+def clean_kind(value):
+    return 'socks5' if value == 'socks5' else 'http'
+
+
 def clean_port(value, fallback=DEFAULT_PORT):
     try:
         port = int(str(value).strip())
@@ -278,8 +324,10 @@ class Pin:
         self.proc = None
         self.state = 'idle'          # idle | running | done
         self.results = []
+        self.bridged = None          # (the bridge's address, the proxy's)
         self.error = None
         self.route = None            # what the script said it was using
+        self.kind = 'http'           # what the proxy named speaks
         self.out = None
         self.total = 0
         self.seen = set()
@@ -287,7 +335,7 @@ class Pin:
 
     # -- before it starts --------------------------------------------------
 
-    def blockers(self, folder, out, route, port, quick=False):
+    def blockers(self, folder, out, route, port, quick=False, kind='http'):
         """Everything that would make a run fail or lie, asked before the
         person presses anything.
 
@@ -339,36 +387,50 @@ class Pin:
                                         f'password, so every lookup through it '
                                         f'is refused. Pick Proxy and give an HTTP '
                                         f'port, or Direct.'})
-                elif answer == 'refused':
+                elif answer in ('refused', 'is-socks5'):
                     said.append({'kind': 'no-proxy', 'where': where,
                                  'answer': answer,
                                  'say': f'Windows\' proxy {where} will not carry '
                                         f'a lookup. Pick Proxy or Direct.'})
             return said
-        answer = proxy_answer(port) if route == 'proxy' and not quick else None
+        answer = (proxy_answer(port, kind=kind)
+                  if route == 'proxy' and not quick else None)
         if answer == 'none':
             said.append({'kind': 'no-proxy', 'where': f'127.0.0.1:{port}',
                          'answer': 'none',
                          'say': f'Nothing is listening on 127.0.0.1:{port}. '
                                 f'Start your proxy - v2rayN, Clash, Nekoray, '
-                                f'sing-box, Hiddify - or resolve directly.'})
+                                f'sing-box, Hiddify - or choose Direct.'})
         elif answer == 'auth':
             said.append({'kind': 'no-proxy', 'where': f'127.0.0.1:{port}',
                          'answer': 'auth',
                          'say': f'127.0.0.1:{port} asks for a password, so '
                                 f'every lookup through it is refused. Use '
-                                f'your proxy\'s HTTP port - often the next '
-                                f'number up - or resolve directly.'})
+                                + ('a port without one, ' if kind == 'socks5'
+                                   else 'your proxy\'s HTTP port - often the '
+                                        'next number up - ')
+                                + 'or choose Direct.'})
+        elif answer in ('is-socks5', 'is-http'):
+            speaks, not_this = (('SOCKS5', 'HTTP') if answer == 'is-socks5'
+                                else ('HTTP', 'SOCKS5'))
+            said.append({'kind': 'no-proxy', 'where': f'127.0.0.1:{port}',
+                         'answer': answer,
+                         'say': f'127.0.0.1:{port} speaks {speaks}, not '
+                                f'{not_this}. Change the proxy type to '
+                                f'{speaks}.'})
         elif answer == 'refused':
             said.append({'kind': 'no-proxy', 'where': f'127.0.0.1:{port}',
                          'answer': 'refused',
                          'say': f'127.0.0.1:{port} answers but will not '
-                                f'carry a lookup. Use your proxy\'s HTTP '
-                                f'port, or resolve directly.'})
+                                f'carry a lookup. '
+                                + ('Check that it is connected'
+                                   if kind == 'socks5'
+                                   else 'Use your proxy\'s HTTP port')
+                                + ', or choose Direct.'})
         return said
 
     def plan(self, folder=None, out=None, route='system', port=DEFAULT_PORT,
-             max_ips=DEFAULT_MAX_IPS, quick=False):
+             max_ips=DEFAULT_MAX_IPS, quick=False, kind='http'):
         folder = folder or source_dir()
         out = out or out_dir()
         route = route if route in ROUTES else 'system'
@@ -385,6 +447,7 @@ class Pin:
                 'existing': len(sweep.configs_in(out)),
                 'route': route,
                 'port': port,
+                'kind': clean_kind(kind),
                 # What "System" means right now: Windows' proxy, or none.
                 'systemProxy': f'{sp[0]}:{sp[1]}' if sp else None,
                 'maxIps': max_ips,
@@ -397,13 +460,14 @@ class Pin:
                 # fresh one - a port that was answering before somebody
                 # changed the number is not an answer about the new number.
                 'checked': not quick,
-                'blockers': self.blockers(folder, out, route, port, quick),
+                'blockers': self.blockers(folder, out, route, port, quick,
+                                          kind=clean_kind(kind)),
                 'state': self.state}
 
     # -- running it --------------------------------------------------------
 
     def start(self, folder, out, emit, route='system', port=DEFAULT_PORT,
-              max_ips=DEFAULT_MAX_IPS, test=True):
+              max_ips=DEFAULT_MAX_IPS, test=True, kind='http'):
         with self.lock:
             if self.state == 'running':
                 return {'ok': False, 'error': 'A run is already going.'}
@@ -413,7 +477,8 @@ class Pin:
             port = clean_port(port)
             max_ips = clean_max_ips(max_ips)
 
-            blockers = self.blockers(folder, out, route, port)
+            blockers = self.blockers(folder, out, route, port,
+                                     kind=clean_kind(kind))
             if blockers:
                 return {'ok': False, 'error': blockers[0]['say'],
                         'kind': blockers[0]['kind'],
@@ -426,6 +491,7 @@ class Pin:
             self.results = []
             self.error = None
             self.route = None
+            self.kind = clean_kind(kind)
             self.out = out
             self.total = total
             self.seen = set()
@@ -486,9 +552,15 @@ class Pin:
         emit({'phase': 'starting', 'total': self.total, 'out': out,
               'route': route, 'port': port})
 
+        # The scripts take an HTTP proxy only; a SOCKS5 one gets the bridge.
+        named, self.bridged = port, None
         try:
+            if route == 'proxy' and self.kind == 'socks5':
+                named = socksbridge.port_for(port)
+                self.bridged = (f'http://127.0.0.1:{named}',
+                                f'socks5://127.0.0.1:{port}')
             self.proc = subprocess.Popen(
-                self._argv(folder, out, route, port, max_ips, test),
+                self._argv(folder, out, route, named, max_ips, test),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 creationflags=sweep.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -538,6 +610,8 @@ class Pin:
         m = LINE_NAMED.search(line) or LINE_FOUND.search(line)
         if m:
             self.route = m.group(1)
+            if self.bridged and self.route == self.bridged[0]:
+                self.route = self.bridged[1]
             emit({'phase': 'route', 'via': self.route})
             return None
         if LINE_DIRECT.search(line):

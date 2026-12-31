@@ -35,39 +35,3 @@ func TestPlaceForFallsBackToTheCountry(t *testing.T) {
 		t.Fatalf("%+v %v", p, ok)
 	}
 }
-
-func TestSplitGuard(t *testing.T) {
-	s, err := NewSplit(SplitBypass, false, []string{"5.0.0.0/8"}, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Guards() {
-		t.Fatal("guards before told to")
-	}
-	s.Guard([]int{10123, -1})
-	if !s.Guards() || !s.Guarded(10123) || s.Guarded(10124) || s.Guarded(-1) {
-		t.Fatal("guard set wrong")
-	}
-	var none *Split
-	if none.Guards() || none.Guarded(10123) {
-		t.Fatal("nil split guards")
-	}
-}
-
-func TestSplitGuardAll(t *testing.T) {
-	s, err := NewSplit(SplitBypass, true, nil, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.GuardAll()
-	// Every app, whoever owns the flow - including one the platform could
-	// not name (-1), which is exactly the case no list can cover.
-	if !s.GuardsAll() || !s.Guards() || !s.Guarded(10123) || !s.Guarded(-1) {
-		t.Fatal("guard-all does not hold every app back")
-	}
-	var none *Split
-	none.GuardAll()
-	if none.GuardsAll() {
-		t.Fatal("nil split guards all")
-	}
-}
